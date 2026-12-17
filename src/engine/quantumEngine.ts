@@ -242,6 +242,16 @@ function pickRandom<T>(items: T[]): T {
   return items[Math.floor(Math.random() * items.length)];
 }
 
+/**
+ * Distribusi Gaussian (Box-Muller ringan) untuk variasi organik yang berpusat di 0.
+ */
+function sampleGaussian(stdDev = 1): number {
+  const u1 = Math.max(1e-6, Math.random());
+  const u2 = Math.random();
+  const z0 = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+  return z0 * stdDev;
+}
+
 export function evaluateStartingXI(
   players: Player[],
   formation: Formation
@@ -393,6 +403,10 @@ export function computeFourZoneDuels(
   awayWeightedRating: number;
   homeAttackVsAwayDefDelta: number;
   awayAttackVsHomeDefDelta: number;
+  leftFlankHomeNet: number;
+  leftFlankAwayNet: number;
+  rightFlankHomeNet: number;
+  rightFlankAwayNet: number;
 } {
   const getZoneAvg = (xi: EvaluatedPlayerSlot[], zones: PitchZone[]): number => {
     const matched = xi.filter((s) => zones.includes(s.zone));
@@ -506,15 +520,13 @@ export function computeFourZoneDuels(
     awayWeightedRating,
     homeAttackVsAwayDefDelta: homeBoxAttackNet,
     awayAttackVsHomeDefDelta: awayBoxAttackNet,
+    leftFlankHomeNet,
+    leftFlankAwayNet,
+    rightFlankHomeNet,
+    rightFlankAwayNet,
   };
 }
 
-/**
- * RUMUS KUANTUM TAMBAHAN #1: Dekoherensi Kuantum (Quantum Decoherence)
- * gamma(n) = gamma_min + (1 - gamma_min) * exp(-n / tau_d)
- * Jika tim memakai strategi yang sama berturut-turut, koherensi interferensi meluruh
- * karena lawan mulai membaca pola permainan secara organik.
- */
 export function computeTacticalDecoherence(
   homeStreak: number,
   awayStreak: number
@@ -586,12 +598,6 @@ export function checkQuantumTunnelingGoal(
   return Math.random() < tunnelProb * 0.16;
 }
 
-/**
- * RUMUS KUANTUM TAMBAHAN #2: Proses Hawkes (Hawkes Self-Exciting Process)
- * lambda(t) = lambda_0(t) + sum_{t_i < t} alpha * exp(-beta * (t - t_i))
- * Menjadikan distribusi menit gol organik: gol memicu gelombang momentum balasan
- * dan intensitas meningkat di 15 menit akhir pertandingan.
- */
 function sampleHawkesGoalMinutes(totalGoals: number): number[] {
   if (totalGoals <= 0) return [];
   const minutes: number[] = [];
@@ -621,11 +627,6 @@ function sampleHawkesGoalMinutes(totalGoals: number): number[] {
   return minutes.sort((a, b) => a - b);
 }
 
-/**
- * RUMUS KUANTUM TAMBAHAN #3: Proses Ornstein-Uhlenbeck (Mean-Reverting Form)
- * dF_t = theta * (0 - F_t) + sigma * epsilon_t
- * Memperbarui tren performa alami pemain dari pekan ke pekan.
- */
 function computeOrnsteinUhlenbeckNextForm(
   slot: EvaluatedPlayerSlot,
   goalsScored: number,
@@ -633,9 +634,9 @@ function computeOrnsteinUhlenbeckNextForm(
   teamWon: boolean
 ): number {
   const currentForm = clamp(slot.player.form ?? 0, -4, 4);
-  const theta = 0.28; // Laju kembali menuju keseimbangan 0
+  const theta = 0.28;
   const sigma = 0.55;
-  const gaussianNoise = (Math.random() + Math.random() + Math.random() - 1.5) * 1.15;
+  const gaussianNoise = sampleGaussian(0.65);
 
   const performanceShock =
     goalsScored * 0.85 +
@@ -830,6 +831,382 @@ function computeConditionalStaminaBalance(
   }
 }
 
+// ============================================================================
+// SISTEMATIKA STATISTIK PERTANDINGAN ORGANIK BERBASIS VARIABEL MESIN
+// ============================================================================
+
+const STRATEGY_POSSESSION_BIAS: Record<string, number> = {
+  tiki_taka: 9.5,
+  total_football: 7.5,
+  overload_midfield: 6.5,
+  gegenpressing: 4.5,
+  high_line_offside: 3.0,
+  wing_play: 1.5,
+  long_ball: -4.5,
+  counter_attack: -6.5,
+  catenaccio: -8.0,
+  park_the_bus: -10.5,
+};
+
+const STRATEGY_DIRECTNESS_BONUS: Record<string, number> = {
+  gegenpressing: 2.2,
+  total_football: 2.0,
+  counter_attack: 2.8,
+  wing_play: 1.8,
+  long_ball: 1.6,
+  tiki_taka: 0.6,
+  overload_midfield: 0.9,
+  high_line_offside: 1.4,
+  catenaccio: -1.4,
+  park_the_bus: -2.2,
+};
+
+const STRATEGY_OFFSIDE_TRAP_BIAS: Record<string, number> = {
+  high_line_offside: 3.8,
+  gegenpressing: 2.1,
+  total_football: 1.8,
+  tiki_taka: 1.3,
+  overload_midfield: 0.9,
+  wing_play: 0.6,
+  counter_attack: -0.4,
+  long_ball: -0.5,
+  catenaccio: -1.6,
+  park_the_bus: -2.2,
+};
+
+function computeOrganicMatchStatistics(params: {
+  home: ClubSetup;
+  away: ClubSetup;
+  homeEvaluatedXI: EvaluatedPlayerSlot[];
+  awayEvaluatedXI: EvaluatedPlayerSlot[];
+  homeCoachMultiplier: number;
+  awayCoachMultiplier: number;
+  interferenceCosine: number;
+  h2h: {
+    duels: ZoneDuelSummary[];
+    homeAttackVsAwayDefDelta: number;
+    awayAttackVsHomeDefDelta: number;
+    leftFlankHomeNet: number;
+    leftFlankAwayNet: number;
+    rightFlankHomeNet: number;
+    rightFlankAwayNet: number;
+  };
+  homeGoals: number;
+  awayGoals: number;
+  homeTunnelGoals: number;
+  awayTunnelGoals: number;
+  events: DisciplineInjuryEvent[];
+}): {
+  home: TeamMatchStatistics;
+  away: TeamMatchStatistics;
+} {
+  const {
+    home,
+    away,
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    homeCoachMultiplier,
+    awayCoachMultiplier,
+    interferenceCosine,
+    h2h,
+    homeGoals,
+    awayGoals,
+    homeTunnelGoals,
+    awayTunnelGoals,
+    events,
+  } = params;
+
+  const homeYellowCards = events.filter(
+    (e) => e.teamId === home.id && e.type === 'YELLOW_CARD'
+  ).length;
+  const awayYellowCards = events.filter(
+    (e) => e.teamId === away.id && e.type === 'YELLOW_CARD'
+  ).length;
+  const homeRedCards = events.filter(
+    (e) => e.teamId === home.id && e.type === 'RED_CARD'
+  ).length;
+  const awayRedCards = events.filter(
+    (e) => e.teamId === away.id && e.type === 'RED_CARD'
+  ).length;
+
+  // 1. PENGUASAAN BOLA (Possession):
+  // Menggabungkan duel MIDFIELD, kategori formasi, bias strategi, harmoni pelatih,
+  // interferensi fase taktik, pengurangan akibat kartu merah, dan noise Gaussian.
+  const midDuel = h2h.duels.find((d) => d.zoneName === 'MIDFIELD');
+  const midDelta = midDuel ? midDuel.delta : 0;
+
+  const catBias = (cat: string) =>
+    cat === 'Control' ? 3.5 : cat === 'Attacking' ? 1.5 : cat === 'Defensive' ? -3.5 : 0;
+
+  const stratPossDiff =
+    (STRATEGY_POSSESSION_BIAS[home.strategy.id] ?? 0) -
+    (STRATEGY_POSSESSION_BIAS[away.strategy.id] ?? 0);
+  const formCatDiff =
+    catBias(home.formation.category) - catBias(away.formation.category);
+  const coachControlDiff = (homeCoachMultiplier - awayCoachMultiplier) * 12;
+  const phaseControlShift = interferenceCosine * 3.8;
+  const redCardPossPenalty = (awayRedCards - homeRedCards) * 7.5;
+
+  const rawHomePoss =
+    50 +
+    midDelta * 0.85 +
+    stratPossDiff * 0.65 +
+    formCatDiff +
+    coachControlDiff +
+    phaseControlShift +
+    redCardPossPenalty +
+    sampleGaussian(2.8);
+
+  const homePossession = Math.round(clamp(rawHomePoss, 24, 76));
+  const awayPossession = 100 - homePossession;
+
+  // 2. VOLUME TEMBAKAN (Shots):
+  // Ditentukan oleh penguasaan bola, keunggulan 3 zona serang (Box + Left/Right Flank),
+  // intensitas tempo (staminaDrain), directness strategi, dan tren form penyerang.
+  const calcAttackMetrics = (
+    xi: EvaluatedPlayerSlot[],
+    oppXi: EvaluatedPlayerSlot[],
+    club: ClubSetup,
+    oppClub: ClubSetup,
+    possession: number,
+    boxAttackNet: number,
+    flankNetSum: number,
+    ownRedCards: number,
+    goalsScored: number,
+    tunnelGoals: number
+  ) => {
+    const attSlots = xi.filter(
+      (s) => s.zone.startsWith('ATT') || s.assignedPos === 'CAM'
+    );
+    const midSlots = xi.filter((s) => s.zone === 'MID_CENTER');
+    const oppDefSlots = oppXi.filter(
+      (s) => s.zone.startsWith('DEF') || s.zone === 'GK'
+    );
+
+    const avgAttOvr = average(attSlots.map((s) => s.effectiveOvr));
+    const avgAttForm = average(attSlots.map((s) => s.formBonus));
+    const avgAttStamina = average(attSlots.map((s) => s.player.stamina));
+    const avgMidOvr = average(midSlots.map((s) => s.effectiveOvr));
+    const avgSynergy = average(xi.map((s) => s.synergyBonus));
+    const avgOppDefOvr = average(oppDefSlots.map((s) => s.effectiveOvr));
+    const oppGkSlot = oppXi.find((s) => s.assignedPos === 'GK') ?? oppXi[0];
+    const oppGkOvr = oppGkSlot?.effectiveOvr ?? 75;
+
+    const possChanceFactor = (possession - 50) * 0.16;
+    const zoneChanceFactor =
+      clamp(boxAttackNet, -15, 18) * 0.24 + clamp(flankNetSum, -20, 25) * 0.12;
+    const tempoFactor = (club.strategy.staminaDrain - 10) * 0.25;
+    const styleDirectness = STRATEGY_DIRECTNESS_BONUS[club.strategy.id] ?? 0;
+    const formShotBoost = avgAttForm * 0.45;
+    const redCardShotPenalty = ownRedCards * -2.6;
+
+    const expectedShots =
+      10.8 +
+      possChanceFactor +
+      zoneChanceFactor +
+      tempoFactor +
+      styleDirectness +
+      formShotBoost +
+      redCardShotPenalty +
+      sampleGaussian(2.4);
+
+    const rawShots = Math.max(goalsScored, Math.round(clamp(expectedShots, 2, 28)));
+
+    // 3. TEMBAKAN TEPAT SASARAN (Shots on Target):
+    // Rasio akurasi ditentukan oleh kualitas & form penyerang, stamina (kelelahan menurunkan akurasi),
+    // serta kualitas barisan pertahanan/kiper lawan.
+    const qualityGap = (avgAttOvr - avgOppDefOvr) * 0.0055;
+    const staminaAccuracyMod = (avgAttStamina - 75) * 0.0018;
+    const formAccuracyMod = avgAttForm * 0.015;
+    const baseShotAcc = clamp(
+      0.36 + qualityGap + staminaAccuracyMod + formAccuracyMod + sampleGaussian(0.055),
+      0.18,
+      0.68
+    );
+
+    const shotsOnTarget = clamp(
+      Math.max(goalsScored, Math.round(rawShots * baseShotAcc)),
+      goalsScored,
+      rawShots
+    );
+
+    // 4. PELUANG EMAS (Big Chances):
+    // Muncul dari penetrasi kotak penalti (boxAttackNet), chemistry umpan (avgSynergy), dan tunnelGoals.
+    const expectedBigChances =
+      shotsOnTarget * 0.38 +
+      Math.max(0, boxAttackNet) * 0.11 +
+      avgSynergy * 0.08 +
+      tunnelGoals * 0.8 +
+      sampleGaussian(0.65);
+
+    const bigChances = Math.max(
+      goalsScored,
+      Math.round(clamp(expectedBigChances, 0, Math.max(goalsScored, shotsOnTarget + 1)))
+    );
+
+    // 5. TENDANGAN SUDUT (Corners):
+    // Dipengaruhi dominasi sayap, wingZoneBonus formasi/strategi, dan tembakan melenceng/diblok bek.
+    const blockedOrDeflectedShots = Math.max(0, rawShots - shotsOnTarget);
+    const wingPressFactor =
+      (club.formation.hasWingPresence ? 1.2 : 0) +
+      club.strategy.wingZoneBonus * 14 +
+      Math.max(0, flankNetSum) * 0.14;
+
+    const expectedCorners =
+      blockedOrDeflectedShots * 0.44 +
+      wingPressFactor +
+      (possession - 50) * 0.06 +
+      sampleGaussian(1.35);
+
+    const corners = Math.max(0, Math.round(clamp(expectedCorners, 0, 16)));
+
+    // 6. AKURASI UMPAN (Pass Accuracy):
+    // Dipengaruhi chemistry tim (avgSynergy), kualitas gelandang (avgMidOvr),
+    // penguasaan bola, dan gaya operan pendek vs bola panjang.
+    const stylePassMod =
+      club.strategy.id === 'tiki_taka'
+        ? 4.2
+        : club.strategy.id === 'total_football'
+        ? 2.8
+        : club.strategy.id === 'long_ball'
+        ? -5.2
+        : club.strategy.id === 'counter_attack'
+        ? -2.8
+        : 0;
+
+    const passAccuracy = Math.round(
+      clamp(
+        75 +
+          (possession - 50) * 0.32 +
+          (avgMidOvr - 75) * 0.28 +
+          avgSynergy * 0.55 +
+          stylePassMod +
+          sampleGaussian(1.4),
+        66,
+        95
+      )
+    );
+
+    // 7. PELANGGARAN (Fouls):
+    // Dipengaruhi agresivitas strategi (fermiTemp & staminaDrain), pemain yang kalah duel H2H,
+    // kelelahan skuad, dan konsistensi dengan jumlah kartu kuning/merah.
+    const lostDuelsCount = xi.filter((s) => s.h2hDelta < -2.0).length;
+    const avgTeamStamina = average(xi.map((s) => s.player.stamina));
+    const fatigueFoulMod = Math.max(0, 78 - avgTeamStamina) * 0.11;
+    const aggroFoulMod =
+      (club.strategy.quantumParams.fermiTemp - 1.0) * 7.5 +
+      (club.strategy.staminaDrain - 10) * 0.25;
+
+    const minFoulsFromCards =
+      (club.id === home.id ? homeYellowCards : awayYellowCards) * 2 +
+      ownRedCards * 2 +
+      2;
+
+    const expectedFouls =
+      7.5 +
+      aggroFoulMod +
+      lostDuelsCount * 0.55 +
+      fatigueFoulMod +
+      sampleGaussian(1.8);
+
+    const fouls = Math.max(
+      minFoulsFromCards,
+      Math.round(clamp(expectedFouls, minFoulsFromCards, 24))
+    );
+
+    // 8. JEBAKAN OFFSIDE (Offsides):
+    // Sangat ditentukan oleh strategi garis pertahanan LAWAN + disiplin bek/pelatih lawan,
+    // dikombinasikan dengan kecenderungan serangan vertikal tim sendiri.
+    const oppTrapBias = STRATEGY_OFFSIDE_TRAP_BIAS[oppClub.strategy.id] ?? 0;
+    const oppDisciplineFactor =
+      (avgOppDefOvr - 74) * 0.12 +
+      ((oppClub.id === home.id ? awayCoachMultiplier : homeCoachMultiplier) - 0.85) * 4.5;
+    const ownVerticality =
+      club.strategy.id === 'counter_attack' || club.strategy.id === 'long_ball'
+        ? 1.1
+        : 0.3;
+
+    const expectedOffsides =
+      1.6 +
+      oppTrapBias +
+      oppDisciplineFactor +
+      ownVerticality +
+      sampleGaussian(0.95);
+
+    const offsides = Math.max(0, Math.round(clamp(expectedOffsides, 0, 10)));
+
+    return {
+      shots: rawShots,
+      shotsOnTarget,
+      bigChances,
+      corners,
+      passAccuracy,
+      fouls,
+      offsides,
+      oppGkOvr,
+    };
+  };
+
+  const homeMetrics = calcAttackMetrics(
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    home,
+    away,
+    homePossession,
+    h2h.homeAttackVsAwayDefDelta,
+    h2h.leftFlankHomeNet + h2h.rightFlankHomeNet,
+    homeRedCards,
+    homeGoals,
+    homeTunnelGoals
+  );
+
+  const awayMetrics = calcAttackMetrics(
+    awayEvaluatedXI,
+    homeEvaluatedXI,
+    away,
+    home,
+    awayPossession,
+    h2h.awayAttackVsHomeDefDelta,
+    h2h.leftFlankAwayNet + h2h.rightFlankAwayNet,
+    awayRedCards,
+    awayGoals,
+    awayTunnelGoals
+  );
+
+  // Hukum Kekekalan Tembakan Tepat Sasaran -> Penyelamatan Kiper 100% akurat
+  const homeSaves = Math.max(0, awayMetrics.shotsOnTarget - awayGoals);
+  const awaySaves = Math.max(0, homeMetrics.shotsOnTarget - homeGoals);
+
+  return {
+    home: {
+      possession: homePossession,
+      shots: homeMetrics.shots,
+      shotsOnTarget: homeMetrics.shotsOnTarget,
+      bigChances: homeMetrics.bigChances,
+      saves: homeSaves,
+      corners: homeMetrics.corners,
+      fouls: homeMetrics.fouls,
+      offsides: homeMetrics.offsides,
+      yellowCards: homeYellowCards,
+      redCards: homeRedCards,
+      passAccuracy: homeMetrics.passAccuracy,
+    },
+    away: {
+      possession: awayPossession,
+      shots: awayMetrics.shots,
+      shotsOnTarget: awayMetrics.shotsOnTarget,
+      bigChances: awayMetrics.bigChances,
+      saves: awaySaves,
+      corners: awayMetrics.corners,
+      fouls: awayMetrics.fouls,
+      offsides: awayMetrics.offsides,
+      yellowCards: awayYellowCards,
+      redCards: awayRedCards,
+      passAccuracy: awayMetrics.passAccuracy,
+    },
+  };
+}
+
 function generateVariedMatchNarrative(
   home: ClubSetup,
   away: ClubSetup,
@@ -869,7 +1246,15 @@ function generateVariedMatchNarrative(
       ]);
     }
   } else if (winner && loser) {
-    if (goalDiff >= 3) {
+    const winnerPoss =
+      outcome === 'HOME_WIN' ? matchStats.home.possession : matchStats.away.possession;
+
+    if (winnerPoss <= 41) {
+      headline = pickRandom([
+        `Serangan Balik Mematikan! ${winner.name} Tumbangkan ${loser.name} ${homeGoals}-${awayGoals} Meski Kalah Penguasaan Bola`,
+        `Efisiensi Tingkat Tinggi: ${winner.shortName} Curi Kemenangan ${homeGoals}-${awayGoals} dengan ${winnerPoss}% Penguasaan Bola`,
+      ]);
+    } else if (goalDiff >= 3) {
       headline = pickRandom([
         `Pesta Gol! ${winner.name} Tampil Digdaya Tumbangkan ${loser.name} ${homeGoals}-${awayGoals}`,
         `Dominasi Total ${winner.name} Tak Terbendung Saat Melibas ${loser.name}`,
@@ -902,7 +1287,7 @@ function generateVariedMatchNarrative(
   const zoneDesc = zoneLabelMap[topZone.zoneName];
 
   const summary = pickRandom([
-    `${home.shortName} mencatatkan ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan, sementara ${away.shortName} membalas lewat ${matchStats.away.shots} percobaan peluang di laga yang dikuasai ${dominantTeamName} pada ${zoneDesc}.`,
+    `${home.shortName} mencatatkan ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran), sementara ${away.shortName} membalas lewat ${matchStats.away.shots} percobaan peluang di laga yang dikuasai ${dominantTeamName} pada ${zoneDesc}.`,
     `Pertandingan berlangsung intens dengan total ${matchStats.home.fouls + matchStats.away.fouls} pelanggaran dan ${matchStats.home.offsides + matchStats.away.offsides} jebakan offside, di mana ${dominantTeamName} tampil lebih efektif memanfaatkan ruang di ${zoneDesc}.`,
     `Kunci jalannya laga terlihat jelas di ${zoneDesc}: kiper ${home.shortName} melakukan ${matchStats.home.saves} penyelamatan krusial dan kiper ${away.shortName} menggagalkan ${matchStats.away.saves} tembakan tepat sasaran.`,
   ]);
@@ -937,6 +1322,17 @@ function generateVariedMatchNarrative(
   if (matchStats.away.saves >= 4) {
     highlights.push(
       `🧤 Aksi Brilian: Kiper ${away.name} mencatatkan ${matchStats.away.saves} penyelamatan gemilang di bawah mistar!`
+    );
+  }
+
+  if (matchStats.home.offsides >= 5) {
+    highlights.push(
+      `🚩 Jebakan Offside Rapat: Garis pertahanan ${away.name} sukses menjebak penyerang ${home.name} offside sebanyak ${matchStats.home.offsides} kali.`
+    );
+  }
+  if (matchStats.away.offsides >= 5) {
+    highlights.push(
+      `🚩 Jebakan Offside Rapat: Garis pertahanan ${home.name} sukses menjebak penyerang ${away.name} offside sebanyak ${matchStats.away.offsides} kali.`
     );
   }
 
@@ -1138,7 +1534,6 @@ export function simulateQuantumMatch(
     awayGoals = baseDraw;
   }
 
-  // Bangkitkan menit gol menggunakan Proses Hawkes
   const allGoalMinutes = sampleHawkesGoalMinutes(homeGoals + awayGoals);
   const goals: GoalEvent[] = [];
 
@@ -1191,141 +1586,24 @@ export function simulateQuantumMatch(
     ...evaluateQuantumDisciplineAndInjuries(awayEvaluatedXI, away.id, away.strategy),
   ];
 
-  // ============================================================================
-  // STATISTIK PERTANDINGAN LENGKAP & KONSISTENSI PENYELAMATAN KIPER
-  // ============================================================================
-  const midDuel = h2h.duels.find((d) => d.zoneName === 'MIDFIELD');
-  const midDiff = midDuel ? midDuel.delta : 0;
-  const possShift =
-    (home.strategy.id === 'tiki_taka' ? 5 : 0) -
-    (away.strategy.id === 'tiki_taka' ? 5 : 0) -
-    (home.strategy.id === 'park_the_bus' ? 6 : 0) +
-    (away.strategy.id === 'park_the_bus' ? 6 : 0);
-
-  const homePossession = Math.round(clamp(50 + midDiff * 0.9 + possShift, 32, 68));
-  const awayPossession = 100 - homePossession;
-
-  // Tembakan tepat sasaran selalu >= jumlah gol + minimal 1..6 tembakan yang diselamatkan kiper
-  // sehingga kiper tim pemenang pun tetap mencatat penyelamatan realistis!
-  const homeSavedShots = Math.max(
-    1,
-    Math.round(clamp(2.2 + (homeAttAvg - awayDefAvg) * 0.14 + Math.random() * 3.5, 1, 7))
-  );
-  const awaySavedShots = Math.max(
-    1,
-    Math.round(clamp(2.2 + (awayAttAvg - homeDefAvg) * 0.14 + Math.random() * 3.5, 1, 7))
-  );
-
-  const homeShotsOnTarget = homeGoals + homeSavedShots;
-  const awayShotsOnTarget = awayGoals + awaySavedShots;
-
-  // Penyelamatan kiper = Tembakan tepat sasaran lawan dikurangi gol yang masuk
-  const homeGkSaves = Math.max(0, awayShotsOnTarget - awayGoals);
-  const awayGkSaves = Math.max(0, homeShotsOnTarget - homeGoals);
-
-  const homeShots = homeShotsOnTarget + Math.floor(Math.random() * 6) + 3;
-  const awayShots = awayShotsOnTarget + Math.floor(Math.random() * 6) + 3;
-
-  const homeBigChances = Math.max(
+  const matchStats = computeOrganicMatchStatistics({
+    home,
+    away,
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    homeCoachMultiplier: homeTacticEval.coachMultiplier,
+    awayCoachMultiplier: awayTacticEval.coachMultiplier,
+    interferenceCosine: collapsed.interferenceCosine,
+    h2h,
     homeGoals,
-    Math.round(homeShotsOnTarget * 0.48 + (Math.random() < 0.5 ? 1 : 0))
-  );
-  const awayBigChances = Math.max(
     awayGoals,
-    Math.round(awayShotsOnTarget * 0.48 + (Math.random() < 0.5 ? 1 : 0))
-  );
+    homeTunnelGoals,
+    awayTunnelGoals,
+    events,
+  });
 
-  const homeCorners = Math.max(
-    1,
-    Math.round(homeShots * 0.42 + (home.strategy.id === 'wing_play' ? 2 : 0))
-  );
-  const awayCorners = Math.max(
-    1,
-    Math.round(awayShots * 0.42 + (away.strategy.id === 'wing_play' ? 2 : 0))
-  );
-
-  const homeFouls = Math.max(
-    4,
-    Math.round(
-      7 +
-        (home.strategy.quantumParams.fermiTemp - 1) * 8 +
-        Math.floor(Math.random() * 5)
-    )
-  );
-  const awayFouls = Math.max(
-    4,
-    Math.round(
-      7 +
-        (away.strategy.quantumParams.fermiTemp - 1) * 8 +
-        Math.floor(Math.random() * 5)
-    )
-  );
-
-  const homeOffsides = Math.max(
-    0,
-    Math.round(
-      1 +
-        (away.strategy.id === 'high_line_offside' ? 3 : 0) +
-        Math.floor(Math.random() * 3)
-    )
-  );
-  const awayOffsides = Math.max(
-    0,
-    Math.round(
-      1 +
-        (home.strategy.id === 'high_line_offside' ? 3 : 0) +
-        Math.floor(Math.random() * 3)
-    )
-  );
-
-  const homeYellowCards = events.filter(
-    (e) => e.teamId === home.id && e.type === 'YELLOW_CARD'
-  ).length;
-  const awayYellowCards = events.filter(
-    (e) => e.teamId === away.id && e.type === 'YELLOW_CARD'
-  ).length;
-  const homeRedCards = events.filter(
-    (e) => e.teamId === home.id && e.type === 'RED_CARD'
-  ).length;
-  const awayRedCards = events.filter(
-    (e) => e.teamId === away.id && e.type === 'RED_CARD'
-  ).length;
-
-  const homePassAccuracy = Math.round(
-    clamp(76 + (homePossession - 50) * 0.45 + (home.strategy.id === 'tiki_taka' ? 4 : 0), 72, 94)
-  );
-  const awayPassAccuracy = Math.round(
-    clamp(76 + (awayPossession - 50) * 0.45 + (away.strategy.id === 'tiki_taka' ? 4 : 0), 72, 94)
-  );
-
-  const matchStats = {
-    home: {
-      possession: homePossession,
-      shots: homeShots,
-      shotsOnTarget: homeShotsOnTarget,
-      bigChances: homeBigChances,
-      saves: homeGkSaves,
-      corners: homeCorners,
-      fouls: homeFouls,
-      offsides: homeOffsides,
-      yellowCards: homeYellowCards,
-      redCards: homeRedCards,
-      passAccuracy: homePassAccuracy,
-    },
-    away: {
-      possession: awayPossession,
-      shots: awayShots,
-      shotsOnTarget: awayShotsOnTarget,
-      bigChances: awayBigChances,
-      saves: awayGkSaves,
-      corners: awayCorners,
-      fouls: awayFouls,
-      offsides: awayOffsides,
-      yellowCards: awayYellowCards,
-      redCards: awayRedCards,
-      passAccuracy: awayPassAccuracy,
-    },
-  };
+  const homeGkSaves = matchStats.home.saves;
+  const awayGkSaves = matchStats.away.saves;
 
   const playerStaminaLoss: Record<string, number> = {};
   const playerStaminaRecovery: Record<string, number> = {};
@@ -1342,7 +1620,6 @@ export function simulateQuantumMatch(
     playerStaminaRecovery
   );
 
-  // Perbarui Form Ornstein-Uhlenbeck & Tentukan Man of the Match
   const playerNextForm: Record<string, number> = {};
   const allSlots = [...homeEvaluatedXI, ...awayEvaluatedXI].filter(
     (s) => s.player.originClubId !== 'academy'
