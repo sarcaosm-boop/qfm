@@ -1,0 +1,6 @@
+{
+  "name": "Quantum Football Manager",
+  "description": "Quantum Football Manager web application built with React, TypeScript, and Tailwind CSS.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,580 @@
+Buat file `src/data/tacticsAndQuantum.json` dengan isi lengkap dan persis seperti JSON di bawah ini tanpa mengurangi satu baris pun. Jangan buat UI dulu:
+
+```json
+{
+  "formations": [
+    {
+      "id": "4-3-3-attack",
+      "name": "4-3-3 Attack",
+      "category": "Attacking",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CM", "zone": "MID_CENTER", "x": 32, "y": 48 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 68, "y": 48 },
+        { "slotIndex": 7, "pos": "CAM", "zone": "MID_CENTER", "x": 50, "y": 64 },
+        { "slotIndex": 8, "pos": "LW", "zone": "ATT_LEFT", "x": 18, "y": 80 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 },
+        { "slotIndex": 10, "pos": "RW", "zone": "ATT_RIGHT", "x": 82, "y": 80 }
+      ]
+    },
+    {
+      "id": "4-3-3-holding",
+      "name": "4-3-3 Holding",
+      "category": "Balanced",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 42 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 30, "y": 56 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 70, "y": 56 },
+        { "slotIndex": 8, "pos": "LW", "zone": "ATT_LEFT", "x": 18, "y": 80 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 },
+        { "slotIndex": 10, "pos": "RW", "zone": "ATT_RIGHT", "x": 82, "y": 80 }
+      ]
+    },
+    {
+      "id": "4-2-3-1",
+      "name": "4-2-3-1 Wide",
+      "category": "Balanced",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 36, "y": 44 },
+        { "slotIndex": 6, "pos": "CDM", "zone": "MID_CENTER", "x": 64, "y": 44 },
+        { "slotIndex": 7, "pos": "LW", "zone": "ATT_LEFT", "x": 18, "y": 66 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 50, "y": 65 },
+        { "slotIndex": 9, "pos": "RW", "zone": "ATT_RIGHT", "x": 82, "y": 66 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 }
+      ]
+    },
+    {
+      "id": "4-4-2-flat",
+      "name": "4-4-2 Flat",
+      "category": "Balanced",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "LW", "zone": "ATT_LEFT", "x": 16, "y": 54 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 38, "y": 52 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 62, "y": 52 },
+        { "slotIndex": 8, "pos": "RW", "zone": "ATT_RIGHT", "x": 84, "y": 54 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 38, "y": 83 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 62, "y": 83 }
+      ]
+    },
+    {
+      "id": "4-4-2-diamond",
+      "name": "4-4-2 Diamond Narrow",
+      "category": "Control",
+      "hasWingPresence": false,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 40 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 30, "y": 54 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 70, "y": 54 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 50, "y": 67 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 38, "y": 84 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 62, "y": 84 }
+      ]
+    },
+    {
+      "id": "3-5-2",
+      "name": "3-5-2 Wingbacks",
+      "category": "Control",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "CB", "zone": "DEF_CENTER", "x": 26, "y": 24 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 22 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 74, "y": 24 },
+        { "slotIndex": 4, "pos": "LB", "zone": "DEF_LEFT", "x": 12, "y": 52 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 42 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 34, "y": 56 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 66, "y": 56 },
+        { "slotIndex": 8, "pos": "RB", "zone": "DEF_RIGHT", "x": 88, "y": 52 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 38, "y": 83 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 62, "y": 83 }
+      ]
+    },
+    {
+      "id": "3-4-3",
+      "name": "3-4-3 Diamond Front",
+      "category": "Attacking",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "CB", "zone": "DEF_CENTER", "x": 26, "y": 24 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 22 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 74, "y": 24 },
+        { "slotIndex": 4, "pos": "LB", "zone": "DEF_LEFT", "x": 14, "y": 50 },
+        { "slotIndex": 5, "pos": "CM", "zone": "MID_CENTER", "x": 38, "y": 48 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 62, "y": 48 },
+        { "slotIndex": 7, "pos": "RB", "zone": "DEF_RIGHT", "x": 86, "y": 50 },
+        { "slotIndex": 8, "pos": "LW", "zone": "ATT_LEFT", "x": 24, "y": 76 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 },
+        { "slotIndex": 10, "pos": "RW", "zone": "ATT_RIGHT", "x": 76, "y": 76 }
+      ]
+    },
+    {
+      "id": "5-3-2",
+      "name": "5-3-2 Low Block",
+      "category": "Defensive",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 12, "y": 32 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 30, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 21 },
+        { "slotIndex": 4, "pos": "CB", "zone": "DEF_CENTER", "x": 70, "y": 23 },
+        { "slotIndex": 5, "pos": "RB", "zone": "DEF_RIGHT", "x": 88, "y": 32 },
+        { "slotIndex": 6, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 44 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 32, "y": 56 },
+        { "slotIndex": 8, "pos": "CM", "zone": "MID_CENTER", "x": 68, "y": 56 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 38, "y": 83 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 62, "y": 83 }
+      ]
+    },
+    {
+      "id": "4-1-4-1",
+      "name": "4-1-4-1 Anchor",
+      "category": "Control",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 40 },
+        { "slotIndex": 6, "pos": "LW", "zone": "ATT_LEFT", "x": 16, "y": 62 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 36, "y": 58 },
+        { "slotIndex": 8, "pos": "CM", "zone": "MID_CENTER", "x": 64, "y": 58 },
+        { "slotIndex": 9, "pos": "RW", "zone": "ATT_RIGHT", "x": 84, "y": 62 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 }
+      ]
+    },
+    {
+      "id": "4-3-2-1",
+      "name": "4-3-2-1 Christmas Tree",
+      "category": "Control",
+      "hasWingPresence": false,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CM", "zone": "MID_CENTER", "x": 28, "y": 47 },
+        { "slotIndex": 6, "pos": "CDM", "zone": "MID_CENTER", "x": 50, "y": 44 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 72, "y": 47 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 35, "y": 67 },
+        { "slotIndex": 9, "pos": "CAM", "zone": "MID_CENTER", "x": 65, "y": 67 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 }
+      ]
+    },
+    {
+      "id": "4-2-2-2",
+      "name": "4-2-2-2 Magic Box",
+      "category": "Attacking",
+      "hasWingPresence": false,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 36, "y": 44 },
+        { "slotIndex": 6, "pos": "CDM", "zone": "MID_CENTER", "x": 64, "y": 44 },
+        { "slotIndex": 7, "pos": "CAM", "zone": "MID_CENTER", "x": 32, "y": 64 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 68, "y": 64 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 38, "y": 84 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 62, "y": 84 }
+      ]
+    },
+    {
+      "id": "3-4-2-1",
+      "name": "3-4-2-1 Box Midfield",
+      "category": "Control",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "CB", "zone": "DEF_CENTER", "x": 26, "y": 24 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 22 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 74, "y": 24 },
+        { "slotIndex": 4, "pos": "LB", "zone": "DEF_LEFT", "x": 14, "y": 50 },
+        { "slotIndex": 5, "pos": "CM", "zone": "MID_CENTER", "x": 38, "y": 46 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 62, "y": 46 },
+        { "slotIndex": 7, "pos": "RB", "zone": "DEF_RIGHT", "x": 86, "y": 50 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 34, "y": 68 },
+        { "slotIndex": 9, "pos": "CAM", "zone": "MID_CENTER", "x": 66, "y": 68 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 }
+      ]
+    },
+    {
+      "id": "3-4-1-2",
+      "name": "3-4-1-2 Trequartista",
+      "category": "Attacking",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "CB", "zone": "DEF_CENTER", "x": 26, "y": 24 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 22 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 74, "y": 24 },
+        { "slotIndex": 4, "pos": "LB", "zone": "DEF_LEFT", "x": 14, "y": 50 },
+        { "slotIndex": 5, "pos": "CM", "zone": "MID_CENTER", "x": 38, "y": 47 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 62, "y": 47 },
+        { "slotIndex": 7, "pos": "RB", "zone": "DEF_RIGHT", "x": 86, "y": 50 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 50, "y": 66 },
+        { "slotIndex": 9, "pos": "ST", "zone": "ATT_CENTER", "x": 37, "y": 84 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 63, "y": 84 }
+      ]
+    },
+    {
+      "id": "5-4-1",
+      "name": "5-4-1 Fortress",
+      "category": "Defensive",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 12, "y": 30 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 30, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 50, "y": 21 },
+        { "slotIndex": 4, "pos": "CB", "zone": "DEF_CENTER", "x": 70, "y": 23 },
+        { "slotIndex": 5, "pos": "RB", "zone": "DEF_RIGHT", "x": 88, "y": 30 },
+        { "slotIndex": 6, "pos": "LW", "zone": "ATT_LEFT", "x": 16, "y": 56 },
+        { "slotIndex": 7, "pos": "CM", "zone": "MID_CENTER", "x": 38, "y": 50 },
+        { "slotIndex": 8, "pos": "CM", "zone": "MID_CENTER", "x": 62, "y": 50 },
+        { "slotIndex": 9, "pos": "RW", "zone": "ATT_RIGHT", "x": 84, "y": 56 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 84 }
+      ]
+    },
+    {
+      "id": "4-5-1",
+      "name": "4-5-1 Compact Triangle",
+      "category": "Defensive",
+      "hasWingPresence": true,
+      "slots": [
+        { "slotIndex": 0, "pos": "GK", "zone": "GK", "x": 50, "y": 8 },
+        { "slotIndex": 1, "pos": "LB", "zone": "DEF_LEFT", "x": 16, "y": 26 },
+        { "slotIndex": 2, "pos": "CB", "zone": "DEF_CENTER", "x": 38, "y": 23 },
+        { "slotIndex": 3, "pos": "CB", "zone": "DEF_CENTER", "x": 62, "y": 23 },
+        { "slotIndex": 4, "pos": "RB", "zone": "DEF_RIGHT", "x": 84, "y": 26 },
+        { "slotIndex": 5, "pos": "CDM", "zone": "MID_CENTER", "x": 36, "y": 43 },
+        { "slotIndex": 6, "pos": "CM", "zone": "MID_CENTER", "x": 64, "y": 46 },
+        { "slotIndex": 7, "pos": "LW", "zone": "ATT_LEFT", "x": 16, "y": 62 },
+        { "slotIndex": 8, "pos": "CAM", "zone": "MID_CENTER", "x": 50, "y": 62 },
+        { "slotIndex": 9, "pos": "RW", "zone": "ATT_RIGHT", "x": 84, "y": 62 },
+        { "slotIndex": 10, "pos": "ST", "zone": "ATT_CENTER", "x": 50, "y": 86 }
+      ]
+    }
+  ],
+  "strategies": [
+    {
+      "id": "gegenpressing",
+      "name": "Gegenpressing",
+      "description": "Tekanan balik instan begitu kehilangan bola untuk merebut penguasaan di sepertiga akhir lawan.",
+      "staminaDrain": 18,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["tiki_taka", "overload_midfield", "long_ball"],
+      "weakAgainst": ["counter_attack", "catenaccio", "high_line_offside"],
+      "idealFormations": ["4-2-3-1", "4-3-3-attack", "3-4-3", "4-4-2-flat"],
+      "quantumParams": {
+        "basePhaseRad": 0.25,
+        "tunnelKappa": 0.13,
+        "fermiTemp": 1.45
+      }
+    },
+    {
+      "id": "tiki_taka",
+      "name": "Tiki-Taka",
+      "description": "Sirkulasi umpan pendek cepat dan segitiga posisi untuk membongkar blok pertahanan rapat.",
+      "staminaDrain": 12,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["park_the_bus", "catenaccio", "overload_midfield"],
+      "weakAgainst": ["gegenpressing", "total_football", "high_line_offside"],
+      "idealFormations": ["4-3-3-holding", "4-2-3-1", "4-3-2-1", "3-4-2-1"],
+      "quantumParams": {
+        "basePhaseRad": 0.50,
+        "tunnelKappa": 0.15,
+        "fermiTemp": 1.15
+      }
+    },
+    {
+      "id": "counter_attack",
+      "name": "Counter-Attack",
+      "description": "Menyerap tekanan di zona sendiri lalu melancarkan transisi vertikal kilat ke ruang kosong lawan.",
+      "staminaDrain": 11,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["gegenpressing", "high_line_offside", "total_football"],
+      "weakAgainst": ["park_the_bus", "catenaccio", "overload_midfield"],
+      "idealFormations": ["3-5-2", "5-3-2", "4-2-3-1", "4-4-2-flat"],
+      "quantumParams": {
+        "basePhaseRad": 0.80,
+        "tunnelKappa": 0.12,
+        "fermiTemp": 1.10
+      }
+    },
+    {
+      "id": "wing_play",
+      "name": "Wing Play",
+      "description": "Memaksimalkan lebar lapangan lewat overlap bek sayap dan umpan silang ke kotak penalti.",
+      "staminaDrain": 13,
+      "wingZoneBonus": 0.08,
+      "strongAgainst": ["catenaccio", "park_the_bus", "overload_midfield"],
+      "weakAgainst": ["total_football", "long_ball", "high_line_offside"],
+      "idealFormations": ["4-3-3-attack", "4-4-2-flat", "3-5-2", "3-4-3"],
+      "quantumParams": {
+        "basePhaseRad": 1.05,
+        "tunnelKappa": 0.15,
+        "fermiTemp": 1.20
+      }
+    },
+    {
+      "id": "park_the_bus",
+      "name": "Park the Bus",
+      "description": "Blok pertahanan sangat rendah dengan dua lapis kompak di depan kotak penalti untuk meredam serangan.",
+      "staminaDrain": 9,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["counter_attack", "long_ball", "high_line_offside"],
+      "weakAgainst": ["tiki_taka", "wing_play", "total_football"],
+      "idealFormations": ["5-3-2", "5-4-1", "4-5-1", "4-1-4-1"],
+      "quantumParams": {
+        "basePhaseRad": 1.35,
+        "tunnelKappa": 0.22,
+        "fermiTemp": 0.90
+      }
+    },
+    {
+      "id": "total_football",
+      "name": "Total Football",
+      "description": "Pertukaran posisi cair antarlini di mana seluruh pemain aktif menyerang maupun bertahan secara kolektif.",
+      "staminaDrain": 17,
+      "wingZoneBonus": 0.04,
+      "strongAgainst": ["tiki_taka", "wing_play", "catenaccio"],
+      "weakAgainst": ["counter_attack", "long_ball", "overload_midfield"],
+      "idealFormations": ["3-4-3", "4-3-3-attack", "3-4-2-1", "4-2-2-2"],
+      "quantumParams": {
+        "basePhaseRad": 0.35,
+        "tunnelKappa": 0.14,
+        "fermiTemp": 1.40
+      }
+    },
+    {
+      "id": "long_ball",
+      "name": "Direct Long Ball",
+      "description": "Umpan jauh langsung melewati lini tengah menuju penyerang target untuk memenangkan bola kedua.",
+      "staminaDrain": 10,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["high_line_offside", "wing_play", "total_football"],
+      "weakAgainst": ["gegenpressing", "park_the_bus", "catenaccio"],
+      "idealFormations": ["4-4-2-flat", "3-5-2", "5-3-2", "4-1-4-1"],
+      "quantumParams": {
+        "basePhaseRad": 1.20,
+        "tunnelKappa": 0.13,
+        "fermiTemp": 1.05
+      }
+    },
+    {
+      "id": "catenaccio",
+      "name": "Catenaccio",
+      "description": "Pertahanan gerendel disiplin dengan penjagaan ketat individu dan serangan balik terukur.",
+      "staminaDrain": 10,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["counter_attack", "long_ball", "gegenpressing"],
+      "weakAgainst": ["tiki_taka", "wing_play", "total_football"],
+      "idealFormations": ["5-3-2", "5-4-1", "3-5-2", "4-5-1"],
+      "quantumParams": {
+        "basePhaseRad": 1.50,
+        "tunnelKappa": 0.21,
+        "fermiTemp": 0.95
+      }
+    },
+    {
+      "id": "overload_midfield",
+      "name": "Overload Midfield",
+      "description": "Memadati sektor tengah untuk mengunci distribusi bola lawan dan mendominasi duel lini kedua.",
+      "staminaDrain": 14,
+      "wingZoneBonus": -0.04,
+      "strongAgainst": ["counter_attack", "total_football", "high_line_offside"],
+      "weakAgainst": ["gegenpressing", "tiki_taka", "wing_play"],
+      "idealFormations": ["4-4-2-diamond", "4-3-2-1", "4-2-2-2", "3-4-1-2"],
+      "quantumParams": {
+        "basePhaseRad": 0.65,
+        "tunnelKappa": 0.16,
+        "fermiTemp": 1.25
+      }
+    },
+    {
+      "id": "high_line_offside",
+      "name": "High Line & Offside Trap",
+      "description": "Garis pertahanan tinggi yang menekan ruang gerak lawan dan menjebak penyerang dalam posisi offside.",
+      "staminaDrain": 15,
+      "wingZoneBonus": 0,
+      "strongAgainst": ["tiki_taka", "wing_play", "gegenpressing"],
+      "weakAgainst": ["counter_attack", "park_the_bus", "long_ball"],
+      "idealFormations": ["4-2-3-1", "4-3-3-holding", "4-1-4-1", "4-4-2-flat"],
+      "quantumParams": {
+        "basePhaseRad": 0.40,
+        "tunnelKappa": 0.14,
+        "fermiTemp": 1.35
+      }
+    }
+  ],
+  "quantumMatrix": {
+    "description": "Matriks beda fase (delta_theta dalam radian) untuk rumus interferensi Aturan Born: ampHomeSq = rH^2 + 0.15 * rH * rA * cos(delta_theta). Nilai 0.35 = interferensi konstruktif kuat (counter unggul), 1.5708 = ortogonal/netral, 2.79 = interferensi destruktif.",
+    "coachAlignmentPhaseShift": {
+      "fullMatch": -0.18,
+      "partialMatch": 0.0,
+      "mismatch": 0.25
+    },
+    "formationTacticHarmonyShift": {
+      "idealFormation": -0.12,
+      "standardFormation": 0.0,
+      "wingPlayWithoutWingPenalty": 0.22
+    },
+    "phaseDiffMatrix": {
+      "gegenpressing": {
+        "gegenpressing": 1.5708,
+        "tiki_taka": 0.35,
+        "counter_attack": 2.79,
+        "wing_play": 1.5708,
+        "park_the_bus": 1.5708,
+        "total_football": 1.5708,
+        "long_ball": 0.35,
+        "catenaccio": 2.79,
+        "overload_midfield": 0.35,
+        "high_line_offside": 2.79
+      },
+      "tiki_taka": {
+        "gegenpressing": 2.79,
+        "tiki_taka": 1.5708,
+        "counter_attack": 1.5708,
+        "wing_play": 1.5708,
+        "park_the_bus": 0.35,
+        "total_football": 2.79,
+        "long_ball": 1.5708,
+        "catenaccio": 0.35,
+        "overload_midfield": 0.35,
+        "high_line_offside": 2.79
+      },
+      "counter_attack": {
+        "gegenpressing": 0.35,
+        "tiki_taka": 1.5708,
+        "counter_attack": 1.5708,
+        "wing_play": 1.5708,
+        "park_the_bus": 2.79,
+        "total_football": 0.35,
+        "long_ball": 1.5708,
+        "catenaccio": 2.79,
+        "overload_midfield": 2.79,
+        "high_line_offside": 0.35
+      },
+      "wing_play": {
+        "gegenpressing": 1.5708,
+        "tiki_taka": 1.5708,
+        "counter_attack": 1.5708,
+        "wing_play": 1.5708,
+        "park_the_bus": 0.35,
+        "total_football": 2.79,
+        "long_ball": 2.79,
+        "catenaccio": 0.35,
+        "overload_midfield": 0.35,
+        "high_line_offside": 2.79
+      },
+      "park_the_bus": {
+        "gegenpressing": 1.5708,
+        "tiki_taka": 2.79,
+        "counter_attack": 0.35,
+        "wing_play": 2.79,
+        "park_the_bus": 1.5708,
+        "total_football": 1.5708,
+        "long_ball": 0.35,
+        "catenaccio": 1.5708,
+        "overload_midfield": 1.5708,
+        "high_line_offside": 0.35
+      },
+      "total_football": {
+        "gegenpressing": 1.5708,
+        "tiki_taka": 0.35,
+        "counter_attack": 2.79,
+        "wing_play": 0.35,
+        "park_the_bus": 1.5708,
+        "total_football": 1.5708,
+        "long_ball": 2.79,
+        "catenaccio": 0.35,
+        "overload_midfield": 2.79,
+        "high_line_offside": 1.5708
+      },
+      "long_ball": {
+        "gegenpressing": 2.79,
+        "tiki_taka": 1.5708,
+        "counter_attack": 1.5708,
+        "wing_play": 0.35,
+        "park_the_bus": 2.79,
+        "total_football": 0.35,
+        "long_ball": 1.5708,
+        "catenaccio": 2.79,
+        "overload_midfield": 1.5708,
+        "high_line_offside": 0.35
+      },
+      "catenaccio": {
+        "gegenpressing": 0.35,
+        "tiki_taka": 2.79,
+        "counter_attack": 0.35,
+        "wing_play": 2.79,
+        "park_the_bus": 1.5708,
+        "total_football": 2.79,
+        "long_ball": 0.35,
+        "catenaccio": 1.5708,
+        "overload_midfield": 1.5708,
+        "high_line_offside": 1.5708
+      },
+      "overload_midfield": {
+        "gegenpressing": 2.79,
+        "tiki_taka": 2.79,
+        "counter_attack": 0.35,
+        "wing_play": 2.79,
+        "park_the_bus": 1.5708,
+        "total_football": 0.35,
+        "long_ball": 1.5708,
+        "catenaccio": 1.5708,
+        "overload_midfield": 1.5708,
+        "high_line_offside": 0.35
+      },
+      "high_line_offside": {
+        "gegenpressing": 0.35,
+        "tiki_taka": 0.35,
+        "counter_attack": 2.79,
+        "wing_play": 0.35,
+        "park_the_bus": 2.79,
+        "total_football": 1.5708,
+        "long_ball": 2.79,
+        "catenaccio": 1.5708,
+        "overload_midfield": 2.79,
+        "high_line_offside": 1.5708
+      }
+    }
+  }
+}
+```
