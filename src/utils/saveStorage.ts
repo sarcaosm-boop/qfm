@@ -1,6 +1,6 @@
 // src/utils/saveStorage.ts
 
-import { Player } from '../engine/quantumEngine';
+import { Player, validateSelectedTacticalLoadout } from '../engine/quantumEngine';
 import {
   ClubState,
   computeLeagueStandings,
@@ -86,12 +86,36 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     };
   }
 
+  const allFormationsList = Object.values(parsed.formations);
+  const allStrategiesList = Object.values(parsed.strategies);
   const normalizedClubs: Record<string, ClubState> = {};
   for (const [cid, rawC] of Object.entries(parsed.clubs)) {
     const squadIds = [...(rawC.startingXI ?? []), ...(rawC.bench ?? [])];
     const fallbackCaps = pickDefaultClubCaptains(squadIds, normalizedPlayers);
+    const loadout = validateSelectedTacticalLoadout({
+      selectedFormationIds:
+        rawC.selectedFormationIds && rawC.selectedFormationIds.length > 0
+          ? rawC.selectedFormationIds
+          : rawC.isGamer && (parsed.unlockedFormationIds?.length ?? 0) > 0
+            ? parsed.unlockedFormationIds!
+            : [rawC.formationId],
+      selectedTacticIds:
+        rawC.selectedTacticIds && rawC.selectedTacticIds.length > 0
+          ? rawC.selectedTacticIds
+          : rawC.isGamer && (parsed.unlockedStrategyIds?.length ?? 0) > 0
+            ? parsed.unlockedStrategyIds!
+            : [rawC.tacticId],
+      allFormations: allFormationsList,
+      allStrategies: allStrategiesList,
+      activeFormationId: rawC.formationId,
+      activeStrategyId: rawC.tacticId,
+    });
     normalizedClubs[cid] = {
       ...rawC,
+      formationId: loadout.activeFormation.id,
+      tacticId: loadout.activeStrategy.id,
+      selectedFormationIds: loadout.selectedFormations.map((f) => f.id),
+      selectedTacticIds: loadout.selectedTactics.map((s) => s.id),
       trophyCabinet: rawC.trophyCabinet ?? [],
       recentForm: Array.isArray(rawC.recentForm) ? rawC.recentForm.slice(-5) : [],
       previousRank:

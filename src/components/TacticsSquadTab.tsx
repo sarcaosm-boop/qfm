@@ -4,10 +4,14 @@ import React, { useMemo, useState } from 'react';
 import {
   AlertTriangle,
   ArrowLeftRight,
+  Check,
+  Flame,
   HeartPulse,
+  LayoutGrid,
   ShieldAlert,
   Users,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   Coach,
@@ -17,14 +21,18 @@ import {
   QuantumMatrix,
   Strategy,
   computeClubAggressionProfile,
+  evaluateClubPhilosophyAlignment,
   evaluateStartingXI,
   evaluateTacticalTriangle,
+  getClubSupporterProfile,
   getCoachFormationMastery,
   getCoachTacticMastery,
   resolveClubLeadership,
+  validateSelectedTacticalLoadout,
 } from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
 import { getPositionGroupColor } from '../utils/clubVisuals';
+import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
 
 interface TacticsSquadTabProps {
@@ -39,6 +47,8 @@ interface TacticsSquadTabProps {
   lastWeekResults: MatchSimulationResult[];
   onChangeFormation: (formationId: string) => void;
   onChangeStrategy: (strategyId: string) => void;
+  onToggleSelectedFormation?: (formationId: string) => void;
+  onToggleSelectedStrategy?: (strategyId: string) => void;
   onSwapPlayers: (
     source: { list: 'startingXI' | 'bench'; index: number },
     target: { list: 'startingXI' | 'bench'; index: number }
@@ -47,6 +57,7 @@ interface TacticsSquadTabProps {
   onSetCaptain: (playerId: string) => void;
   onSetViceCaptain: (playerId: string) => void;
   onOpenAllFyiModal?: () => void;
+  mode?: 'LINEUP' | 'TACTICS' | 'ALL';
 }
 
 type SquadSelection = {
@@ -67,23 +78,63 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   lastWeekResults,
   onChangeFormation,
   onChangeStrategy,
+  onToggleSelectedFormation,
+  onToggleSelectedStrategy,
   onSwapPlayers,
   onAutoArrangeBestXI,
   onSetCaptain,
   onSetViceCaptain,
   onOpenAllFyiModal,
+  mode = 'ALL',
 }) => {
   const [squadViewMode, setSquadViewMode] = useState<'PITCH' | 'SEASON_STATS'>(
     'PITCH'
   );
+  const [showLoadoutEditor, setShowLoadoutEditor] = useState(false);
   const [inspected, setInspected] = useState<SquadSelection | null>(null);
   const [swapSource, setSwapSource] = useState<SquadSelection | null>(null);
   const selectedSwapPlayerId = swapSource?.playerId ?? null;
 
-  const formation =
-    formations[gamerClub.formationId] ?? Object.values(formations)[0];
-  const strategy =
-    strategies[gamerClub.tacticId] ?? Object.values(strategies)[0];
+  const tacticalLoadout = useMemo(
+    () =>
+      validateSelectedTacticalLoadout({
+        selectedFormationIds:
+          gamerClub.selectedFormationIds && gamerClub.selectedFormationIds.length > 0
+            ? gamerClub.selectedFormationIds
+            : unlockedFormationIds,
+        selectedTacticIds:
+          gamerClub.selectedTacticIds && gamerClub.selectedTacticIds.length > 0
+            ? gamerClub.selectedTacticIds
+            : unlockedStrategyIds,
+        allFormations: Object.values(formations),
+        allStrategies: Object.values(strategies),
+        activeFormationId: gamerClub.formationId,
+        activeStrategyId: gamerClub.tacticId,
+      }),
+    [
+      gamerClub.selectedFormationIds,
+      gamerClub.selectedTacticIds,
+      gamerClub.formationId,
+      gamerClub.tacticId,
+      unlockedFormationIds,
+      unlockedStrategyIds,
+      formations,
+      strategies,
+    ]
+  );
+
+  const formation = tacticalLoadout.activeFormation;
+  const strategy = tacticalLoadout.activeStrategy;
+  const selectedFormations = tacticalLoadout.selectedFormations;
+  const selectedTactics = tacticalLoadout.selectedTactics;
+  const selectedFormationIdSet = useMemo(
+    () => new Set(selectedFormations.map((f) => f.id)),
+    [selectedFormations]
+  );
+  const selectedTacticIdSet = useMemo(
+    () => new Set(selectedTactics.map((s) => s.id)),
+    [selectedTactics]
+  );
   const coach = coaches[gamerClub.coachId] ?? Object.values(coaches)[0];
 
   const xiPlayers = useMemo(
@@ -102,6 +153,18 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     [gamerClub.bench, players]
   );
 
+  const philosophyEval = useMemo(
+    () =>
+      evaluateClubPhilosophyAlignment({
+        clubId: gamerClub.id,
+        clubName: gamerClub.name,
+        formation,
+        strategy,
+        coach,
+      }),
+    [gamerClub.id, gamerClub.name, formation, strategy, coach]
+  );
+
   const evaluatedXI = useMemo(
     () =>
       evaluateStartingXI(
@@ -111,7 +174,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
         strategy,
         gamerClub.consecutiveStrategyWeeks ?? 2,
         gamerClub.captainId,
-        gamerClub.viceCaptainId
+        gamerClub.viceCaptainId,
+        undefined,
+        philosophyEval
       ),
     [
       xiPlayers,
@@ -121,6 +186,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       gamerClub.consecutiveStrategyWeeks,
       gamerClub.captainId,
       gamerClub.viceCaptainId,
+      philosophyEval,
     ]
   );
 
@@ -152,13 +218,25 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     : undefined;
 
   const triangle = useMemo(
-    () => evaluateTacticalTriangle(coach, formation, strategy, quantumMatrix),
-    [coach, formation, strategy, quantumMatrix]
+    () =>
+      evaluateTacticalTriangle(
+        coach,
+        formation,
+        strategy,
+        quantumMatrix,
+        philosophyEval
+      ),
+    [coach, formation, strategy, quantumMatrix, philosophyEval]
   );
 
   const clubAggression = useMemo(
     () => computeClubAggressionProfile(coach, strategy, evaluatedXI),
     [coach, strategy, evaluatedXI]
+  );
+
+  const supporterProfile = useMemo(
+    () => getClubSupporterProfile(gamerClub.id, gamerClub.name),
+    [gamerClub.id, gamerClub.name]
   );
 
   const avgEffectiveOvr = useMemo(() => {
@@ -341,9 +419,151 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     return null;
   };
 
+  const showTacticsPanel = mode === 'ALL' || mode === 'TACTICS';
+  const showLineupPitch = mode === 'ALL' || mode === 'LINEUP';
+  const consecutiveWeeks = gamerClub.consecutiveStrategyWeeks ?? 0;
+
   return (
-    <div className="space-y-5">
-      {/* Top Tactics Control Bar */}
+    <div className="space-y-5 pb-20 sm:pb-0">
+      {/* Compact Lineup Header Bar (shown in LINEUP mode only) */}
+      {mode === 'LINEUP' && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="font-display text-base font-bold text-slate-100">
+                Lapangan &amp; Lineup
+              </span>
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-300">
+                {formation.name}
+              </span>
+              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-xs text-slate-300">
+                Kekuatan XI:{' '}
+                <strong className="font-mono text-emerald-300 tabular-nums">
+                  {Math.round(avgEffectiveOvr)}
+                </strong>
+              </span>
+              {unavailableStartersCount > 0 && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {unavailableStartersCount} Starter Absen
+                </span>
+              )}
+            </div>
+
+            <button
+              type="button"
+              onClick={() => {
+                setSwapSource(null);
+                setInspected(null);
+                onAutoArrangeBestXI();
+              }}
+              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+            >
+              <span>⚡ Susun XI Terbaik</span>
+            </button>
+          </div>
+
+          {/* Quick-Switch 3 Formasi & 2 Taktik Terpilih sebelum laga */}
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+              <span className="mr-1 text-[11px] font-semibold text-slate-400">
+                Formasi ({selectedFormations.length}/3):
+              </span>
+              {selectedFormations.map((f) => {
+                const active = f.id === formation.id;
+                const isFav = coach.preferredFormations.includes(f.id);
+                return (
+                  <button
+                    key={`quick-form-${f.id}`}
+                    type="button"
+                    onClick={() => {
+                      setSwapSource(null);
+                      setInspected(null);
+                      onChangeFormation(f.id);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/50'
+                    }`}
+                  >
+                    {f.name}
+                    {isFav ? ' ★' : ''}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2">
+              <span className="mr-1 text-[11px] font-semibold text-slate-400">
+                Taktik ({selectedTactics.length}/2):
+              </span>
+              {selectedTactics.map((s) => {
+                const active = s.id === strategy.id;
+                const isFav = coach.preferredTactic === s.id;
+                return (
+                  <button
+                    key={`quick-tac-${s.id}`}
+                    type="button"
+                    onClick={() => onChangeStrategy(s.id)}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                      active
+                        ? 'border-sky-400 bg-sky-500 text-slate-950'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-500/50'
+                    }`}
+                  >
+                    {s.name}
+                    {isFav ? ' ★' : ''}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* Leadership Bar */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/70 px-3.5 py-2 text-xs">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-amber-400 font-mono text-[10px] font-extrabold text-slate-950">
+                  C
+                </span>
+                <strong className="text-slate-100">
+                  {designatedCaptain?.name ?? 'Belum dipilih'}
+                </strong>
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="inline-flex items-center gap-1.5 text-slate-300">
+                <span className="inline-flex h-5 w-6 items-center justify-center rounded bg-sky-400 font-mono text-[10px] font-extrabold text-slate-950">
+                  VC
+                </span>
+                <strong className="text-slate-100">
+                  {designatedViceCaptain?.name ?? 'Belum dipilih'}
+                </strong>
+              </span>
+            </div>
+            <span
+              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                liveLeadership.role === 'CAPTAIN'
+                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : liveLeadership.role === 'VICE_CAPTAIN'
+                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
+                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+              }`}
+            >
+              {liveLeadership.role === 'CAPTAIN'
+                ? `Kapten Aktif (${liveLeadership.composureBonus >= 0 ? '+' : ''}${liveLeadership.composureBonus.toFixed(1)} Ketenangan)`
+                : liveLeadership.role === 'VICE_CAPTAIN'
+                  ? `Wakil Kapten Aktif (+${liveLeadership.composureBonus.toFixed(1)} Ketenangan)`
+                  : 'Tanpa Pemimpin di XI (-1.1 Ketenangan)'}
+            </span>
+          </div>
+
+          <ClubPhilosophyCard evaluation={philosophyEval} compact />
+        </div>
+      )}
+
+      {/* Top Tactics Control Bar (shown in TACTICS or ALL mode) */}
+      {showTacticsPanel && (
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -377,15 +597,14 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div>
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <label
-                htmlFor="formation-select"
-                className="text-xs font-medium text-slate-400"
-              >
-                Formasi
-              </label>
+        {/* Quick Switcher untuk 3 Formasi & 2 Taktik Terpilih */}
+        <div className="grid grid-cols-1 gap-3 lg:grid-cols-2">
+          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                <LayoutGrid className="h-3.5 w-3.5 text-emerald-400" />
+                <span>Formasi Terpilih ({selectedFormations.length}/3)</span>
+              </span>
               <button
                 type="button"
                 onClick={() => {
@@ -395,62 +614,198 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 }}
                 className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25"
               >
-                <span>⚡ Susun Posisi Terbaik</span>
+                <span>⚡ Susun XI Terbaik</span>
               </button>
             </div>
-            <select
-              id="formation-select"
-              value={formation.id}
-              onChange={(e) => {
-                setSwapSource(null);
-                setInspected(null);
-                onChangeFormation(e.target.value);
-              }}
-              className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              {unlockedFormationIds.map((fid) => {
-                const f = formations[fid];
-                if (!f) return null;
-                const isFav = coach.preferredFormations.includes(fid);
-                const mastery = Math.round(getCoachFormationMastery(coach, fid));
+            <div className="grid grid-cols-3 gap-2">
+              {selectedFormations.map((f) => {
+                const active = f.id === formation.id;
+                const isFav = coach.preferredFormations.includes(f.id);
+                const mastery = Math.round(getCoachFormationMastery(coach, f.id));
                 return (
-                  <option key={fid} value={fid}>
-                    {f.name} ({mastery}%)
-                    {isFav ? ' ★' : ''}
-                  </option>
+                  <button
+                    key={`active-f-${f.id}`}
+                    type="button"
+                    onClick={() => {
+                      setSwapSource(null);
+                      setInspected(null);
+                      onChangeFormation(f.id);
+                    }}
+                    className={`rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="font-mono text-xs font-extrabold">
+                      {f.name}
+                      {isFav ? ' ★' : ''}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      {mastery}% · {f.hasWingPresence ? 'Sayap' : 'Tengah'}
+                    </div>
+                  </button>
                 );
               })}
-            </select>
+            </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="strategy-select"
-              className="mb-1 block text-xs font-medium text-slate-400"
-            >
-              Strategi Bermain
-            </label>
-            <select
-              id="strategy-select"
-              value={strategy.id}
-              onChange={(e) => onChangeStrategy(e.target.value)}
-              className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-sm font-medium text-slate-100 focus:border-emerald-500 focus:outline-none"
-            >
-              {unlockedStrategyIds.map((sid) => {
-                const s = strategies[sid];
-                if (!s) return null;
-                const isFav = coach.preferredTactic === sid;
-                const mastery = Math.round(getCoachTacticMastery(coach, sid));
+          <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+            <div className="flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5 text-xs font-bold text-slate-200">
+                <Zap className="h-3.5 w-3.5 text-sky-400" />
+                <span>Taktik Terpilih ({selectedTactics.length}/2)</span>
+              </span>
+              {onToggleSelectedFormation && onToggleSelectedStrategy && (
+                <button
+                  type="button"
+                  onClick={() => setShowLoadoutEditor((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition-colors hover:bg-amber-500/25"
+                >
+                  <span>
+                    {showLoadoutEditor
+                      ? 'Sembunyikan Paket'
+                      : 'Ubah 3 Formasi & 2 Taktik'}
+                  </span>
+                </button>
+              )}
+            </div>
+            <div className="grid grid-cols-2 gap-2">
+              {selectedTactics.map((s) => {
+                const active = s.id === strategy.id;
+                const isFav = coach.preferredTactic === s.id;
+                const mastery = Math.round(getCoachTacticMastery(coach, s.id));
+                const idealMatch = s.idealFormations.includes(formation.id);
                 return (
-                  <option key={sid} value={sid}>
-                    {s.name} ({mastery}%)
-                    {isFav ? ' ★' : ''}
-                  </option>
+                  <button
+                    key={`active-s-${s.id}`}
+                    type="button"
+                    onClick={() => onChangeStrategy(s.id)}
+                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                      active
+                        ? 'border-sky-400 bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
+                        : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
+                    }`}
+                  >
+                    <div className="truncate text-xs font-extrabold">
+                      {s.name}
+                      {isFav ? ' ★' : ''}
+                    </div>
+                    <div className="mt-0.5 text-[10px] text-slate-400">
+                      {mastery}% · {idealMatch ? 'Ideal dgn formasi' : 'Standar'}
+                    </div>
+                  </button>
                 );
               })}
-            </select>
+            </div>
           </div>
         </div>
+
+        {/* Direct Loadout Picker (Bebas pilih 3 Formasi & 2 Taktik tanpa Gacha) */}
+        {showLoadoutEditor &&
+          onToggleSelectedFormation &&
+          onToggleSelectedStrategy && (
+            <div className="space-y-4 rounded-xl border border-amber-500/30 bg-slate-950/90 p-4">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div>
+                  <h3 className="font-display text-sm font-bold text-amber-300">
+                    Pilih Langsung 3 Formasi &amp; 2 Taktik (Tanpa Gacha)
+                  </h3>
+                  <p className="text-[11px] text-slate-400">
+                    Ketuk formasi/taktik lain untuk mengganti slot tertua atau toggle pilihan langsung.
+                  </p>
+                </div>
+                <div className="flex items-center gap-2 font-mono text-[11px]">
+                  <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 px-2.5 py-1 font-bold text-emerald-300">
+                    Formasi ({selectedFormations.length}/3)
+                  </span>
+                  <span className="rounded-lg border border-sky-500/40 bg-sky-500/10 px-2.5 py-1 font-bold text-sky-300">
+                    Taktik ({selectedTactics.length}/2)
+                  </span>
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Semua Formasi ({Object.values(formations).length})
+                </div>
+                <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-4">
+                  {Object.values(formations).map((f) => {
+                    const isPicked = selectedFormationIdSet.has(f.id);
+                    const isFav = coach.preferredFormations.includes(f.id);
+                    const mastery = Math.round(getCoachFormationMastery(coach, f.id));
+                    return (
+                      <button
+                        key={`pick-f-${f.id}`}
+                        type="button"
+                        onClick={() => onToggleSelectedFormation(f.id)}
+                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                          isPicked
+                            ? 'border-emerald-400 bg-emerald-950/35 text-emerald-200'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-bold">
+                            {f.name}
+                            {isFav ? ' ★' : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            {f.hasWingPresence ? 'Sayap' : 'Tengah'} · {mastery}%
+                          </div>
+                        </div>
+                        {isPicked && (
+                          <Check className="h-4 w-4 shrink-0 text-emerald-400" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="space-y-2">
+                <div className="text-xs font-semibold text-slate-300">
+                  Semua Taktik ({Object.values(strategies).length})
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                  {Object.values(strategies).map((s) => {
+                    const isPicked = selectedTacticIdSet.has(s.id);
+                    const isFav = coach.preferredTactic === s.id;
+                    const mastery = Math.round(getCoachTacticMastery(coach, s.id));
+                    const matchCount = selectedFormations.filter((f) =>
+                      s.idealFormations.includes(f.id)
+                    ).length;
+                    return (
+                      <button
+                        key={`pick-s-${s.id}`}
+                        type="button"
+                        onClick={() => onToggleSelectedStrategy(s.id)}
+                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                          isPicked
+                            ? 'border-sky-400 bg-sky-950/35 text-sky-200'
+                            : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
+                        }`}
+                      >
+                        <div className="min-w-0">
+                          <div className="font-bold">
+                            {s.name}
+                            {isFav ? ' ★' : ''}
+                          </div>
+                          <div className="text-[10px] text-slate-400">
+                            Cocok {matchCount}/3 formasi · {mastery}% · Lelah{' '}
+                            {s.staminaDrain}%
+                          </div>
+                        </div>
+                        {isPicked && (
+                          <Check className="h-4 w-4 shrink-0 text-sky-400" />
+                        )}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            </div>
+          )}
 
         {strategy.id === 'wing_play' && !formation.hasWingPresence && (
           <p className="flex items-center gap-1.5 text-xs text-rose-300">
@@ -543,6 +898,40 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           })()}
         </div>
 
+        {/* Club Philosophy & DNA Alignment Card */}
+        <ClubPhilosophyCard
+          evaluation={philosophyEval}
+          formations={formations}
+          strategies={strategies}
+        />
+
+        {/* Supporter Fanaticism & Stadium Profile Strip */}
+        <div className="flex flex-col justify-between gap-2 rounded-xl border border-orange-500/25 bg-orange-950/15 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center">
+          <div className="min-w-0 space-y-0.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="inline-flex items-center gap-1 font-bold text-orange-300">
+                <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                {supporterProfile.stadiumName}
+              </span>
+              <span className="text-slate-600">·</span>
+              <span className="truncate font-medium text-slate-200">
+                {supporterProfile.ultrasGroup}
+              </span>
+            </div>
+            <p className="text-[11px] leading-snug text-slate-400">
+              {supporterProfile.atmosphereNote}
+            </p>
+          </div>
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="rounded-full border border-orange-500/40 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-bold text-orange-200">
+              {supporterProfile.tierLabel}
+            </span>
+            <span className="rounded-lg border border-orange-500/40 bg-slate-950 px-2.5 py-1 font-mono text-xs font-extrabold text-orange-300 tabular-nums">
+              {supporterProfile.fanaticismIndex}/100
+            </span>
+          </div>
+        </div>
+
         {/* Leadership Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/70 px-3.5 py-2.5 text-xs">
           <div className="flex flex-wrap items-center gap-2.5">
@@ -600,38 +989,144 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </div>
         </div>
 
-        {/* Squad View Mode Switcher */}
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 sm:inline-grid sm:w-auto sm:min-w-[320px]">
-          <button
-            type="button"
-            onClick={() => setSquadViewMode('PITCH')}
-            className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
-              squadViewMode === 'PITCH'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Formasi &amp; Lapangan
-          </button>
-          <button
-            type="button"
-            onClick={() => setSquadViewMode('SEASON_STATS')}
-            className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
-              squadViewMode === 'SEASON_STATS'
-                ? 'bg-emerald-500 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            Statistik Musim ({xiPlayers.length + benchPlayers.length})
-          </button>
-        </div>
-      </div>
+        {/* Squad View Mode Switcher (only shown in ALL mode) */}
+        {mode === 'ALL' && (
+          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 sm:inline-grid sm:w-auto sm:min-w-[320px]">
+            <button
+              type="button"
+              onClick={() => setSquadViewMode('PITCH')}
+              className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+                squadViewMode === 'PITCH'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Formasi &amp; Lapangan
+            </button>
+            <button
+              type="button"
+              onClick={() => setSquadViewMode('SEASON_STATS')}
+              className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+                squadViewMode === 'SEASON_STATS'
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              Statistik Musim ({xiPlayers.length + benchPlayers.length})
+            </button>
+          </div>
+        )}
 
-      {onOpenAllFyiModal && (
+        {/* Formation-Tactic Matchup & Decoherence Card (shown in TACTICS mode) */}
+        {mode === 'TACTICS' && (
+          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-2">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-2.5 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-100">
+                  Karakter Strategi: {strategy.name}
+                </span>
+                <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                  Lelah {strategy.staminaDrain}%
+                </span>
+              </div>
+              <p className="text-[11px] leading-relaxed text-slate-400">
+                {strategy.description}
+              </p>
+              <div className="grid grid-cols-2 gap-2 pt-1">
+                <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/20 p-2.5">
+                  <div className="text-[10px] font-bold text-emerald-400">
+                    Unggul Melawan
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-200">
+                    {strategy.strongAgainst.length > 0
+                      ? strategy.strongAgainst
+                          .map((id) => strategies[id]?.name ?? id)
+                          .join(', ')
+                      : 'Seimbang'}
+                  </div>
+                </div>
+                <div className="rounded-lg border border-rose-500/25 bg-rose-950/20 p-2.5">
+                  <div className="text-[10px] font-bold text-rose-400">
+                    Rentan Melawan
+                  </div>
+                  <div className="mt-0.5 text-[11px] text-slate-200">
+                    {strategy.weakAgainst.length > 0
+                      ? strategy.weakAgainst
+                          .map((id) => strategies[id]?.name ?? id)
+                          .join(', ')
+                      : 'Seimbang'}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-slate-100">
+                  Kecocokan &amp; Variasi Taktik
+                </span>
+                <span
+                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                    consecutiveWeeks >= 9
+                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                      : consecutiveWeeks >= 3
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                  }`}
+                >
+                  {consecutiveWeeks >= 9
+                    ? 'Mulai Terbaca'
+                    : consecutiveWeeks >= 3
+                      ? 'Kompak Optimal'
+                      : 'Adaptasi Awal'}
+                </span>
+              </div>
+              <div className="space-y-1.5 text-[11px] text-slate-300">
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Pekan Beruntun Taktik Ini</span>
+                  <span className="font-mono font-bold text-white tabular-nums">
+                    {consecutiveWeeks} pekan
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Pengali Harmoni Pelatih</span>
+                  <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                    ×{triangle.coachMultiplier.toFixed(2)}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Kehadiran Sayap Formasi</span>
+                  <span
+                    className={`font-semibold ${
+                      formation.hasWingPresence
+                        ? 'text-emerald-300'
+                        : 'text-amber-300'
+                    }`}
+                  >
+                    {formation.hasWingPresence ? 'Aktif (Cocok Wing Play)' : 'Fokus Tengah'}
+                  </span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="text-slate-400">Disiplin Taktis Skuad</span>
+                  <span className="font-mono font-bold text-sky-300 tabular-nums">
+                    {clubAggression.tacticalDiscipline}/100
+                  </span>
+                </div>
+              </div>
+              <p className="text-[10px] leading-snug text-slate-500">
+                Taktik mencapai puncak kekompakan pada pekan ke-3 hingga ke-8. Variasikan strategi bila lawan mulai membaca pola permainan.
+              </p>
+            </div>
+          </div>
+        )}
+      </div>
+      )}
+
+      {mode === 'TACTICS' && onOpenAllFyiModal && (
         <SystemFyiCard onOpenAllTipsModal={onOpenAllFyiModal} />
       )}
 
-      {squadViewMode === 'SEASON_STATS' ? (
+      {!showLineupPitch ? null : squadViewMode === 'SEASON_STATS' && mode === 'ALL' ? (
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90">
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3.5 sm:px-5">
             <div>

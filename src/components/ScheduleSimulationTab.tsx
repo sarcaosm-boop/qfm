@@ -1,39 +1,54 @@
 // src/components/ScheduleSimulationTab.tsx
 
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowDownRight,
   ArrowUpRight,
   ChevronLeft,
   ChevronRight,
+  Compass,
   Eye,
+  Flame,
   HeartPulse,
-  Play,
+  Newspaper,
+  Quote,
   RefreshCw,
   ShieldAlert,
-  Trophy,
+  Swords,
   X,
 } from 'lucide-react';
 import {
+  ClubRivalryInfo,
   Coach,
+  DynamicPostMatchEditorial,
   Formation,
+  MatchEditorialPattern,
   MatchSimulationResult,
   Player,
   PlayerMatchStatLine,
   QuantumMatrix,
   Strategy,
+  TeamMatchStatistics,
+  buildSupporterAtmosphereNarrative,
   computeClubAggressionProfile,
+  computeMatchSupporterImpact,
+  evaluateClubPhilosophyAlignment,
+  evaluateClubRivalry,
+  generateDynamicPostMatchEditorial,
   getCoachFormationMastery,
   getCoachTacticMastery,
 } from '../engine/quantumEngine';
+import { getPhilosophyTierStyle } from './ClubPhilosophyCard';
 import {
+  ChronologicalHighlightItem,
   ClubState,
   Fixture,
   buildChronologicalMatchHighlights,
   computeOrganicTeamHarmony,
 } from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
-import { PrimaryCtaButton } from './PrimaryCtaButton';
+
+type TimelineFilter = 'ALL' | 'ATTACK' | 'DISCIPLINE';
 
 interface ScheduleSimulationTabProps {
   currentWeek: number;
@@ -46,8 +61,6 @@ interface ScheduleSimulationTabProps {
   quantumMatrix: QuantumMatrix;
   fixtures: Fixture[];
   lastWeekResults: MatchSimulationResult[];
-  onSimulateCurrentWeek: () => void;
-  onEnterOffseason: () => void;
   viewMode?: 'ALL' | 'SCHEDULE' | 'REPORTS';
 }
 
@@ -62,8 +75,6 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
   quantumMatrix,
   fixtures,
   lastWeekResults,
-  onSimulateCurrentWeek,
-  onEnterOffseason,
   viewMode = 'ALL',
 }) => {
   const [inspectWeek, setInspectWeek] = useState<number>(currentWeek);
@@ -72,10 +83,14 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
   const [reportModalTab, setReportModalTab] = useState<'SUMMARY' | 'PLAYER_STATS'>(
     'SUMMARY'
   );
-  const autoOpenNextResultRef = useRef(false);
+  const [inlineTimelineFilter, setInlineTimelineFilter] =
+    useState<TimelineFilter>('ALL');
+  const [modalTimelineFilter, setModalTimelineFilter] =
+    useState<TimelineFilter>('ALL');
 
   const openMatchReport = (match: MatchSimulationResult) => {
     setReportModalTab('SUMMARY');
+    setModalTimelineFilter('ALL');
     setReportModalMatch(match);
   };
 
@@ -95,19 +110,6 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
   useEffect(() => {
     setInspectWeek(isSeasonFinished ? 38 : currentWeek);
   }, [currentWeek, isSeasonFinished]);
-
-  // Open gamer's match report automatically right after clicking "Mainkan Pekan Ini"
-  useEffect(() => {
-    if (!autoOpenNextResultRef.current || lastWeekResults.length === 0) return;
-    autoOpenNextResultRef.current = false;
-    const gamerRes =
-      lastWeekResults.find(
-        (r) => r.homeClubId === gamerClubId || r.awayClubId === gamerClubId
-      ) ?? lastWeekResults[0];
-    if (gamerRes) {
-      openMatchReport(gamerRes);
-    }
-  }, [lastWeekResults, gamerClubId]);
 
   const gamerFixtureThisWeek = useMemo(
     () =>
@@ -146,11 +148,6 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
     [fixtures, inspectWeek, gamerClubId]
   );
 
-  const handlePlayWeek = () => {
-    autoOpenNextResultRef.current = true;
-    onSimulateCurrentWeek();
-  };
-
   const findReportForFixture = (fix: Fixture): MatchSimulationResult | null => {
     if (fix.matchweek !== lastSimulatedWeek) return null;
     return (
@@ -183,6 +180,587 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
       label: 'Taktik Berimbang',
       cls: 'border-slate-700 bg-slate-800 text-slate-300',
     };
+  };
+
+  const resolveMatchPhilosophyPair = (report: MatchSimulationResult) => {
+    const homeClub = clubs[report.homeClubId];
+    const awayClub = clubs[report.awayClubId];
+
+    const homePhilosophy =
+      report.homePhilosophy ??
+      (homeClub &&
+      formations[homeClub.formationId] &&
+      strategies[homeClub.tacticId] &&
+      coaches[homeClub.coachId]
+        ? evaluateClubPhilosophyAlignment({
+            clubId: homeClub.id,
+            clubName: homeClub.name,
+            formation: formations[homeClub.formationId],
+            strategy: strategies[homeClub.tacticId],
+            coach: coaches[homeClub.coachId],
+          })
+        : null);
+
+    const awayPhilosophy =
+      report.awayPhilosophy ??
+      (awayClub &&
+      formations[awayClub.formationId] &&
+      strategies[awayClub.tacticId] &&
+      coaches[awayClub.coachId]
+        ? evaluateClubPhilosophyAlignment({
+            clubId: awayClub.id,
+            clubName: awayClub.name,
+            formation: formations[awayClub.formationId],
+            strategy: strategies[awayClub.tacticId],
+            coach: coaches[awayClub.coachId],
+          })
+        : null);
+
+    return { homePhilosophy, awayPhilosophy };
+  };
+
+  const renderPhilosophyComparison = (report: MatchSimulationResult) => {
+    const { homePhilosophy, awayPhilosophy } = resolveMatchPhilosophyPair(report);
+    if (!homePhilosophy || !awayPhilosophy) return null;
+
+    const fmtSigned = (n: number) =>
+      `${n > 0 ? '+' : ''}${Number.isInteger(n) ? n : n.toFixed(1)}`;
+
+    const sides = [
+      {
+        clubId: report.homeClubId,
+        label: 'Kandang',
+        evalData: homePhilosophy,
+      },
+      {
+        clubId: report.awayClubId,
+        label: 'Tandang',
+        evalData: awayPhilosophy,
+      },
+    ];
+
+    return (
+      <div className="space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-semibold text-slate-200">
+          <span className="inline-flex items-center gap-1.5">
+            <Compass className="h-3.5 w-3.5 text-amber-400" />
+            <span>Perbandingan Keselarasan Filosofi Klub</span>
+          </span>
+          <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+            {homePhilosophy.alignmentScore}% vs {awayPhilosophy.alignmentScore}%
+          </span>
+        </div>
+
+        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+          {sides.map(({ clubId, label, evalData }) => {
+            const club = clubs[clubId];
+            const style = getPhilosophyTierStyle(evalData.tier);
+            return (
+              <div
+                key={`phil-cmp-${clubId}-${label}`}
+                className={`rounded-xl border p-3 space-y-2 ${style.cardBorderCls}`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex min-w-0 items-center gap-2">
+                    <ClubBadge
+                      clubId={clubId}
+                      shortName={club?.shortName ?? label.slice(0, 3).toUpperCase()}
+                      size="sm"
+                    />
+                    <div className="min-w-0">
+                      <div className="truncate text-xs font-bold text-slate-100">
+                        {club?.name ?? clubId}
+                      </div>
+                      <div className="truncate text-[10px] font-semibold text-amber-300">
+                        {evalData.profile.philosophyName}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="shrink-0 text-right">
+                    <div
+                      className={`font-mono text-base font-extrabold leading-none tabular-nums ${style.scoreCls}`}
+                    >
+                      {evalData.alignmentScore}%
+                    </div>
+                    <span className="text-[9px] text-slate-400">{label}</span>
+                  </div>
+                </div>
+
+                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full ${style.barCls}`}
+                    style={{ width: `${evalData.alignmentScore}%` }}
+                  />
+                </div>
+
+                <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                  <span
+                    className={`rounded-full border px-2 py-0.5 font-bold ${style.badgeCls}`}
+                  >
+                    {evalData.tierLabel}
+                  </span>
+                  <span className="font-mono text-slate-300 tabular-nums">
+                    OVR {fmtSigned(evalData.ovrMod)} · Harmoni{' '}
+                    {fmtSigned(evalData.harmonyMod)}
+                  </span>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  };
+
+  const getRivalryBadgeMeta = (intensity: ClubRivalryInfo['intensity']) => {
+    if (intensity === 'HISTORIC_DERBY') {
+      return {
+        label: 'Derbi Bersejarah',
+        badgeCls: 'border-amber-400/50 bg-amber-500/20 text-amber-200',
+        cardCls:
+          'border-amber-500/45 bg-gradient-to-br from-rose-950/45 via-slate-950/85 to-amber-950/35',
+      };
+    }
+    if (intensity === 'FIERCE_RIVALRY') {
+      return {
+        label: 'Rivalitas Panas',
+        badgeCls: 'border-orange-400/50 bg-orange-500/20 text-orange-200',
+        cardCls:
+          'border-orange-500/40 bg-gradient-to-br from-orange-950/40 via-slate-950/85 to-slate-950/90',
+      };
+    }
+    return {
+      label: 'Duel Gengsi Eropa',
+      badgeCls: 'border-violet-400/50 bg-violet-500/20 text-violet-200',
+      cardCls:
+        'border-violet-500/40 bg-gradient-to-br from-violet-950/40 via-slate-950/85 to-slate-950/90',
+    };
+  };
+
+  const getEditorialPatternMeta = (pattern: MatchEditorialPattern) => {
+    switch (pattern) {
+      case 'WASTED_DOMINANCE':
+        return {
+          label: 'Dominasi Tanpa Ketajaman',
+          cls: 'border-orange-500/40 bg-orange-500/15 text-orange-300',
+        };
+      case 'GOALKEEPER_HEROICS':
+        return {
+          label: 'Panggung Pahlawan Kiper',
+          cls: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300',
+        };
+      case 'LATE_DRAMA':
+        return {
+          label: 'Drama Menit Akhir',
+          cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+        };
+      case 'PHILOSOPHY_CLASH':
+        return {
+          label: 'Benturan Filosofi',
+          cls: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+        };
+      case 'BRUISING_DERBY':
+        return {
+          label: 'Derbi Penuh Tensi',
+          cls: 'border-red-500/40 bg-red-500/15 text-red-300',
+        };
+      default:
+        return {
+          label: 'Duel Berimbang',
+          cls: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
+        };
+    }
+  };
+
+  const getHighlightVisual = (item: ChronologicalHighlightItem) => {
+    const titleLower = (item.title ?? '').toLowerCase();
+    const textLower = item.text.toLowerCase();
+    const isPenaltyOrWonder =
+      titleLower.includes('penalti') ||
+      textLower.includes('penalti') ||
+      titleLower.includes('kejutan') ||
+      textLower.includes('kejutan');
+    const isFirstHalfSub =
+      titleLower.includes('babak pertama') ||
+      textLower.includes('kelelahan awal') ||
+      textLower.includes('babak pertama');
+
+    switch (item.category) {
+      case 'GOAL':
+        return isPenaltyOrWonder
+          ? {
+              rowCls:
+                'border-amber-500/40 bg-amber-500/12 text-amber-100',
+              badgeLabel: titleLower.includes('penalti') || textLower.includes('penalti')
+                ? 'PENALTI'
+                : 'GOL EMAS',
+              badgeCls: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+              minCls: 'bg-amber-500/20 text-amber-200',
+            }
+          : {
+              rowCls:
+                'border-emerald-500/40 bg-emerald-500/12 text-emerald-100',
+              badgeLabel: 'GOL',
+              badgeCls: 'border-emerald-400/45 bg-emerald-500/20 text-emerald-200',
+              minCls: 'bg-emerald-500/20 text-emerald-200',
+            };
+      case 'WOODWORK':
+        return {
+          rowCls: 'border-amber-500/40 bg-orange-500/12 text-amber-100',
+          badgeLabel: 'TIANG GAWANG',
+          badgeCls: 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+          minCls: 'bg-orange-500/20 text-orange-200',
+        };
+      case 'BIG_CHANCE_MISSED':
+        return {
+          rowCls: 'border-orange-500/40 bg-orange-500/12 text-orange-100',
+          badgeLabel: 'PELUANG EMAS',
+          badgeCls: 'border-orange-400/45 bg-orange-500/20 text-orange-200',
+          minCls: 'bg-orange-500/20 text-orange-200',
+        };
+      case 'GREAT_SAVE':
+      case 'SAVE':
+        return {
+          rowCls: 'border-cyan-500/40 bg-cyan-500/12 text-cyan-100',
+          badgeLabel:
+            item.category === 'GREAT_SAVE' ? 'PENYELAMATAN' : 'AKSI KIPER',
+          badgeCls: 'border-cyan-400/45 bg-cyan-500/20 text-cyan-200',
+          minCls: 'bg-cyan-500/20 text-cyan-200',
+        };
+      case 'HARD_TACKLE':
+        return {
+          rowCls: 'border-rose-500/40 bg-rose-500/12 text-rose-100',
+          badgeLabel: 'TEKEL KERAS',
+          badgeCls: 'border-rose-400/45 bg-rose-500/20 text-rose-200',
+          minCls: 'bg-rose-500/20 text-rose-200',
+        };
+      case 'CARD':
+        return {
+          rowCls: 'border-rose-500/40 bg-rose-500/12 text-rose-100',
+          badgeLabel:
+            item.icon === '🟥' || titleLower.includes('merah')
+              ? 'KARTU MERAH'
+              : 'KARTU KUNING',
+          badgeCls:
+            item.icon === '🟥' || titleLower.includes('merah')
+              ? 'border-rose-400/50 bg-rose-500/25 text-rose-200'
+              : 'border-amber-400/45 bg-amber-500/20 text-amber-200',
+          minCls: 'bg-rose-500/20 text-rose-200',
+        };
+      case 'INJURY':
+        return {
+          rowCls: 'border-rose-500/45 bg-rose-950/35 text-rose-100',
+          badgeLabel: 'CEDERA',
+          badgeCls: 'border-rose-400/50 bg-rose-500/25 text-rose-200',
+          minCls: 'bg-rose-500/25 text-rose-200',
+        };
+      case 'SUB':
+      default:
+        return {
+          rowCls: 'border-slate-700/80 bg-slate-800/55 text-slate-200',
+          badgeLabel: isFirstHalfSub ? 'BABAK 1 · STAMINA' : 'PERGANTIAN',
+          badgeCls: 'border-slate-500/50 bg-slate-700/60 text-slate-200',
+          minCls: 'bg-slate-700/70 text-slate-200',
+        };
+    }
+  };
+
+  const matchesTimelineFilter = (
+    item: ChronologicalHighlightItem,
+    filter: TimelineFilter
+  ): boolean => {
+    if (filter === 'ALL') return true;
+    if (filter === 'ATTACK') {
+      return (
+        item.category === 'GOAL' ||
+        item.category === 'BIG_CHANCE_MISSED' ||
+        item.category === 'WOODWORK' ||
+        item.category === 'GREAT_SAVE' ||
+        item.category === 'SAVE'
+      );
+    }
+    return (
+      item.category === 'HARD_TACKLE' ||
+      item.category === 'CARD' ||
+      item.category === 'INJURY'
+    );
+  };
+
+  const resolveMatchEditorial = (
+    report: MatchSimulationResult
+  ): DynamicPostMatchEditorial | null => {
+    if (report.editorial) return report.editorial;
+    if (report.narrative?.editorial) return report.narrative.editorial;
+    const homeClub = clubs[report.homeClubId];
+    const awayClub = clubs[report.awayClubId];
+    const homeCoach = homeClub ? coaches[homeClub.coachId] : undefined;
+    const awayCoach = awayClub ? coaches[awayClub.coachId] : undefined;
+    const homeForm = homeClub ? formations[homeClub.formationId] : undefined;
+    const awayForm = awayClub ? formations[awayClub.formationId] : undefined;
+    const homeStrat = homeClub ? strategies[homeClub.tacticId] : undefined;
+    const awayStrat = awayClub ? strategies[awayClub.tacticId] : undefined;
+    if (
+      !homeClub ||
+      !awayClub ||
+      !homeCoach ||
+      !awayCoach ||
+      !homeForm ||
+      !awayForm ||
+      !homeStrat ||
+      !awayStrat ||
+      !report.matchStats ||
+      !report.supporterImpact
+    ) {
+      return null;
+    }
+    const rivalry = report.rivalry ?? evaluateClubRivalry(homeClub, awayClub);
+    return generateDynamicPostMatchEditorial({
+      home: {
+        id: homeClub.id,
+        name: homeClub.name,
+        shortName: homeClub.shortName,
+        coach: homeCoach,
+        formation: homeForm,
+        strategy: homeStrat,
+        startingXI: [],
+      },
+      away: {
+        id: awayClub.id,
+        name: awayClub.name,
+        shortName: awayClub.shortName,
+        coach: awayCoach,
+        formation: awayForm,
+        strategy: awayStrat,
+        startingXI: [],
+      },
+      homeGoals: report.homeGoals,
+      awayGoals: report.awayGoals,
+      outcome: report.outcome,
+      matchStats: report.matchStats,
+      goals: report.goals,
+      events: report.events,
+      matchEvents: report.matchEvents ?? [],
+      supporterImpact: report.supporterImpact,
+      rivalry,
+      homePhilosophy: report.homePhilosophy,
+      awayPhilosophy: report.awayPhilosophy,
+      motmName: report.motmPlayerName || 'Pemain Terbaik',
+    });
+  };
+
+  const renderEditorialCard = (report: MatchSimulationResult) => {
+    const homeClub = clubs[report.homeClubId];
+    const awayClub = clubs[report.awayClubId];
+    const rivalry =
+      report.rivalry ??
+      (homeClub && awayClub ? evaluateClubRivalry(homeClub, awayClub) : null);
+    const editorial = resolveMatchEditorial(report);
+    const patternMeta = editorial
+      ? getEditorialPatternMeta(editorial.pattern)
+      : null;
+    const atmosphere = report.supporterAtmosphere;
+
+    return (
+      <div className="space-y-3 rounded-2xl border border-amber-500/25 bg-gradient-to-br from-slate-950 via-slate-900/95 to-amber-950/15 p-4 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[11px] font-extrabold uppercase tracking-wide text-amber-300">
+              <Newspaper className="h-3.5 w-3.5" />
+              Ulasan Utama Pertandingan
+            </span>
+            {patternMeta && (
+              <span
+                className={`rounded-full border px-2 py-0.5 text-[10px] font-bold ${patternMeta.cls}`}
+              >
+                {patternMeta.label}
+              </span>
+            )}
+            {rivalry?.isRivalry && (
+              <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200">
+                <Swords className="h-3 w-3" />
+                {rivalry.rivalryName}
+              </span>
+            )}
+          </div>
+        </div>
+
+        {report.narrative?.headline && (
+          <h3 className="font-display text-base font-extrabold leading-snug text-white sm:text-lg">
+            {report.narrative.headline}
+          </h3>
+        )}
+
+        {editorial ? (
+          <div className="space-y-2 text-xs leading-relaxed text-slate-200">
+            <p>{editorial.opening}</p>
+            <p className="rounded-xl border border-slate-800/90 bg-slate-950/75 px-3 py-2 text-slate-100">
+              {editorial.turningPoint}
+            </p>
+            <p className="text-slate-300">{editorial.closing}</p>
+          </div>
+        ) : (
+          report.narrative?.summary && (
+            <p className="text-xs leading-relaxed text-slate-200">
+              {report.narrative.summary}
+            </p>
+          )
+        )}
+
+        {atmosphere?.postMatch && (
+          <blockquote className="space-y-1 rounded-xl border border-orange-500/30 bg-orange-950/20 px-3.5 py-2.5">
+            <div className="flex flex-wrap items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-orange-300">
+              <Quote className="h-3 w-3 shrink-0" />
+              <span>Reaksi Tribun Akhir Laga</span>
+              {report.supporterImpact?.homeProfile && (
+                <span className="font-normal normal-case text-orange-200/80">
+                  · {report.supporterImpact.homeProfile.stadiumName} (
+                  {report.supporterImpact.homeProfile.ultrasGroup})
+                </span>
+              )}
+            </div>
+            <p className="text-xs italic leading-relaxed text-orange-100/95">
+              &ldquo;{atmosphere.postMatch}&rdquo;
+            </p>
+            {atmosphere.inMatch && (
+              <p className="pt-1 text-[11px] leading-relaxed text-slate-300/90">
+                Suasana selama laga: {atmosphere.inMatch}
+              </p>
+            )}
+          </blockquote>
+        )}
+
+        {report.narrative?.tacticalNote && (
+          <p className="rounded-xl border border-emerald-500/25 bg-emerald-950/15 px-3 py-2 text-[11px] leading-relaxed text-emerald-200">
+            {report.narrative.tacticalNote}
+          </p>
+        )}
+      </div>
+    );
+  };
+
+  const renderTimelineSection = (params: {
+    report: MatchSimulationResult;
+    filter: TimelineFilter;
+    onChangeFilter: (next: TimelineFilter) => void;
+    keyPrefix: string;
+    scrollable?: boolean;
+  }) => {
+    const { report, filter, onChangeFilter, keyPrefix, scrollable = false } =
+      params;
+    const allItems = buildChronologicalMatchHighlights(report, clubs);
+    const attackCount = allItems.filter((i) =>
+      matchesTimelineFilter(i, 'ATTACK')
+    ).length;
+    const disciplineCount = allItems.filter((i) =>
+      matchesTimelineFilter(i, 'DISCIPLINE')
+    ).length;
+    const visibleItems = allItems.filter((i) =>
+      matchesTimelineFilter(i, filter)
+    );
+
+    const filterButtons: Array<{
+      id: TimelineFilter;
+      label: string;
+      count: number;
+    }> = [
+      { id: 'ALL', label: 'Semua Momen', count: allItems.length },
+      { id: 'ATTACK', label: 'Gol & Peluang Emas', count: attackCount },
+      { id: 'DISCIPLINE', label: 'Duel Keras & Kartu', count: disciplineCount },
+    ];
+
+    return (
+      <div className="space-y-3 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex items-center gap-2 text-xs font-bold text-slate-200">
+            <span>Linimasa Momen Kunci</span>
+            <span className="font-mono text-[11px] font-medium text-slate-500">
+              1&apos; – 90&apos;
+            </span>
+          </div>
+          <span className="font-mono text-[10px] text-slate-400 tabular-nums">
+            {visibleItems.length} momen ditampilkan
+          </span>
+        </div>
+
+        {/* Filter Pills */}
+        <div className="flex flex-wrap gap-1.5">
+          {filterButtons.map((btn) => {
+            const active = filter === btn.id;
+            return (
+              <button
+                key={`${keyPrefix}-flt-${btn.id}`}
+                type="button"
+                onClick={() => onChangeFilter(btn.id)}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                  active
+                    ? btn.id === 'ATTACK'
+                      ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                      : btn.id === 'DISCIPLINE'
+                        ? 'border-rose-400 bg-rose-500/20 text-rose-200'
+                        : 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                    : 'border-slate-800 bg-slate-900 text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                }`}
+              >
+                <span>{btn.label}</span>
+                <span className="rounded bg-black/25 px-1 py-0.5 font-mono text-[9px] tabular-nums">
+                  {btn.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        {visibleItems.length === 0 ? (
+          <p className="rounded-lg border border-slate-800/80 bg-slate-900/60 px-3 py-4 text-center text-xs text-slate-500">
+            {allItems.length === 0
+              ? 'Tidak ada kejadian menonjol pada laga ini.'
+              : 'Tidak ada momen yang cocok dengan filter ini.'}
+          </p>
+        ) : (
+          <ul
+            className={`space-y-2 ${
+              scrollable ? 'max-h-[420px] overflow-y-auto pr-1' : ''
+            }`}
+          >
+            {visibleItems.map((item, idx) => {
+              const vis = getHighlightVisual(item);
+              return (
+                <li
+                  key={`${keyPrefix}-item-${item.minute}-${item.category}-${idx}`}
+                  className={`flex items-start gap-2.5 rounded-xl border px-3 py-2 text-xs leading-relaxed ${vis.rowCls}`}
+                >
+                  <span
+                    className={`mt-0.5 w-9 shrink-0 rounded-md px-1.5 py-0.5 text-center font-mono text-[11px] font-extrabold tabular-nums ${vis.minCls}`}
+                  >
+                    {item.minute}&apos;
+                  </span>
+                  <span className="mt-0.5 shrink-0 text-sm leading-none" aria-hidden="true">
+                    {item.icon}
+                  </span>
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span
+                        className={`rounded-full border px-1.5 py-0.5 font-mono text-[9px] font-extrabold tracking-wide ${vis.badgeCls}`}
+                      >
+                        {vis.badgeLabel}
+                      </span>
+                      {item.title && (
+                        <span className="font-bold text-slate-100">
+                          {item.title}
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-[11px] leading-relaxed opacity-95">
+                      {item.text}
+                    </p>
+                  </div>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    );
   };
 
   const getDominanceBars = (report: MatchSimulationResult) => {
@@ -304,6 +882,17 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
             },
           ]
         : []),
+      ...(h.supporterFanaticism !== undefined &&
+      a.supporterFanaticism !== undefined
+        ? [
+            {
+              label: 'Fanatisme Suporter',
+              homeText: `${h.supporterFanaticism}`,
+              awayText: `${a.supporterFanaticism}`,
+              ...toBarPct(h.supporterFanaticism, a.supporterFanaticism),
+            },
+          ]
+        : []),
     ];
   };
 
@@ -314,8 +903,92 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
     ? clubs[gamerFixtureThisWeek.awayClubId]
     : null;
 
+  const heroPreMatchContext = useMemo(() => {
+    if (!heroHome || !heroAway) return null;
+    const rivalry = evaluateClubRivalry(heroHome, heroAway);
+    const recentWins = (heroHome.recentForm ?? []).filter(
+      (f) => f.result === 'W'
+    ).length;
+    const supporterImpact = computeMatchSupporterImpact({
+      homeClubId: heroHome.id,
+      homeClubName: heroHome.name,
+      awayClubId: heroAway.id,
+      awayClubName: heroAway.name,
+      homeRecentWins: recentWins,
+    });
+    const homeForm = formations[heroHome.formationId];
+    const homeStrat = strategies[heroHome.tacticId];
+    const homeCoach = coaches[heroHome.coachId];
+    const awayForm = formations[heroAway.formationId];
+    const awayStrat = strategies[heroAway.tacticId];
+    const awayCoach = coaches[heroAway.coachId];
+
+    let atmosphereText = `${supporterImpact.homeProfile.stadiumName} siap bergemuruh bersama ${supporterImpact.homeProfile.ultrasGroup} saat ${heroHome.name} menjamu ${heroAway.name}.`;
+    if (
+      homeForm &&
+      homeStrat &&
+      homeCoach &&
+      awayForm &&
+      awayStrat &&
+      awayCoach
+    ) {
+      const neutralStats: TeamMatchStatistics = {
+        possession: 50,
+        shots: 10,
+        shotsOnTarget: 4,
+        bigChances: 1,
+        saves: 3,
+        corners: 4,
+        fouls: 10,
+        offsides: 1,
+        yellowCards: 1,
+        redCards: 0,
+        passAccuracy: 82,
+        teamHarmony: 72,
+        teamMorale: 70,
+        teamAggression: 60,
+        coachFormationMastery: 75,
+        coachTacticMastery: 75,
+        supporterFanaticism: supporterImpact.homeProfile.fanaticismIndex,
+      };
+      const homePhilosophy = evaluateClubPhilosophyAlignment({
+        clubId: heroHome.id,
+        clubName: heroHome.name,
+        formation: homeForm,
+        strategy: homeStrat,
+        coach: homeCoach,
+      });
+      const awayPhilosophy = evaluateClubPhilosophyAlignment({
+        clubId: heroAway.id,
+        clubName: heroAway.name,
+        formation: awayForm,
+        strategy: awayStrat,
+        coach: awayCoach,
+      });
+      atmosphereText = buildSupporterAtmosphereNarrative({
+        homeClubName: heroHome.name,
+        awayClubName: heroAway.name,
+        supporterImpact,
+        rivalry,
+        homePhilosophy,
+        awayPhilosophy,
+        homeGoals: 0,
+        awayGoals: 0,
+        outcome: 'DRAW',
+        homeStats: neutralStats,
+        awayStats: neutralStats,
+        homeStrategyId: heroHome.tacticId,
+        awayStrategyId: heroAway.tacticId,
+      }).preMatch;
+    }
+
+    return { rivalry, supporterImpact, atmosphereText };
+    // Intentionally keyed on match identity & week so random phrasing stays stable during preview
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [heroHome?.id, heroAway?.id, currentWeek]);
+
   return (
-    <div className="space-y-6 pb-24 sm:pb-0">
+    <div className="space-y-6 pb-4 sm:pb-0">
       {/* Inline Latest Gamer Match Report (shown in REPORTS mode) */}
       {viewMode === 'REPORTS' && (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-6 space-y-5">
@@ -327,7 +1000,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <p className="text-xs text-slate-400">
                 {gamerLastMatchReport
                   ? `Pekan ${lastSimulatedWeek} · Ringkasan skor, statistik proporsional, linimasa momen, & rating pemain (1.0–10.0)`
-                  : 'Belum ada pertandingan dimainkan musim ini. Klik "Mainkan Pekan Ini" di bar atas untuk memulai laga.'}
+                  : 'Belum ada pertandingan dimainkan musim ini. Klik tombol "Mainkan Laga" di bilah atas untuk memulai siaran 3 fase.'}
               </p>
             </div>
             {gamerLastMatchReport && (
@@ -408,7 +1081,13 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 </div>
               </div>
 
-              {/* Stats + Chronological Timeline side by side */}
+              {/* Ulasan Utama Pertandingan (Editorial Dinamis + Reaksi Tribun) */}
+              {renderEditorialCard(gamerLastMatchReport)}
+
+              {/* Perbandingan Keselarasan Filosofi Klub */}
+              {renderPhilosophyComparison(gamerLastMatchReport)}
+
+              {/* Stats + Rich Chronological Timeline side by side */}
               <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
                 {gamerLastMatchReport.matchStats && (
                   <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
@@ -445,42 +1124,212 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                   </div>
                 )}
 
-                <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
-                  <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
-                    <span>Linimasa Momen Kunci</span>
-                    <span className="font-mono text-[11px] text-slate-500">
-                      1&apos; – 90&apos;
-                    </span>
-                  </div>
-                  {(() => {
-                    const chrono = buildChronologicalMatchHighlights(
-                      gamerLastMatchReport,
-                      clubs
-                    );
-                    if (chrono.length === 0) {
+                {renderTimelineSection({
+                  report: gamerLastMatchReport,
+                  filter: inlineTimelineFilter,
+                  onChangeFilter: setInlineTimelineFilter,
+                  keyPrefix: 'inline-chrono',
+                  scrollable: true,
+                })}
+              </div>
+              {/* Ringkasan Pergantian Pemain (Inline di Laporan & Linimasa) */}
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                  <span className="flex items-center gap-1.5">
+                    <RefreshCw className="h-3.5 w-3.5 text-emerald-400" />
+                    <span>Ringkasan Pergantian Pemain</span>
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {gamerLastMatchReport.substitutions?.length ?? 0} Pergantian
+                  </span>
+                </div>
+                {!gamerLastMatchReport.substitutions ||
+                gamerLastMatchReport.substitutions.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Tidak ada pergantian pemain pada pertandingan ini.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
+                    {gamerLastMatchReport.substitutions.map((sub, i) => {
+                      const badge =
+                        sub.reason === 'EARLY_FATIGUE'
+                          ? {
+                              cls: 'border-slate-500/50 bg-slate-800/80 text-slate-200',
+                              label: "⚡ Stamina Babak 1 (12'–45')",
+                            }
+                          : sub.reason === 'INJURY'
+                            ? {
+                                cls: 'border-rose-500/40 bg-rose-500/15 text-rose-300',
+                                label: '🚑 Cedera',
+                              }
+                            : sub.reason === 'FATIGUE'
+                              ? {
+                                  cls: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
+                                  label: '🔋 Kelelahan',
+                                }
+                              : {
+                                  cls: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
+                                  label: '🧠 Taktik',
+                                };
                       return (
-                        <p className="text-xs text-slate-500">
-                          Tidak ada kejadian menonjol pada laga ini.
-                        </p>
-                      );
-                    }
-                    return (
-                      <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
-                        {chrono.map((item, idx) => (
-                          <li
-                            key={`inline-chrono-${idx}`}
-                            className="flex items-start gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-200"
-                          >
-                            <span className="w-6 shrink-0 font-mono font-bold text-amber-300 tabular-nums">
-                              {item.minute}&apos;
+                        <div
+                          key={`inline-sub-${sub.teamId}-${sub.playerInId}-${sub.minute}-${i}`}
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-3 py-2 text-[11px]"
+                        >
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="font-mono font-bold text-slate-300 tabular-nums">
+                              {sub.minute}&apos;
                             </span>
-                            <span className="shrink-0">{item.icon}</span>
-                            <span className="min-w-0 flex-1">{item.text}</span>
-                          </li>
-                        ))}
-                      </ul>
+                            <span className="text-slate-400">
+                              ({clubs[sub.teamId]?.shortName})
+                            </span>
+                            <span className="font-semibold text-emerald-300">
+                              IN {sub.playerInName}
+                            </span>
+                            <span className="text-slate-500">/</span>
+                            <span className="text-rose-300/90">
+                              OUT {sub.playerOutName}
+                            </span>
+                          </div>
+                          <span
+                            className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-semibold ${badge.cls}`}
+                          >
+                            {badge.label}
+                          </span>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Statistik & Rating Pemain Laga Inline (11 Starter + Hingga 5 Pengganti) */}
+              <div className="space-y-3">
+                <h3 className="text-xs font-bold text-slate-200">
+                  Statistik &amp; Rating Pemain Laga (Starter &amp; Pemain Pengganti)
+                </h3>
+                <div className="grid grid-cols-1 gap-3 xl:grid-cols-2">
+                  {[
+                    {
+                      clubId: gamerLastMatchReport.homeClubId,
+                      label: 'Kandang',
+                      lines: gamerLastMatchReport.homePlayerStats ?? [],
+                    },
+                    {
+                      clubId: gamerLastMatchReport.awayClubId,
+                      label: 'Tandang',
+                      lines: gamerLastMatchReport.awayPlayerStats ?? [],
+                    },
+                  ].map(({ clubId, label, lines }) => {
+                    const sorted = [...lines].sort((a, b) => {
+                      if (a.isStarter !== b.isStarter) return a.isStarter ? -1 : 1;
+                      return b.matchRating - a.matchRating;
+                    });
+                    const club = clubs[clubId];
+                    return (
+                      <div
+                        key={`inline-pstat-${clubId}`}
+                        className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/60"
+                      >
+                        <div className="flex items-center justify-between border-b border-slate-800 bg-slate-900/70 px-3 py-2 text-xs">
+                          <div className="flex items-center gap-2">
+                            <ClubBadge
+                              clubId={clubId}
+                              shortName={club?.shortName ?? 'CLB'}
+                              size="sm"
+                            />
+                            <span className="font-bold text-slate-100">
+                              {club?.name ?? clubId}
+                            </span>
+                            <span className="text-[11px] text-slate-400">
+                              ({label})
+                            </span>
+                          </div>
+                          <span className="text-[11px] text-slate-400">
+                            {sorted.length} Pemain
+                          </span>
+                        </div>
+                        <div className="overflow-x-auto">
+                          <table className="w-full border-collapse text-left text-[11px]">
+                            <thead>
+                              <tr className="border-b border-slate-800/80 bg-slate-950 text-[10px] font-semibold text-slate-400">
+                                <th className="px-2.5 py-2">Pemain</th>
+                                <th className="px-1.5 py-2 text-center">Pos</th>
+                                <th className="px-1.5 py-2 text-right">Mnt</th>
+                                <th className="px-1.5 py-2 text-right">G</th>
+                                <th className="px-1.5 py-2 text-right">A</th>
+                                <th className="px-2 py-2 text-right">Rtg</th>
+                              </tr>
+                            </thead>
+                            <tbody className="divide-y divide-slate-800/60">
+                              {sorted.map((line) => {
+                                const ratingCls =
+                                  line.matchRating >= 8.0
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : line.matchRating >= 7.0
+                                      ? 'bg-sky-500/20 text-sky-300'
+                                      : line.matchRating >= 6.0
+                                        ? 'bg-slate-800 text-slate-200'
+                                        : 'bg-rose-500/20 text-rose-300';
+                                const isMotm =
+                                  line.playerId === gamerLastMatchReport.motmPlayerId;
+                                return (
+                                  <tr
+                                    key={`inline-line-${clubId}-${line.playerId}`}
+                                    className={isMotm ? 'bg-amber-500/10' : ''}
+                                  >
+                                    <td className="px-2.5 py-1.5">
+                                      <div className="flex flex-wrap items-center gap-1 min-w-[140px]">
+                                        <span className="font-semibold text-slate-100">
+                                          {isMotm ? '⭐ ' : ''}
+                                          {line.playerName}
+                                        </span>
+                                        {line.subInMinute !== undefined && (
+                                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                                            MASUK {line.subInMinute}&apos;
+                                          </span>
+                                        )}
+                                        {line.subOutMinute !== undefined && (
+                                          <span
+                                            className={`rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                                              line.subReason === 'EARLY_FATIGUE'
+                                                ? 'bg-orange-500/20 text-orange-300'
+                                                : 'bg-amber-500/20 text-amber-300'
+                                            }`}
+                                          >
+                                            KELUAR {line.subOutMinute}&apos;
+                                          </span>
+                                        )}
+                                      </div>
+                                    </td>
+                                    <td className="px-1.5 py-1.5 text-center font-mono text-slate-400">
+                                      {line.assignedPos}
+                                    </td>
+                                    <td className="px-1.5 py-1.5 text-right font-mono text-slate-300 tabular-nums">
+                                      {line.minutesPlayed}&apos;
+                                    </td>
+                                    <td className="px-1.5 py-1.5 text-right font-mono font-bold text-slate-100 tabular-nums">
+                                      {line.goals > 0 ? line.goals : '-'}
+                                    </td>
+                                    <td className="px-1.5 py-1.5 text-right font-mono text-emerald-300 tabular-nums">
+                                      {line.assists > 0 ? line.assists : '-'}
+                                    </td>
+                                    <td className="px-2 py-1.5 text-right">
+                                      <span
+                                        className={`inline-block rounded px-1.5 py-0.5 font-mono text-[10px] font-extrabold tabular-nums ${ratingCls}`}
+                                      >
+                                        {line.matchRating.toFixed(1)}
+                                      </span>
+                                    </td>
+                                  </tr>
+                                );
+                              })}
+                            </tbody>
+                          </table>
+                        </div>
+                      </div>
                     );
-                  })()}
+                  })}
                 </div>
               </div>
             </div>
@@ -527,6 +1376,10 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 {heroHome.name}
               </div>
               <span className="text-[11px] text-slate-500">Tuan Rumah</span>
+              <span className="rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                {formations[heroHome.formationId]?.name ?? '-'} ·{' '}
+                {strategies[heroHome.tacticId]?.name ?? '-'}
+              </span>
             </div>
 
             {/* Center Score / VS */}
@@ -560,32 +1413,87 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 {heroAway.name}
               </div>
               <span className="text-[11px] text-slate-500">Tamu</span>
+              <span className="rounded-md border border-slate-800 bg-slate-950 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                {formations[heroAway.formationId]?.name ?? '-'} ·{' '}
+                {strategies[heroAway.tacticId]?.name ?? '-'}
+              </span>
             </div>
           </div>
 
-          {/* Primary Desktop Action */}
-          <div className="hidden justify-center pt-1 sm:flex">
-            {isSeasonFinished ? (
-              <PrimaryCtaButton
-                label="Masuk Akhir Musim"
-                variant="amber"
-                icon={<Trophy className="h-4 w-4" />}
-                showArrow
-                onClick={onEnterOffseason}
-              />
-            ) : (
-              <PrimaryCtaButton
-                label={
-                  currentWeek === 38
-                    ? 'Mainkan Pekan 38 (Terakhir)'
-                    : 'Mainkan Pekan Ini'
-                }
-                icon={<Play className="h-4 w-4" />}
-                showArrow
-                onClick={handlePlayWeek}
-              />
-            )}
-          </div>
+          {/* Kartu Pra-Pertandingan: Rivalitas & Atmosfer Stadion */}
+          {heroPreMatchContext && (() => {
+            const { rivalry, supporterImpact: previewImpact, atmosphereText } =
+              heroPreMatchContext;
+            const rMeta = rivalry.isRivalry
+              ? getRivalryBadgeMeta(rivalry.intensity)
+              : null;
+            return (
+              <div className="space-y-2.5">
+                {rivalry.isRivalry && rMeta && (
+                  <div
+                    className={`rounded-xl border p-3.5 space-y-1.5 ${rMeta.cardCls}`}
+                  >
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-[11px] font-extrabold uppercase tracking-wide ${rMeta.badgeCls}`}
+                      >
+                        <Swords className="h-3.5 w-3.5" />
+                        {rivalry.rivalryName}
+                      </span>
+                      <span className="text-[10px] font-bold uppercase tracking-wider text-slate-300">
+                        {rMeta.label}
+                      </span>
+                    </div>
+                    <p className="text-xs leading-relaxed text-slate-100">
+                      {rivalry.preMatchStory}
+                    </p>
+                  </div>
+                )}
+
+                <div className="space-y-2 rounded-xl border border-orange-500/25 bg-orange-950/15 px-3.5 py-3 text-xs">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                      <span className="inline-flex items-center gap-1 font-bold text-orange-300">
+                        <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                        {previewImpact.homeProfile.stadiumName}
+                      </span>
+                      <span className="text-slate-600">·</span>
+                      <span className="truncate text-slate-300">
+                        {previewImpact.homeProfile.ultrasGroup}
+                      </span>
+                      <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200">
+                        {previewImpact.homeProfile.tierLabel}
+                      </span>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 font-mono text-[11px] tabular-nums">
+                      <span className="text-orange-300">
+                        Atmosfer{' '}
+                        <strong>
+                          {previewImpact.effectiveMatchdayAtmosphere}
+                        </strong>
+                      </span>
+                      <span className="text-emerald-300">
+                        Kandang +{previewImpact.homeCrowdOvrBoost.toFixed(2)} OVR
+                      </span>
+                      {previewImpact.visitorIntimidationOvrPenalty > 0 && (
+                        <span className="text-rose-300">
+                          Tamu -
+                          {previewImpact.visitorIntimidationOvrPenalty.toFixed(
+                            2
+                          )}{' '}
+                          OVR
+                        </span>
+                      )}
+                    </div>
+                  </div>
+                  <p className="text-[11px] italic leading-relaxed text-orange-100/90">
+                    &ldquo;{atmosphereText}&rdquo;
+                  </p>
+                </div>
+              </div>
+            );
+          })()}
+
         </div>
       )}
 
@@ -691,6 +1599,8 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
             const home = clubs[fix.homeClubId];
             const away = clubs[fix.awayClubId];
             const report = findReportForFixture(fix);
+            const fixRivalry =
+              home && away ? evaluateClubRivalry(home, away) : null;
 
             return (
               <button
@@ -698,80 +1608,61 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 type="button"
                 disabled={!report}
                 onClick={() => report && openMatchReport(report)}
-                className={`flex min-h-[46px] w-full items-center justify-between gap-2 px-2 py-2 text-xs transition-colors ${
+                className={`flex min-h-[46px] w-full flex-col justify-center gap-1 px-2 py-2 text-xs transition-colors ${
                   report
                     ? 'rounded-lg hover:bg-slate-800/60'
                     : 'cursor-default'
                 }`}
               >
-                <div className="flex flex-1 items-center justify-end gap-2 min-w-0 text-right">
-                  <span className="truncate font-medium text-slate-200">
-                    {home?.name ?? fix.homeClubId}
-                  </span>
-                  {home && (
-                    <ClubBadge
-                      clubId={home.id}
-                      shortName={home.shortName}
-                      size="sm"
-                    />
-                  )}
-                </div>
-
-                <div className="w-16 shrink-0 text-center font-mono text-xs font-bold tabular-nums">
-                  {fix.played ? (
-                    <span className="rounded bg-slate-800 px-2 py-1 text-slate-100">
-                      {fix.homeGoals} - {fix.awayGoals}
+                <div className="flex w-full items-center justify-between gap-2">
+                  <div className="flex flex-1 items-center justify-end gap-2 min-w-0 text-right">
+                    <span className="truncate font-medium text-slate-200">
+                      {home?.name ?? fix.homeClubId}
                     </span>
-                  ) : (
-                    <span className="text-slate-500">VS</span>
-                  )}
-                </div>
+                    {home && (
+                      <ClubBadge
+                        clubId={home.id}
+                        shortName={home.shortName}
+                        size="sm"
+                      />
+                    )}
+                  </div>
 
-                <div className="flex flex-1 items-center gap-2 min-w-0 text-left">
-                  {away && (
-                    <ClubBadge
-                      clubId={away.id}
-                      shortName={away.shortName}
-                      size="sm"
-                    />
-                  )}
-                  <span className="truncate font-medium text-slate-200">
-                    {away?.name ?? fix.awayClubId}
-                  </span>
+                  <div className="w-16 shrink-0 text-center font-mono text-xs font-bold tabular-nums">
+                    {fix.played ? (
+                      <span className="rounded bg-slate-800 px-2 py-1 text-slate-100">
+                        {fix.homeGoals} - {fix.awayGoals}
+                      </span>
+                    ) : (
+                      <span className="text-slate-500">VS</span>
+                    )}
+                  </div>
+
+                  <div className="flex flex-1 items-center gap-2 min-w-0 text-left">
+                    {away && (
+                      <ClubBadge
+                        clubId={away.id}
+                        shortName={away.shortName}
+                        size="sm"
+                      />
+                    )}
+                    <span className="truncate font-medium text-slate-200">
+                      {away?.name ?? fix.awayClubId}
+                    </span>
+                  </div>
                 </div>
+                {fixRivalry?.isRivalry && (
+                  <div className="flex justify-center">
+                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[9px] font-bold uppercase tracking-wide text-amber-300">
+                      🔥 {fixRivalry.rivalryName}
+                    </span>
+                  </div>
+                )}
               </button>
             );
           })}
         </div>
       </div>
-
-      {/* Sticky Mobile Bottom CTA */}
-      {viewMode !== 'REPORTS' && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-          {isSeasonFinished ? (
-            <PrimaryCtaButton
-              label="Masuk Akhir Musim"
-              variant="amber"
-              icon={<Trophy className="h-4 w-4" />}
-              showArrow
-              fullWidth
-              onClick={onEnterOffseason}
-            />
-          ) : (
-            <PrimaryCtaButton
-              label={
-                currentWeek === 38
-                  ? 'Mainkan Pekan 38 (Terakhir)'
-                  : 'Mainkan Pekan Ini'
-              }
-              icon={<Play className="h-4 w-4" />}
-              showArrow
-              fullWidth
-              onClick={handlePlayWeek}
-            />
-          )}
-        </div>
-      )}
 
       {/* =================================================================== */}
       {/* SIMPLE MATCH REPORT MODAL                                           */}
@@ -1016,6 +1907,50 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               );
             })()}
 
+            {/* Supporter Fanaticism & Stadium Atmosphere Impact Strip */}
+            {reportModalMatch.supporterImpact && (
+              <div className="flex flex-col justify-between gap-2 rounded-xl border border-orange-500/30 bg-orange-950/15 px-3.5 py-2.5 text-[11px] sm:flex-row sm:items-center">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                    <span className="font-bold text-orange-200">
+                      {reportModalMatch.supporterImpact.homeProfile.stadiumName}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="truncate text-slate-300">
+                      {reportModalMatch.supporterImpact.homeProfile.ultrasGroup}
+                    </span>
+                    <span className="rounded bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-300">
+                      {reportModalMatch.supporterImpact.homeProfile.tierLabel}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-slate-400">
+                    Moral kandang: menang{' '}
+                    <span className="font-mono text-emerald-300">
+                      +{reportModalMatch.supporterImpact.homeWinMoraleBonus.toFixed(1)}
+                    </span>{' '}
+                    · kalah{' '}
+                    <span className="font-mono text-rose-300">
+                      -{reportModalMatch.supporterImpact.homeLossMoralePenalty.toFixed(1)}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-wrap items-center gap-2 font-mono tabular-nums">
+                  <span className="rounded-lg border border-orange-500/35 bg-slate-950 px-2 py-0.5 font-bold text-orange-300">
+                    Atmosfer {reportModalMatch.supporterImpact.effectiveMatchdayAtmosphere}/100
+                  </span>
+                  <span className="text-emerald-300">
+                    +{reportModalMatch.supporterImpact.homeCrowdOvrBoost.toFixed(2)} OVR
+                  </span>
+                  {reportModalMatch.supporterImpact.visitorIntimidationOvrPenalty > 0 && (
+                    <span className="text-rose-300">
+                      Tamu -{reportModalMatch.supporterImpact.visitorIntimidationOvrPenalty.toFixed(2)} OVR
+                    </span>
+                  )}
+                </div>
+              </div>
+            )}
+
             {/* Sub-tab Switcher: Ringkasan Laga vs Statistik Pemain */}
             <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1">
               <button
@@ -1149,26 +2084,36 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                                       )}
                                       {line.subInMinute !== undefined && (
                                         <span
-                                          title="Masuk sebagai pemain pengganti"
-                                          className="inline-flex items-center gap-0.5 rounded bg-emerald-500/15 px-1 py-0.5 font-mono text-[9px] font-bold text-emerald-300"
+                                          title={
+                                            line.subReason === 'EARLY_FATIGUE'
+                                              ? 'Masuk lebih awal (gantikan pemain kelelahan awal)'
+                                              : 'Masuk sebagai pemain pengganti'
+                                          }
+                                          className="inline-flex items-center gap-0.5 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300"
                                         >
                                           <ArrowUpRight className="h-2.5 w-2.5" />
-                                          {line.subInMinute}&apos;
+                                          MASUK {line.subInMinute}&apos;
                                         </span>
                                       )}
                                       {line.subOutMinute !== undefined && (
                                         <span
                                           title={
-                                            line.subReason === 'INJURY'
-                                              ? 'Diganti karena cedera'
-                                              : line.subReason === 'FATIGUE'
-                                                ? 'Diganti karena kelelahan'
-                                                : 'Diganti (taktik)'
+                                            line.subReason === 'EARLY_FATIGUE'
+                                              ? 'Pergantian cepat: kelelahan sejak awal laga'
+                                              : line.subReason === 'INJURY'
+                                                ? 'Diganti karena cedera'
+                                                : line.subReason === 'FATIGUE'
+                                                  ? 'Diganti karena kelelahan'
+                                                  : 'Diganti (taktik)'
                                           }
-                                          className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.5 font-mono text-[9px] font-bold text-amber-300"
+                                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 font-mono text-[9px] font-bold ${
+                                            line.subReason === 'EARLY_FATIGUE'
+                                              ? 'bg-orange-500/20 text-orange-300'
+                                              : 'bg-amber-500/20 text-amber-300'
+                                          }`}
                                         >
                                           <ArrowDownRight className="h-2.5 w-2.5" />
-                                          {line.subOutMinute}&apos;
+                                          KELUAR {line.subOutMinute}&apos;
                                         </span>
                                       )}
                                     </div>
@@ -1249,6 +2194,9 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               </div>
             ) : (
               <>
+
+            {/* Ulasan Utama Pertandingan (Editorial Dinamis + Reaksi Tribun) */}
+            {renderEditorialCard(reportModalMatch)}
 
             {/* Pemain Terbaik Laga (MOTM) */}
             {reportModalMatch.motmPlayerName && (
@@ -1350,94 +2298,16 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               </div>
             )}
 
-            {/* Varied Match Narrative + Sorotan Momen Kunci Berurutan (1'-90') */}
-            {reportModalMatch.narrative && (
-              <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-950/75 p-4">
-                <h3 className="font-display text-base font-extrabold leading-snug text-white">
-                  {reportModalMatch.narrative.headline}
-                </h3>
-                <div className="space-y-2 rounded-xl border border-slate-800/80 bg-slate-900/70 p-3">
-                  <p className="text-xs leading-relaxed text-slate-200">
-                    {reportModalMatch.narrative.summary}
-                  </p>
-                  <p className="border-t border-slate-800/80 pt-2 text-xs leading-relaxed text-emerald-300">
-                    {reportModalMatch.narrative.tacticalNote}
-                  </p>
-                </div>
-                {(() => {
-                  const chrono = buildChronologicalMatchHighlights(
-                    reportModalMatch,
-                    clubs
-                  );
-                  if (chrono.length > 0) {
-                    return (
-                      <div className="space-y-2 pt-1">
-                        <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                          <span>Sorotan Momen Kunci Berurutan</span>
-                          <span className="font-mono text-slate-500">1&apos; – 90&apos;</span>
-                        </div>
-                        <ul className="space-y-1.5">
-                          {chrono.map((item, idx) => {
-                            const catCls =
-                              item.category === 'GOAL'
-                                ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
-                                : item.category === 'SUB'
-                                  ? 'border-sky-500/35 bg-sky-500/10 text-sky-200'
-                                  : item.category === 'INJURY'
-                                    ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
-                                    : item.category === 'CARD'
-                                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-                                      : 'border-violet-500/35 bg-violet-500/10 text-violet-200';
-                            return (
-                              <li
-                                key={`chrono-${item.minute}-${item.category}-${idx}`}
-                                className={`flex items-start gap-2 rounded-lg border px-2.5 py-1.5 text-xs leading-relaxed ${catCls}`}
-                              >
-                                <span className="w-7 shrink-0 font-mono text-[11px] font-extrabold text-white tabular-nums">
-                                  {item.minute}&apos;
-                                </span>
-                                <span className="shrink-0" aria-hidden="true">
-                                  {item.icon}
-                                </span>
-                                <div className="min-w-0 flex-1 space-y-0.5">
-                                  {item.title && (
-                                    <div className="font-semibold text-slate-100">
-                                      {item.title}
-                                    </div>
-                                  )}
-                                  <div>{item.text}</div>
-                                </div>
-                              </li>
-                            );
-                          })}
-                        </ul>
-                      </div>
-                    );
-                  }
-                  if (reportModalMatch.narrative && reportModalMatch.narrative.highlights.length > 0) {
-                    return (
-                      <div className="space-y-1.5 pt-1">
-                        <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-                          Sorotan Momen Kunci
-                        </div>
-                        <ul className="space-y-1.5">
-                          {reportModalMatch.narrative.highlights.map((item, idx) => (
-                            <li
-                              key={idx}
-                              className="flex items-start gap-2 text-xs leading-relaxed text-slate-200"
-                            >
-                              <span className="mt-1.5 h-1.5 w-1.5 shrink-0 rounded-full bg-amber-400" />
-                              <span>{item}</span>
-                            </li>
-                          ))}
-                        </ul>
-                      </div>
-                    );
-                  }
-                  return null;
-                })()}
-              </div>
-            )}
+            {/* Perbandingan Keselarasan Filosofi Klub */}
+            {renderPhilosophyComparison(reportModalMatch)}
+
+            {/* Rich Color-Coded Chronological Timeline with Filter Pills */}
+            {renderTimelineSection({
+              report: reportModalMatch,
+              filter: modalTimelineFilter,
+              onChangeFilter: setModalTimelineFilter,
+              keyPrefix: 'modal-chrono',
+            })}
 
             {/* Statistik Lengkap Pertandingan (10 Kategori) */}
             {reportModalMatch.matchStats && (
@@ -1584,21 +2454,25 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 <div className="space-y-1.5">
                   {reportModalMatch.substitutions.map((sub, i) => {
                     const reasonCls =
-                      sub.reason === 'INJURY'
-                        ? 'border-rose-500/35 bg-rose-500/15 text-rose-300'
-                        : sub.reason === 'FATIGUE'
-                          ? 'border-amber-500/35 bg-amber-500/15 text-amber-300'
-                          : 'border-sky-500/35 bg-sky-500/15 text-sky-300';
+                      sub.reason === 'EARLY_FATIGUE'
+                        ? 'border-slate-500/50 bg-slate-800/80 text-slate-200'
+                        : sub.reason === 'INJURY'
+                          ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                          : sub.reason === 'FATIGUE'
+                            ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                            : 'border-sky-500/40 bg-sky-500/15 text-sky-300';
                     const reasonText =
-                      sub.reason === 'INJURY'
-                        ? 'Cedera'
-                        : sub.reason === 'FATIGUE'
-                          ? 'Kelelahan'
-                          : 'Taktik';
+                      sub.reason === 'EARLY_FATIGUE'
+                        ? "⚡ Stamina Babak 1 (12'–45')"
+                        : sub.reason === 'INJURY'
+                          ? '🚑 Cedera'
+                          : sub.reason === 'FATIGUE'
+                            ? '🔋 Kelelahan'
+                            : '🧠 Taktik';
                     return (
                       <div
                         key={`${sub.teamId}-${sub.playerInId}-${sub.minute}-${i}`}
-                        className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs"
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/50 px-3 py-2 text-xs"
                       >
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <RefreshCw className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
@@ -1609,11 +2483,11 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                             ({clubs[sub.teamId]?.shortName})
                           </span>
                           <span className="font-semibold text-emerald-300">
-                            ↑ {sub.playerInName}
+                            IN ↑ {sub.playerInName}
                           </span>
                           <span className="text-slate-500">gantikan</span>
                           <span className="text-rose-300/90">
-                            ↓ {sub.playerOutName}
+                            OUT ↓ {sub.playerOutName}
                           </span>
                         </div>
                         <span

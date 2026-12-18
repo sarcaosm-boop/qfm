@@ -40,12 +40,10 @@ interface InitialDraftScreenProps {
   onDrawCoaches: () => void;
   onSelectCoachCandidate: (coachId: string) => void;
   onConfirmCoachStage: () => void;
-  // Stage 3: Formation
-  onDrawFormations: () => void;
+  // Stage 3: Formation (Direct pick 3 of all)
   onToggleFormationCandidate: (formationId: string) => void;
   onConfirmFormationStage: () => void;
-  // Stage 4: Strategy
-  onDrawStrategies: () => void;
+  // Stage 4: Strategy (Direct pick 2 of all)
   onToggleStrategyCandidate: (strategyId: string) => void;
   onConfirmStrategyStage: () => void;
   // Stage 5: 23-Slot Squad Player Gacha
@@ -67,10 +65,8 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
   onDrawCoaches,
   onSelectCoachCandidate,
   onConfirmCoachStage,
-  onDrawFormations,
   onToggleFormationCandidate,
   onConfirmFormationStage,
-  onDrawStrategies,
   onToggleStrategyCandidate,
   onConfirmStrategyStage,
   onSelectActiveSlot,
@@ -329,166 +325,138 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* TAHAP 3: FORMASI (UNDI 5, PILIH 3)                                  */}
+      {/* TAHAP 3: PILIH LANGSUNG 3 FORMASI (TANPA GACHA)                     */}
       {/* =================================================================== */}
       {draftState.stage === 3 && (
         <div className="space-y-6">
-          {draftState.formationCandidateIds.length === 0 ? (
-            <div className="mx-auto max-w-xl rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center sm:p-10">
-              <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-                <LayoutGrid className="h-7 w-7" />
-              </div>
-              <p className="text-xs font-semibold text-emerald-400">
-                Tahap 3 dari 5 · Pilihan Formasi
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                <LayoutGrid className="h-3.5 w-3.5" />
+                <span>Tahap 3 dari 5 · Pilihan Langsung Formasi (Tanpa Gacha)</span>
               </p>
-              <h1 className="mt-2 font-display text-2xl font-bold text-slate-50 sm:text-3xl">
-                Siapkan 3 Skema Formasi
+              <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
+                Pilih 3 Formasi Utama Anda
               </h1>
-              <p className="mx-auto mt-3 max-w-md text-sm text-slate-400 leading-relaxed">
-                Pelatih Anda{' '}
+              <p className="mt-1 text-xs text-slate-400">
+                Pelatih{' '}
                 <strong className="text-slate-200">{activeCoach?.name}</strong>{' '}
-                menyukai formasi{' '}
+                menyukai{' '}
                 <strong className="text-emerald-300">
                   {activeCoach?.preferredFormations
                     .map((f) => formations[f]?.name ?? f)
                     .join(' / ')}
                 </strong>
-                . Undi 5 formasi lalu pilih 3 untuk digunakan sepanjang musim.
+                . Bebas pilih 3 formasi langsung dari seluruh daftar di bawah.
               </p>
-              <div className="mt-8 hidden justify-center sm:flex">
-                <PrimaryCtaButton
-                  label="Undi 5 Formasi"
-                  variant="amber"
-                  showArrow
-                  onClick={onDrawFormations}
-                />
-              </div>
-              <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-                <PrimaryCtaButton
-                  label="Undi 5 Formasi"
-                  variant="amber"
-                  showArrow
-                  fullWidth
-                  onClick={onDrawFormations}
-                />
-              </div>
             </div>
-          ) : (
-            <>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-emerald-400">
-                    Tahap 3 dari 5 · Hasil Undian Formasi
-                  </p>
-                  <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
-                    Pilih 3 Formasi Musim Ini
-                  </h1>
-                </div>
-                <div className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                  Terpilih: {draftState.selectedFormationIds.length} / 3
-                </div>
-              </div>
+            <div className="shrink-0 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 font-mono text-sm font-bold text-amber-300 tabular-nums">
+              Formasi Terpilih ({draftState.selectedFormationIds.length}/3)
+            </div>
+          </div>
 
-              <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-                {draftState.formationCandidateIds.map((fid) => {
-                  const f = formations[fid];
-                  if (!f) return null;
-                  const isSelected = draftState.selectedFormationIds.includes(f.id);
-                  const matchesCoach =
-                    activeCoach?.preferredFormations.includes(f.id) ?? false;
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {Object.values(formations).map((f) => {
+              const isSelected = draftState.selectedFormationIds.includes(f.id);
+              const matchesCoach =
+                activeCoach?.preferredFormations.includes(f.id) ?? false;
+              const disabledAdd =
+                !isSelected && draftState.selectedFormationIds.length >= 3;
 
-                  return (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => onToggleFormationCandidate(f.id)}
-                      className={`flex flex-col justify-between rounded-2xl border p-5 text-left transition-colors ${
-                        isSelected
-                          ? 'border-emerald-400 bg-emerald-950/30 ring-1 ring-emerald-400/50'
-                          : 'border-slate-800 bg-slate-900/90 hover:border-slate-700'
-                      }`}
+              return (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => onToggleFormationCandidate(f.id)}
+                  className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
+                    isSelected
+                      ? 'border-emerald-400 bg-emerald-950/30 ring-1 ring-emerald-400/50'
+                      : disabledAdd
+                        ? 'border-slate-800 bg-slate-900/50 opacity-60 hover:opacity-80'
+                        : 'border-slate-800 bg-slate-900/90 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="w-full space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-slate-50">
+                          {f.name}
+                        </h2>
+                        <p className="text-xs text-slate-400">
+                          {f.category} ·{' '}
+                          {f.hasWingPresence ? 'Bermain Sayap' : 'Tengah Padat'}
+                        </p>
+                      </div>
+                      {isSelected && (
+                        <Check className="h-5 w-5 shrink-0 text-emerald-400" />
+                      )}
+                    </div>
+
+                    {matchesCoach && (
+                      <div className="text-[11px] font-semibold text-amber-300">
+                        ★ Cocok dengan Pelatih
+                      </div>
+                    )}
+
+                    <div className="border-t border-slate-800/80 pt-2.5 font-mono text-[11px] leading-relaxed text-slate-300">
+                      {f.slots.map((s) => s.pos).join(' · ')}
+                    </div>
+                  </div>
+
+                  <div className="mt-3 text-xs font-semibold">
+                    <span
+                      className={
+                        isSelected ? 'text-emerald-300' : 'text-slate-400'
+                      }
                     >
-                      <div className="w-full space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h2 className="font-display text-lg font-bold text-slate-50">
-                              {f.name}
-                            </h2>
-                            <p className="text-xs text-slate-400">
-                              {f.category} ·{' '}
-                              {f.hasWingPresence ? 'Bermain Sayap' : 'Tengah Padat'}
-                            </p>
-                          </div>
-                          {isSelected && (
-                            <Check className="h-5 w-5 shrink-0 text-emerald-400" />
-                          )}
-                        </div>
+                      {isSelected
+                        ? '✓ Terpilih (ketuk untuk lepas)'
+                        : disabledAdd
+                          ? 'Maksimal 3 formasi terpilih'
+                          : 'Ketuk untuk pilih'}
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
-                        {matchesCoach && (
-                          <div className="text-xs font-semibold text-amber-300">
-                            ★ Cocok dengan Pelatih
-                          </div>
-                        )}
+          <div className="hidden justify-end pt-2 sm:flex">
+            <PrimaryCtaButton
+              label={`Simpan 3 Formasi (${draftState.selectedFormationIds.length}/3) & Lanjut`}
+              showArrow
+              disabled={draftState.selectedFormationIds.length !== 3}
+              onClick={onConfirmFormationStage}
+            />
+          </div>
 
-                        <div className="border-t border-slate-800/80 pt-3 font-mono text-[11px] leading-relaxed text-slate-300">
-                          {f.slots.map((s) => s.pos).join(' · ')}
-                        </div>
-                      </div>
-
-                      <div className="mt-4 text-xs font-semibold">
-                        <span
-                          className={
-                            isSelected ? 'text-emerald-300' : 'text-slate-400'
-                          }
-                        >
-                          {isSelected ? 'Terpilih' : 'Ketuk untuk pilih'}
-                        </span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-
-              <div className="hidden justify-end pt-2 sm:flex">
-                <PrimaryCtaButton
-                  label="Simpan 3 Formasi & Lanjut"
-                  showArrow
-                  disabled={draftState.selectedFormationIds.length !== 3}
-                  onClick={onConfirmFormationStage}
-                />
-              </div>
-
-              <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-                <PrimaryCtaButton
-                  label={`Simpan 3 Formasi (${draftState.selectedFormationIds.length}/3) & Lanjut`}
-                  showArrow
-                  fullWidth
-                  disabled={draftState.selectedFormationIds.length !== 3}
-                  onClick={onConfirmFormationStage}
-                />
-              </div>
-            </>
-          )}
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
+            <PrimaryCtaButton
+              label={`Simpan 3 Formasi (${draftState.selectedFormationIds.length}/3) & Lanjut`}
+              showArrow
+              fullWidth
+              disabled={draftState.selectedFormationIds.length !== 3}
+              onClick={onConfirmFormationStage}
+            />
+          </div>
         </div>
       )}
 
       {/* =================================================================== */}
-      {/* TAHAP 4: STRATEGI (UNDI 4, PILIH 2)                                 */}
+      {/* TAHAP 4: PILIH LANGSUNG 2 TAKTIK (TANPA GACHA)                      */}
       {/* =================================================================== */}
       {draftState.stage === 4 && (
         <div className="space-y-6">
-          {draftState.strategyCandidateIds.length === 0 ? (
-            <div className="mx-auto max-w-xl rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center sm:p-10">
-              <div className="mx-auto mb-5 flex h-14 w-14 items-center justify-center rounded-2xl bg-emerald-500/15 text-emerald-400">
-                <Zap className="h-7 w-7" />
-              </div>
-              <p className="text-xs font-semibold text-emerald-400">
-                Tahap 4 dari 5 · Gaya Bermain
+          <div className="flex flex-col gap-3 sm:flex-row sm:items-end sm:justify-between">
+            <div>
+              <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
+                <Zap className="h-3.5 w-3.5" />
+                <span>Tahap 4 dari 5 · Pilihan Langsung Taktik (Tanpa Gacha)</span>
               </p>
-              <h1 className="mt-2 font-display text-2xl font-bold text-slate-50 sm:text-3xl">
-                Pilih 2 Strategi Pertandingan
+              <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
+                Pilih 2 Taktik Pertandingan
               </h1>
-              <p className="mx-auto mt-3 max-w-md text-sm text-slate-400 leading-relaxed">
+              <p className="mt-1 text-xs text-slate-400">
                 Gaya main favorit{' '}
                 <strong className="text-slate-200">{activeCoach?.name}</strong>{' '}
                 adalah{' '}
@@ -496,146 +464,136 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                   {strategies[activeCoach?.preferredTactic ?? '']?.name ??
                     activeCoach?.preferredTactic}
                 </strong>
-                . Undi 4 strategi lalu pilih 2 untuk opsi taktik Anda.
+                . Pilih 2 taktik langsung dari seluruh daftar untuk dirotasi tiap 6–8 pekan.
               </p>
-              <div className="mt-8 hidden justify-center sm:flex">
-                <PrimaryCtaButton
-                  label="Undi 4 Strategi"
-                  variant="amber"
-                  showArrow
-                  onClick={onDrawStrategies}
-                />
-              </div>
-              <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-                <PrimaryCtaButton
-                  label="Undi 4 Strategi"
-                  variant="amber"
-                  showArrow
-                  fullWidth
-                  onClick={onDrawStrategies}
-                />
-              </div>
             </div>
-          ) : (
-            <>
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-end sm:justify-between">
-                <div>
-                  <p className="text-xs font-semibold text-emerald-400">
-                    Tahap 4 dari 5 · Hasil Undian Strategi
-                  </p>
-                  <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
-                    Pilih 2 Strategi Musim Ini
-                  </h1>
-                </div>
-                <div className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                  Terpilih: {draftState.selectedStrategyIds.length} / 2
-                </div>
-              </div>
+            <div className="shrink-0 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 font-mono text-sm font-bold text-amber-300 tabular-nums">
+              Taktik Terpilih ({draftState.selectedStrategyIds.length}/2)
+            </div>
+          </div>
 
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-                {draftState.strategyCandidateIds.map((sid) => {
-                  const s = strategies[sid];
-                  if (!s) return null;
-                  const isSelected = draftState.selectedStrategyIds.includes(s.id);
-                  const isFav = activeCoach?.preferredTactic === s.id;
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            {Object.values(strategies).map((s) => {
+              const isSelected = draftState.selectedStrategyIds.includes(s.id);
+              const isFav = activeCoach?.preferredTactic === s.id;
+              const idealMatchCount = draftState.selectedFormationIds.filter(
+                (fid) => s.idealFormations.includes(fid)
+              ).length;
+              const disabledAdd =
+                !isSelected && draftState.selectedStrategyIds.length >= 2;
 
-                  return (
-                    <button
-                      key={s.id}
-                      type="button"
-                      onClick={() => onToggleStrategyCandidate(s.id)}
-                      className={`flex flex-col justify-between rounded-2xl border p-5 text-left transition-colors ${
-                        isSelected
-                          ? 'border-emerald-400 bg-emerald-950/30 ring-1 ring-emerald-400/50'
-                          : 'border-slate-800 bg-slate-900/90 hover:border-slate-700'
-                      }`}
-                    >
-                      <div className="w-full space-y-3">
-                        <div className="flex items-start justify-between gap-2">
-                          <div>
-                            <h2 className="font-display text-lg font-bold text-slate-50">
-                              {s.name}
-                            </h2>
-                            {isFav && (
-                              <div className="mt-0.5 text-xs font-semibold text-amber-300">
-                                ★ Gaya Main Favorit Pelatih
-                              </div>
-                            )}
-                          </div>
-                          {isSelected && (
-                            <Check className="h-5 w-5 shrink-0 text-emerald-400" />
+              return (
+                <button
+                  key={s.id}
+                  type="button"
+                  onClick={() => onToggleStrategyCandidate(s.id)}
+                  className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
+                    isSelected
+                      ? 'border-emerald-400 bg-emerald-950/30 ring-1 ring-emerald-400/50'
+                      : disabledAdd
+                        ? 'border-slate-800 bg-slate-900/50 opacity-60 hover:opacity-80'
+                        : 'border-slate-800 bg-slate-900/90 hover:border-slate-600'
+                  }`}
+                >
+                  <div className="w-full space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <h2 className="font-display text-lg font-bold text-slate-50">
+                          {s.name}
+                        </h2>
+                        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-[11px]">
+                          {isFav && (
+                            <span className="font-semibold text-amber-300">
+                              ★ Favorit Pelatih
+                            </span>
                           )}
-                        </div>
-
-                        <p className="text-xs text-slate-300 leading-relaxed">
-                          {s.description}
-                        </p>
-
-                        <div className="grid grid-cols-2 gap-3 border-t border-slate-800/80 pt-3 text-xs">
-                          <div>
-                            <div className="font-medium text-emerald-400">
-                              Unggul Melawan
-                            </div>
-                            <div className="mt-0.5 text-slate-300">
-                              {s.strongAgainst.length > 0
-                                ? s.strongAgainst
-                                    .map((id) => strategies[id]?.name ?? id)
-                                    .join(', ')
-                                : 'Seimbang'}
-                            </div>
-                          </div>
-                          <div>
-                            <div className="font-medium text-rose-400">
-                              Rentan Melawan
-                            </div>
-                            <div className="mt-0.5 text-slate-300">
-                              {s.weakAgainst.length > 0
-                                ? s.weakAgainst
-                                    .map((id) => strategies[id]?.name ?? id)
-                                    .join(', ')
-                                : 'Seimbang'}
-                            </div>
-                          </div>
+                          <span
+                            className={
+                              idealMatchCount > 0
+                                ? 'font-semibold text-emerald-300'
+                                : 'text-slate-400'
+                            }
+                          >
+                            Cocok {idealMatchCount}/3 Formasi Pilihan
+                          </span>
                         </div>
                       </div>
+                      {isSelected && (
+                        <Check className="h-5 w-5 shrink-0 text-emerald-400" />
+                      )}
+                    </div>
 
-                      <div className="mt-4 flex items-center justify-between border-t border-slate-800 pt-3 text-xs font-semibold">
-                        <span
-                          className={
-                            isSelected ? 'text-emerald-300' : 'text-slate-400'
-                          }
-                        >
-                          {isSelected ? 'Terpilih' : 'Ketuk untuk pilih'}
-                        </span>
-                        <span className="text-slate-400">
-                          Intensitas Lelah: {s.staminaDrain}%
-                        </span>
+                    <p className="text-xs leading-relaxed text-slate-300">
+                      {s.description}
+                    </p>
+
+                    <div className="grid grid-cols-2 gap-3 border-t border-slate-800/80 pt-2.5 text-xs">
+                      <div>
+                        <div className="font-medium text-emerald-400">
+                          Unggul Melawan
+                        </div>
+                        <div className="mt-0.5 text-slate-300">
+                          {s.strongAgainst.length > 0
+                            ? s.strongAgainst
+                                .map((id) => strategies[id]?.name ?? id)
+                                .join(', ')
+                            : 'Seimbang'}
+                        </div>
                       </div>
-                    </button>
-                  );
-                })}
-              </div>
+                      <div>
+                        <div className="font-medium text-rose-400">
+                          Rentan Melawan
+                        </div>
+                        <div className="mt-0.5 text-slate-300">
+                          {s.weakAgainst.length > 0
+                            ? s.weakAgainst
+                                .map((id) => strategies[id]?.name ?? id)
+                                .join(', ')
+                            : 'Seimbang'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
 
-              <div className="hidden justify-end pt-2 sm:flex">
-                <PrimaryCtaButton
-                  label="Simpan 2 Strategi & Susun Skuad"
-                  showArrow
-                  disabled={draftState.selectedStrategyIds.length !== 2}
-                  onClick={onConfirmStrategyStage}
-                />
-              </div>
+                  <div className="mt-3 flex items-center justify-between border-t border-slate-800 pt-2.5 text-xs font-semibold">
+                    <span
+                      className={
+                        isSelected ? 'text-emerald-300' : 'text-slate-400'
+                      }
+                    >
+                      {isSelected
+                        ? '✓ Terpilih (ketuk untuk lepas)'
+                        : disabledAdd
+                          ? 'Maksimal 2 taktik terpilih'
+                          : 'Ketuk untuk pilih'}
+                    </span>
+                    <span className="text-slate-400">
+                      Beban Fisik: {s.staminaDrain}%
+                    </span>
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
-              <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-                <PrimaryCtaButton
-                  label={`Simpan 2 Strategi (${draftState.selectedStrategyIds.length}/2) & Lanjut`}
-                  showArrow
-                  fullWidth
-                  disabled={draftState.selectedStrategyIds.length !== 2}
-                  onClick={onConfirmStrategyStage}
-                />
-              </div>
-            </>
-          )}
+          <div className="hidden justify-end pt-2 sm:flex">
+            <PrimaryCtaButton
+              label={`Simpan 2 Taktik (${draftState.selectedStrategyIds.length}/2) & Susun Skuad`}
+              showArrow
+              disabled={draftState.selectedStrategyIds.length !== 2}
+              onClick={onConfirmStrategyStage}
+            />
+          </div>
+
+          <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
+            <PrimaryCtaButton
+              label={`Simpan 2 Taktik (${draftState.selectedStrategyIds.length}/2) & Lanjut`}
+              showArrow
+              fullWidth
+              disabled={draftState.selectedStrategyIds.length !== 2}
+              onClick={onConfirmStrategyStage}
+            />
+          </div>
         </div>
       )}
 

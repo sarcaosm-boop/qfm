@@ -8,7 +8,6 @@ import {
   CheckCircle2,
   Coins,
   Compass,
-  LayoutGrid,
   Play,
   Search,
   SkipForward,
@@ -16,7 +15,6 @@ import {
   Trophy,
   UserPlus,
   Users,
-  Zap,
 } from 'lucide-react';
 import {
   Coach,
@@ -58,8 +56,6 @@ interface OffseasonScreenProps {
   onProceedToMarket: () => void;
   onBarterPlayer: (gamerOutId: string, targetInId: string) => void;
   onBarterCoach: (targetCoachId: string) => void;
-  onGachaFormation: () => void;
-  onGachaStrategy: () => void;
   onStartNextSeason: () => void;
 }
 
@@ -106,16 +102,12 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
   onProceedToMarket,
   onBarterPlayer,
   onBarterCoach,
-  onGachaFormation,
-  onGachaStrategy,
   onStartNextSeason,
 }) => {
   const [progressionFilter, setProgressionFilter] = useState<'GAMER' | 'ALL'>('GAMER');
   const [joinedOptionalDraft, setJoinedOptionalDraft] = useState(false);
   const [replaceOutId, setReplaceOutId] = useState<string>('');
-  const [marketTab, setMarketTab] = useState<
-    'PLAYERS' | 'COACHES' | 'FORMATIONS' | 'STRATEGIES'
-  >('PLAYERS');
+  const [marketTab, setMarketTab] = useState<'PLAYERS' | 'COACHES'>('PLAYERS');
   const [playerSearch, setPlayerSearch] = useState('');
   const [posFilter, setPosFilter] = useState<'ALL' | PositionCode>('ALL');
   const [minOvrFilter, setMinOvrFilter] = useState<number>(60);
@@ -174,13 +166,6 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
       .filter((item): item is { club: ClubState; coach: Coach } => Boolean(item.coach))
       .sort((a, b) => b.coach.rating - a.coach.rating);
   }, [clubs, coaches, gamerClub.id]);
-
-  const lockedFormations = Object.values(formations).filter(
-    (f) => !unlockedFormationIds.includes(f.id)
-  );
-  const lockedStrategies = Object.values(strategies).filter(
-    (s) => !unlockedStrategyIds.includes(s.id)
-  );
 
   const selectedTargetPlayer = selectedTargetInId
     ? players[selectedTargetInId]
@@ -1000,59 +985,39 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
       {/* ===================================================================== */}
       {offseasonStage === 'TRANSFER_MARKET' && (
         <div className="space-y-5">
-          {/* Clean 4 Market Tabs */}
-          <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-2 sm:grid-cols-4">
-            <button
-              type="button"
-              onClick={() => setMarketTab('PLAYERS')}
-              className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                marketTab === 'PLAYERS'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Users className="h-3.5 w-3.5" />
-              <span>Tukar Pemain</span>
-            </button>
+          {/* Clean 2 Market Tabs (Formasi & Taktik bebas dipilih langsung di tab Taktik & Pelatih) */}
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-2">
+              <button
+                type="button"
+                onClick={() => setMarketTab('PLAYERS')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                  marketTab === 'PLAYERS'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5" />
+                <span>Tukar Pemain</span>
+              </button>
 
-            <button
-              type="button"
-              onClick={() => setMarketTab('COACHES')}
-              className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                marketTab === 'COACHES'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Compass className="h-3.5 w-3.5" />
-              <span>Pelatih ({TRANSFER_CP_COSTS.COACH_BARTER} CP)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMarketTab('FORMATIONS')}
-              className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                marketTab === 'FORMATIONS'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <LayoutGrid className="h-3.5 w-3.5" />
-              <span>Formasi ({TRANSFER_CP_COSTS.FORMATION_GACHA} CP)</span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setMarketTab('STRATEGIES')}
-              className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                marketTab === 'STRATEGIES'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Zap className="h-3.5 w-3.5" />
-              <span>Strategi ({TRANSFER_CP_COSTS.STRATEGY_GACHA} CP)</span>
-            </button>
+              <button
+                type="button"
+                onClick={() => setMarketTab('COACHES')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
+                  marketTab === 'COACHES'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800'
+                }`}
+              >
+                <Compass className="h-3.5 w-3.5" />
+                <span>Pelatih ({TRANSFER_CP_COSTS.COACH_BARTER} CP)</span>
+              </button>
+            </div>
+            <p className="px-1 text-[11px] text-slate-400">
+              Formasi (3) dan Taktik (2) kini bebas dipilih langsung tanpa gacha/CP di tab{' '}
+              <strong className="text-emerald-300">Taktik &amp; Pelatih</strong>.
+            </p>
           </div>
 
           {/* Tab 1: Player Barter */}
@@ -1323,146 +1288,6 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       >
                         Rekrut ({TRANSFER_CP_COSTS.COACH_BARTER} CP)
                       </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Tab 3: Unlock Formation */}
-          {marketTab === 'FORMATIONS' && (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-100">
-                    Buka Formasi Baru ({TRANSFER_CP_COSTS.FORMATION_GACHA} CP)
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Tersisa {lockedFormations.length} formasi terkunci.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={
-                    lockedFormations.length === 0 ||
-                    cp < TRANSFER_CP_COSTS.FORMATION_GACHA
-                  }
-                  onClick={onGachaFormation}
-                  className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-xs font-bold ${
-                    lockedFormations.length > 0 &&
-                    cp >= TRANSFER_CP_COSTS.FORMATION_GACHA
-                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                      : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                  }`}
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {lockedFormations.length === 0
-                      ? 'Semua Terbuka'
-                      : `Undi Formasi (${TRANSFER_CP_COSTS.FORMATION_GACHA} CP)`}
-                  </span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {Object.values(formations).map((f) => {
-                  const isUnlocked = unlockedFormationIds.includes(f.id);
-                  return (
-                    <div
-                      key={f.id}
-                      className={`rounded-xl border p-3.5 text-xs ${
-                        isUnlocked
-                          ? 'border-emerald-500/40 bg-emerald-500/10'
-                          : 'border-slate-800 bg-slate-950/60 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between">
-                        <span className="font-mono font-bold text-slate-100">
-                          {f.name}
-                        </span>
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            isUnlocked ? 'text-emerald-300' : 'text-slate-500'
-                          }`}
-                        >
-                          {isUnlocked ? 'Terbuka' : 'Terkunci'}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {f.category}
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          {/* Tab 4: Unlock Strategy */}
-          {marketTab === 'STRATEGIES' && (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-              <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-                <div>
-                  <h3 className="font-display text-base font-bold text-slate-100">
-                    Buka Strategi Baru ({TRANSFER_CP_COSTS.STRATEGY_GACHA} CP)
-                  </h3>
-                  <p className="text-xs text-slate-400">
-                    Tersisa {lockedStrategies.length} strategi terkunci.
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  disabled={
-                    lockedStrategies.length === 0 ||
-                    cp < TRANSFER_CP_COSTS.STRATEGY_GACHA
-                  }
-                  onClick={onGachaStrategy}
-                  className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl px-5 text-xs font-bold ${
-                    lockedStrategies.length > 0 &&
-                    cp >= TRANSFER_CP_COSTS.STRATEGY_GACHA
-                      ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                      : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                  }`}
-                >
-                  <Sparkles className="h-4 w-4" />
-                  <span>
-                    {lockedStrategies.length === 0
-                      ? 'Semua Terbuka'
-                      : `Undi Strategi (${TRANSFER_CP_COSTS.STRATEGY_GACHA} CP)`}
-                  </span>
-                </button>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-                {Object.values(strategies).map((s) => {
-                  const isUnlocked = unlockedStrategyIds.includes(s.id);
-                  return (
-                    <div
-                      key={s.id}
-                      className={`rounded-xl border p-3.5 text-xs ${
-                        isUnlocked
-                          ? 'border-emerald-500/40 bg-emerald-500/10'
-                          : 'border-slate-800 bg-slate-950/60 opacity-60'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="font-display text-sm font-bold text-slate-100">
-                          {s.name}
-                        </span>
-                        <span
-                          className={`text-[11px] font-semibold ${
-                            isUnlocked ? 'text-emerald-300' : 'text-slate-500'
-                          }`}
-                        >
-                          {isUnlocked ? 'Terbuka' : 'Terkunci'}
-                        </span>
-                      </div>
-                      <p className="mt-1 text-[11px] text-slate-300">
-                        {s.description}
-                      </p>
                     </div>
                   );
                 })}

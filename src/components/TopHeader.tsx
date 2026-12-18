@@ -12,7 +12,6 @@ import {
   FolderOpen,
   X,
   Lightbulb,
-  Play,
   Heart,
   Zap,
 } from 'lucide-react';
@@ -26,10 +25,7 @@ interface TopHeaderProps {
   gamerRank?: number | null;
   avgMorale?: number;
   avgStamina?: number;
-  isSeasonFinished?: boolean;
   onOpenFyiModal?: () => void;
-  onSimulateCurrentWeek?: () => void;
-  onEnterOffseason?: () => void;
   onSaveToManualSlot: (slotIndex: number) => void;
   onLoadFromSlot: (slotKey: string, label: string) => void;
   onDeleteManualSlot: (slotIndex: number) => void;
@@ -45,10 +41,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   gamerRank,
   avgMorale,
   avgStamina,
-  isSeasonFinished = false,
   onOpenFyiModal,
-  onSimulateCurrentWeek,
-  onEnterOffseason,
   onSaveToManualSlot,
   onLoadFromSlot,
   onDeleteManualSlot,
@@ -96,7 +89,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <>
-      <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
+      <header className="border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
         <div className="mx-auto flex min-h-[56px] max-w-[1200px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
           {/* Left: Club Identity & Compact HUD Metrics */}
           <div className="flex min-w-0 items-center gap-2.5">
@@ -154,7 +147,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
             </div>
           </div>
 
-          {/* Right: FYI Sistem, Primary Matchweek CTA, Save/Load */}
+          {/* Right: FYI Sistem & Save/Load (Single Play Button lives in Sticky Matchday Bar) */}
           <div className="flex shrink-0 items-center gap-2">
             {onOpenFyiModal && (
               <button
@@ -167,35 +160,6 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <span className="hidden md:inline">FYI Sistem</span>
               </button>
             )}
-
-            {showDashboardHud &&
-              (isSeasonFinished ? (
-                onEnterOffseason && (
-                  <button
-                    type="button"
-                    onClick={onEnterOffseason}
-                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-amber-300"
-                  >
-                    <Trophy className="h-3.5 w-3.5 shrink-0" />
-                    <span>Masuk Akhir Musim</span>
-                  </button>
-                )
-              ) : (
-                onSimulateCurrentWeek && (
-                  <button
-                    type="button"
-                    onClick={onSimulateCurrentWeek}
-                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-emerald-400"
-                  >
-                    <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
-                    <span>
-                      {state.currentWeek === 38
-                        ? 'Mainkan P38'
-                        : 'Mainkan Pekan Ini'}
-                    </span>
-                  </button>
-                )
-              ))}
 
             <button
               type="button"

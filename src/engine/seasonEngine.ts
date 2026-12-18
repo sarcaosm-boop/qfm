@@ -11,10 +11,10 @@ import {
   PositionCode,
   QuantumMatrix,
   Strategy,
-  boltzmannSampleN,
   evaluateTacticalTriangle,
   prepareSymmetricClubMatchSetup,
   updateCoachMasteryAfterMatch,
+  validateSelectedTacticalLoadout,
 } from './quantumEngine';
 
 export interface RecentFormEntry {
@@ -55,6 +55,8 @@ export interface ClubState {
   coachId: string;
   formationId: string;
   tacticId: string;
+  selectedFormationIds?: string[];
+  selectedTacticIds?: string[];
   consecutiveStrategyWeeks?: number;
   lastStrategyId?: string;
   captainId?: string;
@@ -1636,6 +1638,41 @@ export function prepareOffseasonTransition(
   };
 }
 
+export function boltzmannSampleN<T>(
+  items: T[],
+  count: number,
+  getScore: (item: T) => number,
+  gachaTemp = 12
+): T[] {
+  const pool = [...items];
+  const chosen: T[] = [];
+  const k = Math.min(count, pool.length);
+
+  for (let pick = 0; pick < k; pick++) {
+    const scores = pool.map(getScore);
+    const maxScore = Math.max(...scores);
+    const weights = scores.map((s) =>
+      Math.exp(
+        Math.max(-50, Math.min(50, (s - maxScore) / Math.max(0.5, gachaTemp)))
+      )
+    );
+    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+    let r = Math.random() * totalWeight;
+    let chosenIdx = pool.length - 1;
+    for (let i = 0; i < pool.length; i++) {
+      r -= weights[i];
+      if (r <= 0) {
+        chosenIdx = i;
+        break;
+      }
+    }
+    chosen.push(pool[chosenIdx]);
+    pool.splice(chosenIdx, 1);
+  }
+
+  return chosen;
+}
+
 export function drawRookieDraftCandidates(
   regenPool: Player[],
   gachaTemp: number
@@ -2055,8 +2092,16 @@ export function buildClubSetupForMatch(params: {
     params;
   const allFormationsList = Object.values(formations);
   const allStrategiesList = Object.values(strategies);
-  const formation = formations[club.formationId] ?? allFormationsList[0];
-  const strategy = strategies[club.tacticId] ?? allStrategiesList[0];
+  const loadout = validateSelectedTacticalLoadout({
+    selectedFormationIds: club.selectedFormationIds ?? [club.formationId],
+    selectedTacticIds: club.selectedTacticIds ?? [club.tacticId],
+    allFormations: allFormationsList,
+    allStrategies: allStrategiesList,
+    activeFormationId: club.formationId,
+    activeStrategyId: club.tacticId,
+  });
+  const formation = loadout.activeFormation;
+  const strategy = loadout.activeStrategy;
   const coach = coaches[club.coachId] ?? Object.values(coaches)[0];
 
   const uniqueSquadIds = Array.from(
@@ -2074,7 +2119,7 @@ export function buildClubSetupForMatch(params: {
     .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
 
   const strategyStreak =
-    club.lastStrategyId === club.tacticId
+    club.lastStrategyId === strategy.id
       ? club.consecutiveStrategyWeeks ?? 0
       : 0;
 
@@ -2085,6 +2130,8 @@ export function buildClubSetupForMatch(params: {
     coach,
     formation,
     strategy,
+    selectedFormationIds: loadout.selectedFormations.map((f) => f.id),
+    selectedTacticIds: loadout.selectedTactics.map((s) => s.id),
     startingXI: rawXI,
     bench: rawBench,
     consecutiveStrategyWeeks: strategyStreak,
@@ -2932,7 +2979,16 @@ export function computeOrganicTeamHarmony(params: {
 
 export interface ChronologicalHighlightItem {
   minute: number;
-  category: 'GOAL' | 'SUB' | 'CARD' | 'INJURY' | 'SAVE';
+  category:
+    | 'GOAL'
+    | 'SUB'
+    | 'CARD'
+    | 'INJURY'
+    | 'SAVE'
+    | 'BIG_CHANCE_MISSED'
+    | 'WOODWORK'
+    | 'GREAT_SAVE'
+    | 'HARD_TACKLE';
   icon: string;
   title?: string;
   text: string;
@@ -2987,11 +3043,13 @@ export function buildChronologicalMatchHighlights(
   for (const sub of result.substitutions ?? []) {
     const short = clubs[sub.teamId]?.shortName ?? sub.teamId;
     const reasonLabel =
-      sub.reason === 'INJURY'
-        ? 'Cedera'
-        : sub.reason === 'FATIGUE'
-          ? 'Kelelahan'
-          : 'Taktik';
+      sub.reason === 'EARLY_FATIGUE'
+        ? 'Kelelahan Awal'
+        : sub.reason === 'INJURY'
+          ? 'Cedera'
+          : sub.reason === 'FATIGUE'
+            ? 'Kelelahan'
+            : 'Taktik';
     items.push({
       minute: sub.minute,
       category: 'SUB',

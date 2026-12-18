@@ -1,8 +1,15 @@
 // src/components/ClubSelectionScreen.tsx
 
 import React, { useMemo, useState } from 'react';
-import { Check, Play, Trophy } from 'lucide-react';
-import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
+import { Check, ChevronDown, ChevronUp, Compass, Flame, Play, Trophy } from 'lucide-react';
+import {
+  Coach,
+  Formation,
+  Player,
+  Strategy,
+  getClubPhilosophyProfile,
+  getClubSupporterProfile,
+} from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
 import { SaveSlotSummary } from '../types/game';
 import { getClubAverageOvr, getClubSquadPlayers } from '../utils/clubVisuals';
@@ -36,6 +43,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
   onSelectClub,
 }) => {
   const [selectedClubId, setSelectedClubId] = useState<string | null>(null);
+  const [showAllPhilosophy, setShowAllPhilosophy] = useState(false);
 
   const candidates = useMemo(() => {
     return candidateClubIds
@@ -49,6 +57,8 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
         const coach = coaches[club.coachId];
         const formation = formations[club.formationId];
         const strategy = strategies[club.tacticId];
+        const supporter = getClubSupporterProfile(club.id, club.name);
+        const philosophy = getClubPhilosophyProfile(club.id, club.name);
         return {
           club,
           avgOvr,
@@ -56,9 +66,21 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
           coach,
           formation,
           strategy,
+          supporter,
+          philosophy,
         };
       });
   }, [candidateClubIds, clubs, players, coaches, formations, strategies]);
+
+  const allEuropeanClubs = useMemo(() => {
+    return Object.values(clubs)
+      .map((club) => ({
+        club,
+        avgOvr: getClubAverageOvr(club, players),
+        philosophy: getClubPhilosophyProfile(club.id, club.name),
+      }))
+      .sort((a, b) => b.avgOvr - a.avgOvr);
+  }, [clubs, players]);
 
   const formatSaveTimestamp = (iso: string) => {
     try {
@@ -177,7 +199,16 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-3">
             {candidates.map(
-              ({ club, avgOvr, top3Players, coach, formation, strategy }) => {
+              ({
+                club,
+                avgOvr,
+                top3Players,
+                coach,
+                formation,
+                strategy,
+                supporter,
+                philosophy,
+              }) => {
                 const isSelected = selectedClubId === club.id;
                 return (
                   <button
@@ -233,6 +264,49 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
                           <span className="truncate font-medium text-slate-100">
                             {strategy?.name ?? club.tacticId}
                           </span>
+                        </div>
+                        <div className="flex items-center justify-between gap-2 pt-1">
+                          <span className="inline-flex items-center gap-1 text-slate-500">
+                            <Flame className="h-3.5 w-3.5 text-orange-400" />
+                            <span>Suporter</span>
+                          </span>
+                          <span className="truncate font-mono text-[11px] font-bold text-orange-300 tabular-nums">
+                            {supporter.fanaticismIndex} · {supporter.tierLabel}
+                          </span>
+                        </div>
+                        <div className="truncate text-[10px] text-slate-500">
+                          {supporter.stadiumName} ({supporter.ultrasGroup})
+                        </div>
+                      </div>
+
+                      {/* Club Philosophy DNA Block */}
+                      <div className="rounded-xl border border-amber-500/25 bg-amber-950/15 p-3 space-y-2">
+                        <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
+                          <Compass className="h-3.5 w-3.5 shrink-0" />
+                          <span className="truncate">
+                            {philosophy.philosophyName}
+                          </span>
+                        </div>
+                        <p className="line-clamp-2 text-[10px] leading-relaxed text-slate-300">
+                          {philosophy.motto}
+                        </p>
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {philosophy.preferredFormations.slice(0, 2).map((fid) => (
+                            <span
+                              key={`${club.id}-pf-${fid}`}
+                              className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-emerald-300"
+                            >
+                              {formations[fid]?.name ?? fid}
+                            </span>
+                          ))}
+                          {philosophy.coreTactics.slice(0, 2).map((sid) => (
+                            <span
+                              key={`${club.id}-ct-${sid}`}
+                              className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] font-semibold text-sky-300"
+                            >
+                              {strategies[sid]?.name ?? sid}
+                            </span>
+                          ))}
                         </div>
                       </div>
 
@@ -299,6 +373,92 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
           </div>
         </div>
       )}
+
+      {/* Katalog Filosofi 20 Klub Eropa */}
+      <div className="mt-8 rounded-2xl border border-slate-800 bg-slate-900/75 p-4 sm:p-5">
+        <button
+          type="button"
+          onClick={() => setShowAllPhilosophy((v) => !v)}
+          className="flex w-full items-center justify-between gap-3 text-left"
+        >
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 text-sm font-bold text-slate-100">
+              <Compass className="h-4 w-4 shrink-0 text-amber-400" />
+              <span>Katalog Filosofi &amp; ADN 20 Klub Eropa</span>
+            </div>
+            <p className="mt-0.5 text-xs text-slate-400">
+              Bandingkan motto, formasi pakem, dan taktik ADN seluruh 20 klub
+              Eropa sebelum memilih.
+            </p>
+          </div>
+          <span className="inline-flex shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1.5 text-[11px] font-semibold text-slate-300">
+            {showAllPhilosophy ? (
+              <>
+                Tutup <ChevronUp className="h-3.5 w-3.5" />
+              </>
+            ) : (
+              <>
+                Lihat 20 Klub <ChevronDown className="h-3.5 w-3.5" />
+              </>
+            )}
+          </span>
+        </button>
+
+        {showAllPhilosophy && (
+          <div className="mt-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+            {allEuropeanClubs.map(({ club, avgOvr, philosophy }) => (
+              <div
+                key={`catalog-${club.id}`}
+                className="flex flex-col justify-between gap-2.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+              >
+                <div className="space-y-2">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex min-w-0 items-center gap-2.5">
+                      <ClubBadge
+                        clubId={club.id}
+                        shortName={club.shortName}
+                        size="sm"
+                      />
+                      <div className="min-w-0">
+                        <div className="truncate text-xs font-bold text-slate-100">
+                          {club.name}
+                        </div>
+                        <div className="truncate text-[10px] font-semibold text-amber-300">
+                          {philosophy.philosophyName}
+                        </div>
+                      </div>
+                    </div>
+                    <span className="shrink-0 font-mono text-xs font-bold text-slate-300 tabular-nums">
+                      {Math.round(avgOvr)}
+                    </span>
+                  </div>
+                  <p className="line-clamp-2 text-[10px] leading-relaxed text-slate-400">
+                    {philosophy.motto}
+                  </p>
+                </div>
+                <div className="flex flex-wrap gap-1 border-t border-slate-800/80 pt-2">
+                  {philosophy.preferredFormations.slice(0, 2).map((fid) => (
+                    <span
+                      key={`cat-pf-${club.id}-${fid}`}
+                      className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[9px] font-semibold text-emerald-300"
+                    >
+                      {formations[fid]?.name ?? fid}
+                    </span>
+                  ))}
+                  {philosophy.coreTactics.slice(0, 2).map((sid) => (
+                    <span
+                      key={`cat-ct-${club.id}-${sid}`}
+                      className="rounded border border-sky-500/30 bg-sky-500/10 px-1.5 py-0.5 text-[9px] font-semibold text-sky-300"
+                    >
+                      {strategies[sid]?.name ?? sid}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
     </section>
   );
 };

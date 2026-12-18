@@ -11,7 +11,7 @@ import {
 } from 'lucide-react';
 import { Formation, Player } from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
-import { getPositionGroupColor } from '../utils/clubVisuals';
+import { getPositionGroupColor, getPositionLine } from '../utils/clubVisuals';
 
 interface SquadRotationTabProps {
   gamerClub: ClubState;
@@ -26,7 +26,7 @@ interface SquadRotationTabProps {
   onAutoArrangeBestXI: () => void;
 }
 
-type SquadFilter = 'ALL' | 'XI' | 'BENCH' | 'TIRED';
+type SquadFilter = 'ALL' | 'GK' | 'DEF' | 'MID' | 'ATT';
 
 type SwapRef = {
   list: 'startingXI' | 'bench';
@@ -80,17 +80,14 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
   }, [gamerClub.startingXI, gamerClub.bench, players, formation]);
 
   const filteredRows = useMemo(() => {
-    if (filter === 'XI') return rows.filter((r) => r.list === 'startingXI');
-    if (filter === 'BENCH') return rows.filter((r) => r.list === 'bench');
-    if (filter === 'TIRED') {
-      return rows.filter(
-        (r) =>
-          r.p.stamina < 70 ||
-          r.p.injuryWeeks > 0 ||
-          r.p.suspendedWeeks > 0
-      );
-    }
-    return rows;
+    if (filter === 'ALL') return rows;
+    return rows.filter((r) => {
+      const line = getPositionLine(r.p.primaryPos);
+      if (filter === 'GK') return line === 'GK';
+      if (filter === 'DEF') return line === 'DEF';
+      if (filter === 'MID') return line === 'MID';
+      return line === 'ATT';
+    });
   }, [rows, filter]);
 
   const summary = useMemo(() => {
@@ -183,18 +180,21 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
             {(
               [
                 { id: 'ALL', label: `Semua (${rows.length})` },
-                { id: 'XI', label: `Starting XI (${gamerClub.startingXI.length})` },
-                { id: 'BENCH', label: `Cadangan (${gamerClub.bench.length})` },
                 {
-                  id: 'TIRED',
-                  label: `Perlu Rotasi / Absen (${
-                    rows.filter(
-                      (r) =>
-                        r.p.stamina < 70 ||
-                        r.p.injuryWeeks > 0 ||
-                        r.p.suspendedWeeks > 0
-                    ).length
-                  })`,
+                  id: 'GK',
+                  label: `GK (${rows.filter((r) => getPositionLine(r.p.primaryPos) === 'GK').length})`,
+                },
+                {
+                  id: 'DEF',
+                  label: `DEF (${rows.filter((r) => getPositionLine(r.p.primaryPos) === 'DEF').length})`,
+                },
+                {
+                  id: 'MID',
+                  label: `MID (${rows.filter((r) => getPositionLine(r.p.primaryPos) === 'MID').length})`,
+                },
+                {
+                  id: 'ATT',
+                  label: `ATT (${rows.filter((r) => getPositionLine(r.p.primaryPos) === 'ATT').length})`,
                 },
               ] as const
             ).map((tab) => (
@@ -244,6 +244,7 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                 <th className="w-36 px-2 py-2.5">Stamina</th>
                 <th className="px-2 py-2.5 text-right">Moral</th>
                 <th className="px-2 py-2.5 text-center">Form</th>
+                <th className="px-2 py-2.5 text-center">Krt (K/M)</th>
                 <th className="px-2 py-2.5">Status</th>
                 <th className="px-2 py-2.5 text-center">Pemimpin</th>
                 <th className="px-3 py-2.5 text-right">Rotasi</th>
@@ -372,6 +373,15 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                           {p.form >= 0 ? `+${p.form.toFixed(1)}` : p.form.toFixed(1)}
                         </span>
                       )}
+                    </td>
+                    <td className="px-2 py-2.5 text-center font-mono tabular-nums">
+                      <span className="text-amber-300">
+                        {p.seasonYellowCards ?? p.yellowCards ?? 0}
+                      </span>
+                      <span className="text-slate-600">/</span>
+                      <span className="text-rose-400">
+                        {p.seasonRedCards ?? 0}
+                      </span>
                     </td>
                     <td className="px-2 py-2.5">
                       {p.injuryWeeks > 0 ? (

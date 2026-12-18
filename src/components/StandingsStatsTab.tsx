@@ -1,8 +1,14 @@
 // src/components/StandingsStatsTab.tsx
 
 import React, { useMemo, useState } from 'react';
-import { Award, ChevronRight, Shield, Sparkles, Swords, X } from 'lucide-react';
-import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
+import { Award, ChevronRight, Flame, Shield, Sparkles, Swords, X } from 'lucide-react';
+import {
+  Coach,
+  Formation,
+  Player,
+  Strategy,
+  getClubSupporterProfile,
+} from '../engine/quantumEngine';
 import {
   ClubState,
   Fixture,
@@ -625,6 +631,32 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                 <X className="h-5 w-5" />
               </button>
             </div>
+
+            {(() => {
+              const sup = getClubSupporterProfile(selectedClub.id, selectedClub.name);
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-orange-500/25 bg-orange-950/15 px-3.5 py-2 text-xs">
+                  <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5">
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                    <span className="font-bold text-orange-200">
+                      {sup.stadiumName}
+                    </span>
+                    <span className="text-slate-600">·</span>
+                    <span className="truncate text-slate-300">
+                      {sup.ultrasGroup}
+                    </span>
+                  </div>
+                  <div className="flex shrink-0 items-center gap-2 font-mono text-[11px] tabular-nums">
+                    <span className="rounded bg-orange-500/15 px-2 py-0.5 font-semibold text-orange-300">
+                      {sup.tierLabel}
+                    </span>
+                    <span className="font-extrabold text-orange-300">
+                      {sup.fanaticismIndex}/100
+                    </span>
+                  </div>
+                </div>
+              );
+            })()}
 
             <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-center text-xs sm:grid-cols-6">
               <div>
