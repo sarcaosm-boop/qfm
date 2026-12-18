@@ -3,7 +3,11 @@
 import React, { useMemo, useState } from 'react';
 import { Award, ChevronRight, Shield, Sparkles, Swords, X } from 'lucide-react';
 import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
-import { ClubState, computeLeagueStandings } from '../engine/seasonEngine';
+import {
+  ClubState,
+  Fixture,
+  computeLeagueStandings,
+} from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
 
 interface StandingsStatsTabProps {
@@ -12,7 +16,11 @@ interface StandingsStatsTabProps {
   coaches?: Record<string, Coach>;
   formations?: Record<string, Formation>;
   strategies?: Record<string, Strategy>;
+  fixtures?: Fixture[];
+  currentWeek?: number;
   gamerClubId: string;
+  showStandings?: boolean;
+  showLeaders?: boolean;
 }
 
 type StatLeaderFilter = 'GOALS' | 'ASSISTS' | 'GOALKEEPERS' | 'DUELS';
@@ -23,13 +31,51 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
   coaches,
   formations,
   strategies,
+  fixtures = [],
+  currentWeek,
   gamerClubId,
+  showStandings = true,
+  showLeaders = true,
 }) => {
   const [statLeaderTab, setStatLeaderTab] =
     useState<StatLeaderFilter>('GOALS');
   const [selectedClubId, setSelectedClubId] = useState<string | null>(null);
 
-  const standings = useMemo(() => computeLeagueStandings(clubs), [clubs]);
+  const standings = useMemo(
+    () => computeLeagueStandings(clubs, fixtures),
+    [clubs, fixtures]
+  );
+
+  const nextOpponentByClub = useMemo(() => {
+    const map: Record<
+      string,
+      { opponentId: string; shortName: string; name: string; venue: 'H' | 'A'; week: number }
+    > = {};
+    const upcoming = [...fixtures]
+      .filter((f) => !f.played && (currentWeek === undefined || f.matchweek >= currentWeek))
+      .sort((a, b) => a.matchweek - b.matchweek);
+    for (const f of upcoming) {
+      if (!map[f.homeClubId] && clubs[f.awayClubId]) {
+        map[f.homeClubId] = {
+          opponentId: f.awayClubId,
+          shortName: clubs[f.awayClubId].shortName,
+          name: clubs[f.awayClubId].name,
+          venue: 'H',
+          week: f.matchweek,
+        };
+      }
+      if (!map[f.awayClubId] && clubs[f.homeClubId]) {
+        map[f.awayClubId] = {
+          opponentId: f.homeClubId,
+          shortName: clubs[f.homeClubId].shortName,
+          name: clubs[f.homeClubId].name,
+          venue: 'A',
+          week: f.matchweek,
+        };
+      }
+    }
+    return map;
+  }, [fixtures, clubs, currentWeek]);
 
   const activePlayers = useMemo(
     () =>
@@ -126,105 +172,276 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
 
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-      {/* Compact 20-Club Standings Table */}
-      <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 lg:col-span-7">
-        <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5 sm:px-5">
+      {/* Pro 20-Club Standings Table */}
+      {showStandings && (
+      <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 lg:col-span-12">
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3.5 sm:px-5">
           <div>
             <h2 className="font-display text-base font-bold text-slate-100">
-              Klasemen Liga
+              Klasemen Liga Profesional
             </h2>
             <p className="text-[11px] text-slate-400">
-              Ketuk nama klub untuk melihat detail skuad &amp; statistik pemain
+              Poin → Selisih Gol → Gol Masuk → Head-to-Head · Ketuk klub untuk detail skuad &amp; statistik pemain
             </p>
           </div>
-          <span className="text-xs text-slate-400">20 Klub</span>
+          <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] text-slate-300">
+            20 Klub{currentWeek ? ` · Pekan ${currentWeek}/38` : ''}
+          </span>
         </div>
 
-        <table className="w-full border-collapse text-left text-xs sm:text-sm">
-          <thead>
-            <tr className="border-b border-slate-800 bg-slate-950/60 text-[11px] font-semibold text-slate-400">
-              <th className="w-10 px-3 py-2.5 text-center">#</th>
-              <th className="px-2 py-2.5">Klub</th>
-              <th className="w-12 px-2 py-2.5 text-right">M</th>
-              <th className="w-12 px-2 py-2.5 text-right">SG</th>
-              <th className="w-14 px-3 py-2.5 text-right text-slate-200">
-                Poin
-              </th>
-            </tr>
-          </thead>
-          <tbody className="divide-y divide-slate-800/70">
-            {standings.map((row) => {
-              const rankColor =
-                row.rank === 1
-                  ? 'text-amber-300'
-                  : row.rank <= 4
-                    ? 'text-emerald-300'
-                    : row.rank >= 18
-                      ? 'text-rose-400'
-                      : 'text-slate-400';
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+            <thead>
+              <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold text-slate-400">
+                <th className="w-16 px-3 py-2.5 text-center">#</th>
+                <th className="px-2 py-2.5">Klub</th>
+                <th className="w-10 px-2 py-2.5 text-right" title="Pertandingan Dimainkan">
+                  MP
+                </th>
+                <th className="w-10 px-2 py-2.5 text-right" title="Menang">
+                  W
+                </th>
+                <th className="w-10 px-2 py-2.5 text-right" title="Seri">
+                  D
+                </th>
+                <th className="w-10 px-2 py-2.5 text-right" title="Kalah">
+                  L
+                </th>
+                <th className="w-11 px-2 py-2.5 text-right" title="Gol Masuk">
+                  GF
+                </th>
+                <th className="w-11 px-2 py-2.5 text-right" title="Kebobolan">
+                  GA
+                </th>
+                <th className="w-12 px-2 py-2.5 text-right" title="Selisih Gol">
+                  GD
+                </th>
+                <th className="w-12 px-2.5 py-2.5 text-right text-slate-100" title="Total Poin">
+                  Pts
+                </th>
+                <th className="w-36 px-2.5 py-2.5 text-center">5 Terakhir</th>
+                <th className="w-32 px-3 py-2.5 text-left">Lawan Berikutnya</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-800/70">
+              {standings.map((row) => {
+                const rankColor =
+                  row.rank === 1
+                    ? 'text-amber-300'
+                    : row.rank <= 4
+                      ? 'text-emerald-300'
+                      : row.rank === 5
+                        ? 'text-sky-300'
+                        : row.rank === 6
+                          ? 'text-violet-300'
+                          : row.rank >= 18
+                            ? 'text-rose-400'
+                            : 'text-slate-300';
 
-              return (
-                <tr
-                  key={row.clubId}
-                  onClick={() => setSelectedClubId(row.clubId)}
-                  className={`cursor-pointer transition-colors ${
-                    row.isGamer
-                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25'
-                      : 'hover:bg-slate-800/50'
-                  }`}
-                >
-                  <td
-                    className={`px-3 py-2.5 text-center font-mono font-bold tabular-nums ${rankColor}`}
-                  >
-                    {row.rank}
-                  </td>
-                  <td className="px-2 py-2.5">
-                    <div className="flex min-w-0 items-center justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <ClubBadge
-                          clubId={row.clubId}
-                          shortName={row.shortName}
-                          size="sm"
-                        />
-                        <span
-                          className={`truncate font-medium ${
-                            row.isGamer
-                              ? 'font-bold text-emerald-300'
-                              : 'text-slate-100'
-                          }`}
-                        >
-                          {row.clubName}
-                        </span>
-                      </div>
-                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-600" />
-                    </div>
-                  </td>
-                  <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
-                    {row.played}
-                  </td>
-                  <td
-                    className={`px-2 py-2.5 text-right font-mono font-semibold tabular-nums ${
-                      row.gd > 0
-                        ? 'text-emerald-300'
-                        : row.gd < 0
-                          ? 'text-rose-300'
-                          : 'text-slate-400'
+                const zoneBorder =
+                  row.rank <= 4
+                    ? 'border-l-4 border-l-emerald-500'
+                    : row.rank === 5
+                      ? 'border-l-4 border-l-sky-500'
+                      : row.rank === 6
+                        ? 'border-l-4 border-l-violet-500'
+                        : row.rank >= 18
+                          ? 'border-l-4 border-l-rose-500'
+                          : 'border-l-4 border-l-transparent';
+
+                const rankDelta =
+                  row.played > 0 && row.previousRank > 0
+                    ? row.previousRank - row.rank
+                    : 0;
+
+                const nextOpp = nextOpponentByClub[row.clubId];
+                const formSlots = Array.from({ length: 5 }, (_, idx) => {
+                  return row.recentForm[idx] ?? null;
+                });
+
+                return (
+                  <tr
+                    key={row.clubId}
+                    onClick={() => setSelectedClubId(row.clubId)}
+                    className={`cursor-pointer transition-colors ${zoneBorder} ${
+                      row.isGamer
+                        ? 'bg-emerald-500/15 hover:bg-emerald-500/25'
+                        : 'hover:bg-slate-800/50'
                     }`}
                   >
-                    {row.gd > 0 ? `+${row.gd}` : row.gd}
-                  </td>
-                  <td className="px-3 py-2.5 text-right font-mono font-bold text-white tabular-nums">
-                    {row.pts}
-                  </td>
-                </tr>
-              );
-            })}
-          </tbody>
-        </table>
+                    <td className="px-3 py-2.5">
+                      <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums">
+                        <span className={`font-bold ${rankColor}`}>
+                          {row.rank}
+                        </span>
+                        {rankDelta > 0 ? (
+                          <span
+                            title={`Naik ${rankDelta} peringkat`}
+                            className="text-[10px] font-bold text-emerald-400"
+                          >
+                            ▲{rankDelta}
+                          </span>
+                        ) : rankDelta < 0 ? (
+                          <span
+                            title={`Turun ${Math.abs(rankDelta)} peringkat`}
+                            className="text-[10px] font-bold text-rose-400"
+                          >
+                            ▼{Math.abs(rankDelta)}
+                          </span>
+                        ) : (
+                          <span className="text-[10px] text-slate-600">—</span>
+                        )}
+                      </div>
+                    </td>
+                    <td className="px-2 py-2.5">
+                      <div className="flex min-w-[165px] items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <ClubBadge
+                            clubId={row.clubId}
+                            shortName={row.shortName}
+                            size="sm"
+                          />
+                          <span
+                            className={`truncate font-medium ${
+                              row.isGamer
+                                ? 'font-bold text-emerald-300'
+                                : 'text-slate-100'
+                            }`}
+                          >
+                            {row.clubName}
+                          </span>
+                          {row.isGamer && (
+                            <span className="shrink-0 rounded bg-emerald-500 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-slate-950">
+                              ANDA
+                            </span>
+                          )}
+                        </div>
+                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                      </div>
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                      {row.played}
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-emerald-300/90 tabular-nums">
+                      {row.won}
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums">
+                      {row.drawn}
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-rose-300/90 tabular-nums">
+                      {row.lost}
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                      {row.gf}
+                    </td>
+                    <td className="px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums">
+                      {row.ga}
+                    </td>
+                    <td
+                      className={`px-2 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                        row.gd > 0
+                          ? 'text-emerald-300'
+                          : row.gd < 0
+                            ? 'text-rose-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {row.gd > 0 ? `+${row.gd}` : row.gd}
+                    </td>
+                    <td className="px-2.5 py-2.5 text-right font-mono text-sm font-extrabold text-white tabular-nums">
+                      {row.pts}
+                    </td>
+                    <td className="px-2.5 py-2.5">
+                      <div className="flex items-center justify-center gap-1">
+                        {formSlots.map((entry, idx) => {
+                          if (!entry) {
+                            return (
+                              <span
+                                key={`empty-${row.clubId}-${idx}`}
+                                className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-800/80 font-mono text-[10px] text-slate-600"
+                              >
+                                -
+                              </span>
+                            );
+                          }
+                          const cls =
+                            entry.result === 'W'
+                              ? 'bg-emerald-500 text-slate-950'
+                              : entry.result === 'D'
+                                ? 'bg-slate-600 text-slate-100'
+                                : 'bg-rose-500 text-white';
+                          return (
+                            <span
+                              key={`form-${row.clubId}-${idx}`}
+                              title={`vs ${entry.opponentShort} (${entry.score})`}
+                              className={`inline-flex h-5 w-5 items-center justify-center rounded font-mono text-[10px] font-extrabold ${cls}`}
+                            >
+                              {entry.result}
+                            </span>
+                          );
+                        })}
+                      </div>
+                    </td>
+                    <td className="px-3 py-2.5">
+                      {nextOpp ? (
+                        <div
+                          title={`Pekan ${nextOpp.week}: vs ${nextOpp.name} (${nextOpp.venue})`}
+                          className="flex items-center gap-1.5"
+                        >
+                          <ClubBadge
+                            clubId={nextOpp.opponentId}
+                            shortName={nextOpp.shortName}
+                            size="sm"
+                          />
+                          <span className="font-mono text-[11px] font-semibold text-slate-200">
+                            {nextOpp.shortName}
+                          </span>
+                          <span
+                            className={`rounded px-1 py-0.5 font-mono text-[9px] font-bold ${
+                              nextOpp.venue === 'H'
+                                ? 'bg-emerald-500/20 text-emerald-300'
+                                : 'bg-slate-800 text-slate-400'
+                            }`}
+                          >
+                            ({nextOpp.venue})
+                          </span>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-slate-500">Selesai</span>
+                      )}
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Zone Color Legend */}
+        <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-800 bg-slate-950/60 px-4 py-2.5 text-[11px] text-slate-400 sm:px-5">
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
+            <span>#1–4 Liga Champions</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-sky-500" />
+            <span>#5 Liga Europa</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-violet-500" />
+            <span>#6 Conference League</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
+            <span>#18–20 Zona Degradasi</span>
+          </span>
+        </div>
       </div>
+      )}
 
       {/* Top 5 Players Switch Card */}
-      <div className="lg:col-span-5">
+      {showLeaders && (
+      <div className="lg:col-span-12">
         <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-slate-100">
@@ -350,6 +567,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
           </div>
         </div>
       </div>
+      )}
 
       {/* Modal Detail Skuad & Statistik Klub (AI & Gamer) */}
       {selectedClub && (

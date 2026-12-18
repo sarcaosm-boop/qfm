@@ -69,9 +69,18 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
         goldenGlove: rawP.careerAwards?.goldenGlove ?? 0,
         ballonDor: rawP.careerAwards?.ballonDor ?? 0,
         playmaker: rawP.careerAwards?.playmaker ?? 0,
-        defenderOfYear: rawP.careerAwards?.defenderOfYear ?? 0,
-        midfielderOfYear: rawP.careerAwards?.midfielderOfYear ?? 0,
-        youngPlayer: rawP.careerAwards?.youngPlayer ?? 0,
+        defenderOfSeason:
+          rawP.careerAwards?.defenderOfSeason ??
+          (rawP.careerAwards as unknown as Record<string, number> | undefined)?.defenderOfYear ??
+          0,
+        midfielderOfSeason:
+          rawP.careerAwards?.midfielderOfSeason ??
+          (rawP.careerAwards as unknown as Record<string, number> | undefined)?.midfielderOfYear ??
+          0,
+        youngPlayerOfSeason:
+          rawP.careerAwards?.youngPlayerOfSeason ??
+          (rawP.careerAwards as unknown as Record<string, number> | undefined)?.youngPlayer ??
+          0,
         teamOfTheSeason: rawP.careerAwards?.teamOfTheSeason ?? 0,
       },
     };
@@ -84,6 +93,9 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     normalizedClubs[cid] = {
       ...rawC,
       trophyCabinet: rawC.trophyCabinet ?? [],
+      recentForm: Array.isArray(rawC.recentForm) ? rawC.recentForm.slice(-5) : [],
+      previousRank:
+        typeof rawC.previousRank === 'number' ? rawC.previousRank : undefined,
       captainId:
         rawC.captainId && normalizedPlayers[rawC.captainId]
           ? rawC.captainId

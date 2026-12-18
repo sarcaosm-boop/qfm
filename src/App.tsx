@@ -5,7 +5,9 @@ import {
   LayoutGrid,
   CalendarDays,
   Trophy,
-  Crown,
+  Compass,
+  Users,
+  FileText,
   CheckCircle2,
   AlertCircle,
   X,
@@ -13,21 +15,27 @@ import {
 } from 'lucide-react';
 import { createInitialGameDatabase } from './data/database';
 import {
+  Coach,
   Formation,
   FormationSlot,
   MatchSimulationResult,
   Player,
   PositionCode,
+  SYSTEM_MECHANICS_FYI_TIPS,
   boltzmannSampleN,
+  computeSquadPositionNeeds,
   simulateQuantumMatch,
 } from './engine/quantumEngine';
 import {
   ClubState,
   TRANSFER_CP_COSTS,
+  applyCoachMasteryEvolutionForMatch,
   applyMatchResultToPlayers,
   applyRestedBenchStaminaRecovery,
+  arrangeBestSymmetricClubSquad,
   attemptPlayerBarterWithProbability,
   buildClubSetupForMatch,
+  computeLeagueStandings,
   createEmptyLeagueHistory,
   drawRookieDraftCandidates,
   executeDirectCoachBarter,
@@ -36,6 +44,7 @@ import {
   getPlayerBarterCPCost,
   pickDefaultClubCaptains,
   prepareOffseasonTransition,
+  recordMatchRecentFormForClubs,
   recordMatchdayIntoLeagueHistory,
   runAiOffseasonBarters,
 } from './engine/seasonEngine';
@@ -61,10 +70,13 @@ import { TopHeader } from './components/TopHeader';
 import { ClubSelectionScreen } from './components/ClubSelectionScreen';
 import { InitialDraftScreen } from './components/InitialDraftScreen';
 import { TacticsSquadTab } from './components/TacticsSquadTab';
+import { GachaScoutingTab } from './components/GachaScoutingTab';
+import { SquadRotationTab } from './components/SquadRotationTab';
 import { ScheduleSimulationTab } from './components/ScheduleSimulationTab';
 import { StandingsStatsTab } from './components/StandingsStatsTab';
 import { HallOfFameTab } from './components/HallOfFameTab';
 import { OffseasonScreen } from './components/OffseasonScreen';
+import { SystemFyiModal } from './components/SystemFyiGuide';
 
 function createInitialState(): GameState {
   const db = createInitialGameDatabase();
@@ -95,57 +107,30 @@ function createInitialState(): GameState {
   };
 }
 
-function computeSmartBenchTargetPosition(
+function buildMissingPositionQueue(
   unlockedFormationIds: string[],
   formations: Record<string, Formation>,
   recruitedPlayers: Player[]
-): PositionCode {
+): PositionCode[] {
   const activeFormations = unlockedFormationIds
     .map((fid) => formations[fid])
     .filter((f): f is Formation => Boolean(f));
 
-  if (activeFormations.length === 0) return 'CM';
+  if (activeFormations.length === 0) return ['CM'];
 
-  const maxPerForm = new Map<PositionCode, number>();
-  const totalAcross = new Map<PositionCode, number>();
-
-  for (const f of activeFormations) {
-    const countsInForm = new Map<PositionCode, number>();
-    for (const slot of f.slots) {
-      countsInForm.set(slot.pos, (countsInForm.get(slot.pos) ?? 0) + 1);
-      totalAcross.set(slot.pos, (totalAcross.get(slot.pos) ?? 0) + 1);
-    }
-    for (const [pos, cnt] of countsInForm.entries()) {
-      maxPerForm.set(pos, Math.max(maxPerForm.get(pos) ?? 0, cnt));
+  const report = computeSquadPositionNeeds(activeFormations, recruitedPlayers, 23);
+  const queue: PositionCode[] = [];
+  for (const item of report.positions) {
+    for (let i = 0; i < item.remainingNeeded; i++) {
+      queue.push(item.pos);
     }
   }
+  if (queue.length > 0) return queue;
 
-  let bestPos: PositionCode = 'CM';
-  let bestShortage = -Infinity;
-
-  for (const [pos, maxNeed] of maxPerForm.entries()) {
-    const totalNeed = totalAcross.get(pos) ?? maxNeed;
-    const avgNeed = totalNeed / activeFormations.length;
-    let supply = 0;
-    for (const p of recruitedPlayers) {
-      if (p.primaryPos === pos) supply += 1.0;
-      else if (p.secondaryPos === pos) supply += 0.45;
-    }
-
-    const desiredCover =
-      pos === 'GK' ? 2.0 : maxNeed + Math.max(0.8, avgNeed * 0.65);
-
-    const uncoveredStarterGap = Math.max(0, maxNeed - supply);
-    const shortage =
-      uncoveredStarterGap * 10 + (desiredCover - supply) + avgNeed * 0.05;
-
-    if (shortage > bestShortage) {
-      bestShortage = shortage;
-      bestPos = pos;
-    }
-  }
-
-  return bestPos;
+  const fallbackSorted = [...report.positions].sort(
+    (a, b) => b.neededTotal - a.neededTotal
+  );
+  return fallbackSorted.length > 0 ? [fallbackSorted[0].pos] : ['CM'];
 }
 
 function syncEmptyBenchSlotTargets(
@@ -157,14 +142,20 @@ function syncEmptyBenchSlotTargets(
   const recruited = slots
     .map((s) => (s.playerId ? players[s.playerId] : null))
     .filter((p): p is Player => Boolean(p));
-  const smartPos = computeSmartBenchTargetPosition(
+  const queue = buildMissingPositionQueue(
     unlockedFormationIds,
     formations,
     recruited
   );
-  return slots.map((s) =>
-    !s.isStarter && s.playerId === null ? { ...s, pos: smartPos } : s
-  );
+  let qIdx = 0;
+  return slots.map((s) => {
+    if (!s.isStarter && s.playerId === null) {
+      const nextPos = queue[qIdx] ?? queue[queue.length - 1] ?? 'CM';
+      qIdx++;
+      return { ...s, pos: nextPos };
+    }
+    return s;
+  });
 }
 
 function buildStage5DraftSlots(
@@ -179,15 +170,17 @@ function buildStage5DraftSlots(
     playerId: null,
   }));
 
-  const initialBenchPos = computeSmartBenchTargetPosition(
-    unlockedFormationIds,
-    formations,
-    []
-  );
+  const remainingQueue = [...buildMissingPositionQueue(unlockedFormationIds, formations, [])];
+  for (const starter of starterSlots) {
+    const idx = remainingQueue.indexOf(starter.pos);
+    if (idx !== -1) {
+      remainingQueue.splice(idx, 1);
+    }
+  }
 
   const benchSlots: DraftSlot[] = Array.from({ length: 12 }, (_, idx) => ({
     slotIndex: 11 + idx,
-    pos: initialBenchPos,
+    pos: remainingQueue[idx] ?? remainingQueue[0] ?? 'CM',
     isStarter: false,
     playerId: null,
   }));
@@ -230,6 +223,7 @@ function drawTwoClubsFromAll20(
 export function App() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [activeTab, setActiveTab] = useState<DashboardTab>('TACTICS');
+  const [fyiModalOpen, setFyiModalOpen] = useState(false);
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
   const [saveSummaries, setSaveSummaries] = useState(() =>
     readAllSaveSlotSummaries()
@@ -243,6 +237,52 @@ export function App() {
     () => Object.values(state.clubs).find((c) => c.isGamer) ?? null,
     [state.clubs]
   );
+
+  const dashboardHudMetrics = useMemo(() => {
+    if (!gamerClub) {
+      return {
+        gamerRank: null as number | null,
+        avgMorale: 68,
+        avgStamina: 100,
+        isSeasonFinished: false,
+      };
+    }
+    const standings = computeLeagueStandings(state.clubs, state.fixtures);
+    const rankRow = standings.find((r) => r.clubId === gamerClub.id);
+    const squadPlayers = Array.from(
+      new Set([...gamerClub.startingXI, ...gamerClub.bench])
+    )
+      .map((id) => state.players[id])
+      .filter((p): p is Player => Boolean(p));
+
+    const avgMorale =
+      squadPlayers.length > 0
+        ? Math.round(
+            squadPlayers.reduce((sum, p) => sum + (p.morale ?? 68), 0) /
+              squadPlayers.length
+          )
+        : 68;
+    const avgStamina =
+      squadPlayers.length > 0
+        ? Math.round(
+            squadPlayers.reduce((sum, p) => sum + p.stamina, 0) /
+              squadPlayers.length
+          )
+        : 100;
+
+    const week38Fixtures = state.fixtures.filter((f) => f.matchweek === 38);
+    const isSeasonFinished =
+      state.currentWeek === 38 &&
+      week38Fixtures.length > 0 &&
+      week38Fixtures.every((f) => f.played);
+
+    return {
+      gamerRank: rankRow?.rank ?? null,
+      avgMorale,
+      avgStamina,
+      isSeasonFinished,
+    };
+  }, [gamerClub, state.clubs, state.fixtures, state.players, state.currentWeek]);
 
   const continueSaveSummary = useMemo<SaveSlotSummary | null>(() => {
     const candidates = [
@@ -1372,151 +1412,35 @@ export function App() {
       Object.values(state.formations)[0];
     if (!formation) return;
 
-    const allIds = Array.from(
-      new Set([...gamerClub.startingXI, ...gamerClub.bench])
-    ).filter((id) => Boolean(state.players[id]));
-
-    if (allIds.length === 0) return;
-
-    const slotScore = (player: Player, slotPos: FormationSlot['pos']): number => {
-      const posMult =
-        player.primaryPos === slotPos
-          ? 1.0
-          : player.secondaryPos === slotPos
-            ? 0.9
-            : 0.6;
-      const staminaMult =
-        0.5 + 0.5 * (Math.max(0, Math.min(100, player.stamina)) / 100);
-      const fitBonus =
-        player.injuryWeeks === 0 && player.suspendedWeeks === 0 ? 1000 : 0;
-      return fitBonus + player.baseOvr * posMult * staminaMult;
-    };
-
-    const availablePool = allIds.map((id) => state.players[id]);
-    const slotOrder = formation.slots
-      .map((slot, idx) => ({
-        idx,
-        slot,
-        primaryCount: availablePool.filter(
-          (p) =>
-            p.injuryWeeks === 0 &&
-            p.suspendedWeeks === 0 &&
-            p.primaryPos === slot.pos
-        ).length,
-        secondaryCount: availablePool.filter(
-          (p) =>
-            p.injuryWeeks === 0 &&
-            p.suspendedWeeks === 0 &&
-            p.secondaryPos === slot.pos
-        ).length,
-      }))
-      .sort(
-        (a, b) =>
-          a.primaryCount - b.primaryCount ||
-          a.secondaryCount - b.secondaryCount ||
-          a.idx - b.idx
-      );
-
-    const assignedXI: string[] = new Array(formation.slots.length).fill('');
-    const usedIds = new Set<string>();
-
-    for (const item of slotOrder) {
-      let bestPlayer: Player | null = null;
-      let bestVal = -Infinity;
-      for (const candidate of availablePool) {
-        if (usedIds.has(candidate.id)) continue;
-        const val = slotScore(candidate, item.slot.pos);
-        if (
-          val > bestVal ||
-          (val === bestVal && candidate.baseOvr > (bestPlayer?.baseOvr ?? 0))
-        ) {
-          bestVal = val;
-          bestPlayer = candidate;
-        }
-      }
-      if (bestPlayer) {
-        assignedXI[item.idx] = bestPlayer.id;
-        usedIds.add(bestPlayer.id);
-      }
-    }
-
-    let remainingIds = allIds
-      .filter((id) => !usedIds.has(id))
-      .sort((a, b) => {
-        const pa = state.players[a];
-        const pb = state.players[b];
-        const aFit = pa.injuryWeeks === 0 && pa.suspendedWeeks === 0 ? 1 : 0;
-        const bFit = pb.injuryWeeks === 0 && pb.suspendedWeeks === 0 ? 1 : 0;
-        return bFit - aFit || pb.baseOvr - pa.baseOvr;
-      });
-
-    // Pairwise optimization pass across XI slots & bench to maximize total tactical fit + OVR
-    let improved = true;
-    while (improved) {
-      improved = false;
-      for (let i = 0; i < assignedXI.length; i++) {
-        const posI = formation.slots[i].pos;
-        const playerI = state.players[assignedXI[i]];
-        if (!playerI) continue;
-
-        for (let j = i + 1; j < assignedXI.length; j++) {
-          const posJ = formation.slots[j].pos;
-          const playerJ = state.players[assignedXI[j]];
-          if (!playerJ) continue;
-          const currentPair =
-            slotScore(playerI, posI) + slotScore(playerJ, posJ);
-          const swappedPair =
-            slotScore(playerJ, posI) + slotScore(playerI, posJ);
-          if (swappedPair > currentPair + 0.001) {
-            assignedXI[i] = playerJ.id;
-            assignedXI[j] = playerI.id;
-            improved = true;
-            break;
-          }
-        }
-        if (improved) break;
-
-        for (let b = 0; b < remainingIds.length; b++) {
-          const benchP = state.players[remainingIds[b]];
-          if (!benchP) continue;
-          const curPlayer = state.players[assignedXI[i]];
-          if (slotScore(benchP, posI) > slotScore(curPlayer, posI) + 0.001) {
-            assignedXI[i] = benchP.id;
-            remainingIds[b] = curPlayer.id;
-            improved = true;
-            break;
-          }
-        }
-        if (improved) break;
-      }
-    }
-
-    const finalXI = assignedXI.filter(Boolean);
-    const finalBench = remainingIds.sort((a, b) => {
-      const pa = state.players[a];
-      const pb = state.players[b];
-      const aFit = pa.injuryWeeks === 0 && pa.suspendedWeeks === 0 ? 1 : 0;
-      const bFit = pb.injuryWeeks === 0 && pb.suspendedWeeks === 0 ? 1 : 0;
-      return bFit - aFit || pb.baseOvr - pa.baseOvr;
-    });
-
     setState((prev) => {
       const club = prev.clubs[gamerClub.id];
       if (!club) return prev;
+      const arranged = arrangeBestSymmetricClubSquad({
+        club,
+        players: prev.players,
+        coaches: prev.coaches,
+        formations: prev.formations,
+        strategies: prev.strategies,
+      });
       return {
         ...prev,
         clubs: {
           ...prev.clubs,
           [club.id]: {
             ...club,
-            startingXI: finalXI,
-            bench: finalBench,
+            startingXI: arranged.startingXI,
+            bench: arranged.bench,
+            captainId: arranged.captainId,
+            viceCaptainId: arranged.viceCaptainId,
           },
         },
       };
     });
 
-    notify('success', `Susunan posisi terbaik diterapkan (${formation.name}).`);
+    notify(
+      'success',
+      `XI terbaik & kapten disusun otomatis (${formation.name}).`
+    );
   };
 
   // ============================================================================
@@ -1552,14 +1476,27 @@ export function App() {
           startingXI: [...c.startingXI],
           bench: [...c.bench],
           stats: { ...c.stats },
+          recentForm: c.recentForm ? [...c.recentForm] : [],
         };
       }
+
+      // Snapshot peringkat klasemen sebelum pekan ini dimainkan (untuk indikator ▲/▼)
+      const preMatchStandings = computeLeagueStandings(nextClubs, prev.fixtures);
+      for (const row of preMatchStandings) {
+        if (nextClubs[row.clubId]) {
+          nextClubs[row.clubId].previousRank = row.rank;
+        }
+      }
+
+      const nextCoaches: Record<string, Coach> = { ...prev.coaches };
+      const allFormationIds = Object.keys(prev.formations);
+      const allStrategyIds = Object.keys(prev.strategies);
 
       const buildClubSetup = (club: ClubState) =>
         buildClubSetupForMatch({
           club,
           players: nextPlayers,
-          coaches: prev.coaches,
+          coaches: nextCoaches,
           formations: prev.formations,
           strategies: prev.strategies,
           canPlayThisWeek,
@@ -1579,6 +1516,34 @@ export function App() {
 
         const homeSetup = buildClubSetup(homeClub);
         const awaySetup = buildClubSetup(awayClub);
+
+        // Sinkronkan susunan simetris AI agar penguasaan pelatih & detail klub akurat
+        if (!homeClub.isGamer) {
+          const allHomeIds = Array.from(
+            new Set([...homeClub.startingXI, ...homeClub.bench])
+          );
+          const nextHomeXI = homeSetup.startingXI.map((p) => p.id);
+          const homeXiSet = new Set(nextHomeXI);
+          homeClub.formationId = homeSetup.formation.id;
+          homeClub.tacticId = homeSetup.strategy.id;
+          homeClub.startingXI = nextHomeXI;
+          homeClub.bench = allHomeIds.filter((id) => !homeXiSet.has(id));
+          homeClub.captainId = homeSetup.captainId;
+          homeClub.viceCaptainId = homeSetup.viceCaptainId;
+        }
+        if (!awayClub.isGamer) {
+          const allAwayIds = Array.from(
+            new Set([...awayClub.startingXI, ...awayClub.bench])
+          );
+          const nextAwayXI = awaySetup.startingXI.map((p) => p.id);
+          const awayXiSet = new Set(nextAwayXI);
+          awayClub.formationId = awaySetup.formation.id;
+          awayClub.tacticId = awaySetup.strategy.id;
+          awayClub.startingXI = nextAwayXI;
+          awayClub.bench = allAwayIds.filter((id) => !awayXiSet.has(id));
+          awayClub.captainId = awaySetup.captainId;
+          awayClub.viceCaptainId = awaySetup.viceCaptainId;
+        }
 
         const res = simulateQuantumMatch(
           homeSetup,
@@ -1603,6 +1568,16 @@ export function App() {
             : 0;
         awayClub.lastStrategyId = awayClub.tacticId;
 
+        // Evolusi penguasaan formasi & taktik pelatih untuk kedua klub (Gamer & AI)
+        applyCoachMasteryEvolutionForMatch({
+          coaches: nextCoaches,
+          homeClub,
+          awayClub,
+          outcome: res.outcome,
+          allFormationIds,
+          allStrategyIds,
+        });
+
         // Update club stats
         homeClub.stats.played += 1;
         homeClub.stats.gf += res.homeGoals;
@@ -1625,6 +1600,15 @@ export function App() {
           homeClub.stats.pts += 1;
           awayClub.stats.pts += 1;
         }
+
+        // Catat 5 hasil terakhir kedua klub (simetri Gamer & AI)
+        recordMatchRecentFormForClubs({
+          homeClub,
+          awayClub,
+          homeGoals: res.homeGoals,
+          awayGoals: res.awayGoals,
+          outcome: res.outcome,
+        });
 
         // Akumulasi penuh statistik pemain (homePlayerStats & awayPlayerStats),
         // evolusi OVR anti-inflasi, stamina, form, dan disiplin untuk Gamer & AI
@@ -1668,6 +1652,7 @@ export function App() {
         ...prev,
         currentWeek: nextWeek,
         clubs: nextClubs,
+        coaches: nextCoaches,
         players: nextPlayers,
         fixtures: nextFixtures,
         lastWeekResults: weekResults,
@@ -1687,7 +1672,8 @@ export function App() {
         prev.players,
         prev.clubs,
         prev.coaches,
-        prev.leagueHistory
+        prev.leagueHistory,
+        prev.fixtures
       );
       const candidates =
         prep.gamerRookieDraftRoundsRemaining > 0 && prep.regenPool.length > 0
@@ -2094,6 +2080,13 @@ export function App() {
         state={state}
         autoSaveSummary={saveSummaries.autoSave}
         manualSlotSummaries={saveSummaries.manualSlots}
+        gamerRank={dashboardHudMetrics.gamerRank}
+        avgMorale={dashboardHudMetrics.avgMorale}
+        avgStamina={dashboardHudMetrics.avgStamina}
+        isSeasonFinished={dashboardHudMetrics.isSeasonFinished}
+        onOpenFyiModal={() => setFyiModalOpen(true)}
+        onSimulateCurrentWeek={handleSimulateCurrentWeek}
+        onEnterOffseason={handleEnterOffseason}
         onSaveToManualSlot={handleSaveToManualSlot}
         onLoadFromSlot={handleLoadFromSlot}
         onDeleteManualSlot={handleDeleteManualSlot}
@@ -2220,61 +2213,74 @@ export function App() {
               </div>
             )}
 
-            {/* Clean 4-Tab Dashboard Bar */}
+            {/* 5 Structured Dashboard Navigation Tabs */}
             <nav
               aria-label="Navigasi Dasbor"
-              className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:inline-grid sm:w-auto sm:grid-cols-4 sm:min-w-[520px]"
+              className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:grid-cols-5"
             >
               <button
                 type="button"
                 onClick={() => setActiveTab('TACTICS')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition-colors ${
                   activeTab === 'TACTICS'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
                 <LayoutGrid className="h-4 w-4 shrink-0" />
-                <span>Skuad</span>
+                <span>Markas &amp; Taktik</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setActiveTab('SCHEDULE')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
-                  activeTab === 'SCHEDULE'
+                onClick={() => setActiveTab('SCOUTING')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition-colors ${
+                  activeTab === 'SCOUTING'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <CalendarDays className="h-4 w-4 shrink-0" />
-                <span>Laga</span>
+                <Compass className="h-4 w-4 shrink-0" />
+                <span>Gacha Scouting</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('SQUAD')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition-colors ${
+                  activeTab === 'SQUAD'
+                    ? 'bg-emerald-500 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                }`}
+              >
+                <Users className="h-4 w-4 shrink-0" />
+                <span>Skuad &amp; Rotasi</span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('STANDINGS')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
+                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition-colors ${
                   activeTab === 'STANDINGS'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
                 }`}
               >
-                <Trophy className="h-4 w-4 shrink-0" />
-                <span>Liga</span>
+                <CalendarDays className="h-4 w-4 shrink-0" />
+                <span>Klasemen &amp; Jadwal</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => setActiveTab('HALL_OF_FAME')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
-                  activeTab === 'HALL_OF_FAME'
+                onClick={() => setActiveTab('REPORTS')}
+                className={`col-span-2 inline-flex min-h-[42px] items-center justify-center gap-1.5 whitespace-nowrap rounded-xl px-3 text-xs font-bold transition-colors sm:col-span-1 ${
+                  activeTab === 'REPORTS'
                     ? 'bg-amber-400 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-amber-300'
                 }`}
               >
-                <Crown className="h-4 w-4 shrink-0" />
-                <span>Hall of Fame</span>
+                <FileText className="h-4 w-4 shrink-0" />
+                <span>Laporan &amp; Award</span>
               </button>
             </nav>
 
@@ -2295,44 +2301,103 @@ export function App() {
                 onSetViceCaptain={handleSetViceCaptain}
                 onSwapPlayers={handleSwapPlayers}
                 onAutoArrangeBestXI={handleAutoArrangeBestXI}
+                onOpenAllFyiModal={() => setFyiModalOpen(true)}
               />
             )}
 
-            {activeTab === 'SCHEDULE' && (
-              <ScheduleSimulationTab
-                currentWeek={state.currentWeek}
-                gamerClubId={gamerClub.id}
+            {activeTab === 'SCOUTING' && (
+              <GachaScoutingTab
+                gamerClub={gamerClub}
                 clubs={state.clubs}
                 players={state.players}
                 coaches={state.coaches}
                 formations={state.formations}
-                strategies={state.strategies}
-                quantumMatrix={state.quantumMatrix}
-                fixtures={state.fixtures}
-                lastWeekResults={state.lastWeekResults}
-                onSimulateCurrentWeek={handleSimulateCurrentWeek}
-                onEnterOffseason={handleEnterOffseason}
+                unlockedFormationIds={state.unlockedFormationIds}
+                gamerRank={dashboardHudMetrics.gamerRank ?? 10}
+                cp={state.cp}
+              />
+            )}
+
+            {activeTab === 'SQUAD' && (
+              <SquadRotationTab
+                gamerClub={gamerClub}
+                players={state.players}
+                formations={state.formations}
+                onSetCaptain={handleSetCaptain}
+                onSetViceCaptain={handleSetViceCaptain}
+                onSwapPlayers={handleSwapPlayers}
+                onAutoArrangeBestXI={handleAutoArrangeBestXI}
               />
             )}
 
             {activeTab === 'STANDINGS' && (
-              <StandingsStatsTab
-                clubs={state.clubs}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                gamerClubId={gamerClub.id}
-              />
+              <div className="space-y-6">
+                <StandingsStatsTab
+                  clubs={state.clubs}
+                  players={state.players}
+                  coaches={state.coaches}
+                  formations={state.formations}
+                  strategies={state.strategies}
+                  fixtures={state.fixtures}
+                  currentWeek={state.currentWeek}
+                  gamerClubId={gamerClub.id}
+                  showStandings
+                  showLeaders={false}
+                />
+                <ScheduleSimulationTab
+                  currentWeek={state.currentWeek}
+                  gamerClubId={gamerClub.id}
+                  clubs={state.clubs}
+                  players={state.players}
+                  coaches={state.coaches}
+                  formations={state.formations}
+                  strategies={state.strategies}
+                  quantumMatrix={state.quantumMatrix}
+                  fixtures={state.fixtures}
+                  lastWeekResults={state.lastWeekResults}
+                  onSimulateCurrentWeek={handleSimulateCurrentWeek}
+                  onEnterOffseason={handleEnterOffseason}
+                  viewMode="SCHEDULE"
+                />
+              </div>
             )}
 
-            {activeTab === 'HALL_OF_FAME' && (
-              <HallOfFameTab
-                currentSeason={state.season}
-                gamerClubId={gamerClub.id}
-                clubs={state.clubs}
-                leagueHistory={state.leagueHistory}
-              />
+            {activeTab === 'REPORTS' && (
+              <div className="space-y-6">
+                <ScheduleSimulationTab
+                  currentWeek={state.currentWeek}
+                  gamerClubId={gamerClub.id}
+                  clubs={state.clubs}
+                  players={state.players}
+                  coaches={state.coaches}
+                  formations={state.formations}
+                  strategies={state.strategies}
+                  quantumMatrix={state.quantumMatrix}
+                  fixtures={state.fixtures}
+                  lastWeekResults={state.lastWeekResults}
+                  onSimulateCurrentWeek={handleSimulateCurrentWeek}
+                  onEnterOffseason={handleEnterOffseason}
+                  viewMode="REPORTS"
+                />
+                <StandingsStatsTab
+                  clubs={state.clubs}
+                  players={state.players}
+                  coaches={state.coaches}
+                  formations={state.formations}
+                  strategies={state.strategies}
+                  fixtures={state.fixtures}
+                  currentWeek={state.currentWeek}
+                  gamerClubId={gamerClub.id}
+                  showStandings={false}
+                  showLeaders
+                />
+                <HallOfFameTab
+                  currentSeason={state.season}
+                  gamerClubId={gamerClub.id}
+                  clubs={state.clubs}
+                  leagueHistory={state.leagueHistory}
+                />
+              </div>
             )}
           </div>
         )}
@@ -2365,6 +2430,12 @@ export function App() {
           />
         )}
       </main>
+
+      {/* Modal Panduan Lengkap 10 Rahasia Sistem Simulasi */}
+      <SystemFyiModal
+        open={fyiModalOpen && SYSTEM_MECHANICS_FYI_TIPS.length > 0}
+        onClose={() => setFyiModalOpen(false)}
+      />
     </div>
   );
 }

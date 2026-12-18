@@ -1,6 +1,6 @@
 // src/components/InitialDraftScreen.tsx
 
-import React, { useMemo } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
   Check,
   Compass,
@@ -10,7 +10,14 @@ import {
   Wand2,
   Zap,
 } from 'lucide-react';
-import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
+import {
+  Coach,
+  Formation,
+  Player,
+  PositionCode,
+  Strategy,
+  computeSquadPositionNeeds,
+} from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
 import { InitialDraftState } from '../types/game';
 import {
@@ -41,7 +48,7 @@ interface InitialDraftScreenProps {
   onDrawStrategies: () => void;
   onToggleStrategyCandidate: (strategyId: string) => void;
   onConfirmStrategyStage: () => void;
-  // Stage 5: 16-Slot Squad Player Gacha
+  // Stage 5: 23-Slot Squad Player Gacha
   onSelectActiveSlot: (slotIndex: number) => void;
   onDrawTwoClubsForActiveSlot: () => void;
   onPickPlayerForActiveSlot: (sourceClubId: string, playerId: string) => void;
@@ -74,6 +81,32 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
 }) => {
   const activeCoach = coaches[gamerClub.coachId];
 
+  const [refFormationIds, setRefFormationIds] = useState<string[]>(() =>
+    draftState.selectedFormationIds.length > 0
+      ? draftState.selectedFormationIds.slice(0, 3)
+      : [gamerClub.formationId]
+  );
+  const [showRefFormationPicker, setShowRefFormationPicker] = useState(false);
+
+  useEffect(() => {
+    if (draftState.selectedFormationIds.length > 0) {
+      setRefFormationIds(draftState.selectedFormationIds.slice(0, 3));
+    }
+  }, [draftState.selectedFormationIds]);
+
+  const handleToggleRefFormation = (fid: string) => {
+    setRefFormationIds((prev) => {
+      if (prev.includes(fid)) {
+        if (prev.length <= 1) return prev;
+        return prev.filter((id) => id !== fid);
+      }
+      if (prev.length >= 3) {
+        return [...prev.slice(1), fid];
+      }
+      return [...prev, fid];
+    });
+  };
+
   const filledCount = useMemo(
     () => draftState.draftSlots.filter((s) => s.playerId !== null).length,
     [draftState.draftSlots]
@@ -88,6 +121,37 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
     draftState.draftSlots[draftState.activeSlotIndex] ??
     draftState.draftSlots.find((s) => s.playerId === null) ??
     draftState.draftSlots[0];
+
+  const squadNeeds = useMemo(() => {
+    const activeIds =
+      refFormationIds.length > 0
+        ? refFormationIds
+        : draftState.selectedFormationIds.length > 0
+          ? draftState.selectedFormationIds
+          : [gamerClub.formationId];
+    const selectedForms = activeIds
+      .map((fid) => formations[fid])
+      .filter((f): f is Formation => Boolean(f));
+    const recruited = draftState.draftSlots
+      .map((s) => (s.playerId ? players[s.playerId] : null))
+      .filter((p): p is Player => Boolean(p));
+    return computeSquadPositionNeeds(selectedForms, recruited, 23);
+  }, [
+    refFormationIds,
+    draftState.selectedFormationIds,
+    draftState.draftSlots,
+    gamerClub.formationId,
+    formations,
+    players,
+  ]);
+
+  const remainingNeededMap = useMemo(() => {
+    const map = new Map<PositionCode, number>();
+    for (const item of squadNeeds.positions) {
+      map.set(item.pos, item.remainingNeeded);
+    }
+    return map;
+  }, [squadNeeds.positions]);
 
   const getSlotFitDot = (p: Player) => {
     if (!activeSlot || p.primaryPos === activeSlot.pos) {
@@ -608,6 +672,120 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
             </div>
           </div>
 
+          {/* Kebutuhan Posisi 3 Formasi + Cadangan */}
+          {squadNeeds.positions.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="font-semibold text-slate-200">
+                    Kebutuhan Posisi (3 Formasi + Cadangan)
+                  </span>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    {refFormationIds
+                      .map((fid) => formations[fid]?.name)
+                      .filter(Boolean)
+                      .join(' · ')}
+                  </span>
+                </div>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={() => setShowRefFormationPicker((v) => !v)}
+                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                  >
+                    {showRefFormationPicker
+                      ? 'Tutup Acuan'
+                      : 'Ubah 3 Formasi Acuan'}
+                  </button>
+                  <span className="font-mono text-[11px] font-semibold text-slate-300">
+                    {squadNeeds.totalOwned}/{squadNeeds.totalTarget} Pemain
+                  </span>
+                </div>
+              </div>
+
+              {showRefFormationPicker && (
+                <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 space-y-2">
+                  <div className="text-[11px] text-slate-400">
+                    Pilih maksimal 3 formasi acuan untuk menghitung kebutuhan starter + cadangan (23 pemain):
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {Object.values(formations).map((f) => {
+                      const active = refFormationIds.includes(f.id);
+                      const isCoachPref =
+                        activeCoach?.preferredFormations.includes(f.id);
+                      return (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => handleToggleRefFormation(f.id)}
+                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                            active
+                              ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
+                              : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                          }`}
+                        >
+                          {f.name}
+                          {isCoachPref ? ' ★' : ''}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+
+              <div className="text-[11px] font-mono text-slate-400">
+                {squadNeeds.compactProgressLabel}
+              </div>
+
+              <div className="flex flex-wrap gap-1.5">
+                {squadNeeds.positions.map((item) => {
+                  const fulfilled = item.remainingNeeded === 0;
+                  const starterShortage =
+                    item.ownedPrimary < item.maxStartersIn3Formations;
+                  return (
+                    <span
+                      key={item.pos}
+                      title={`Starter maks: ${item.maxStartersIn3Formations}, Cadangan: ${item.benchAllocation}, Posisi sekunder: ${item.ownedSecondary}`}
+                      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 font-mono text-[11px] font-semibold tabular-nums ${
+                        fulfilled
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : starterShortage
+                            ? 'border-rose-500/45 bg-rose-950/35 text-rose-200'
+                            : 'border-amber-500/40 bg-amber-950/25 text-amber-200'
+                      }`}
+                    >
+                      <span>{item.pos}</span>
+                      <span
+                        className={
+                          fulfilled
+                            ? 'text-emerald-300'
+                            : starterShortage
+                              ? 'text-rose-300'
+                              : 'text-amber-300'
+                        }
+                      >
+                        {item.ownedPrimary}/{item.neededTotal}
+                      </span>
+                      {!fulfilled ? (
+                        <span
+                          className={`rounded px-1 py-0.5 text-[10px] font-bold ${
+                            starterShortage
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : 'bg-amber-500/20 text-amber-300'
+                          }`}
+                        >
+                          Butuh +{item.remainingNeeded}
+                        </span>
+                      ) : (
+                        <Check className="h-3 w-3 text-emerald-400" />
+                      )}
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           {/* Main Area: 23 Slots (Left) + Active Gacha Focus Card (Right) */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Compact 23-Slot Tracker */}
@@ -868,6 +1046,8 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                           <div className="max-h-[440px] divide-y divide-slate-800/70 overflow-y-auto">
                             {roster.map((p) => {
                               const fit = getSlotFitDot(p);
+                              const needCount =
+                                remainingNeededMap.get(p.primaryPos) ?? 0;
                               return (
                                 <button
                                   key={p.id}
@@ -885,10 +1065,15 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                                     <span className="w-8 shrink-0 font-mono text-xs font-semibold text-slate-400">
                                       {p.primaryPos}
                                     </span>
-                                    <div className="min-w-0">
-                                      <div className="truncate text-sm font-medium text-slate-100">
+                                    <div className="flex min-w-0 items-center gap-1.5">
+                                      <span className="truncate text-sm font-medium text-slate-100">
                                         {p.name}
-                                      </div>
+                                      </span>
+                                      {needCount > 0 && (
+                                        <span className="shrink-0 rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
+                                          Butuh +{needCount}
+                                        </span>
+                                      )}
                                     </div>
                                   </div>
 

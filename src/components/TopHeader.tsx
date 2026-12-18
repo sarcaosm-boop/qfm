@@ -11,6 +11,10 @@ import {
   Trash2,
   FolderOpen,
   X,
+  Lightbulb,
+  Play,
+  Heart,
+  Zap,
 } from 'lucide-react';
 import { GameState, SaveSlotSummary } from '../types/game';
 import { ClubBadge } from './ClubBadge';
@@ -19,6 +23,13 @@ interface TopHeaderProps {
   state: GameState;
   autoSaveSummary: SaveSlotSummary | null;
   manualSlotSummaries: Array<SaveSlotSummary | null>;
+  gamerRank?: number | null;
+  avgMorale?: number;
+  avgStamina?: number;
+  isSeasonFinished?: boolean;
+  onOpenFyiModal?: () => void;
+  onSimulateCurrentWeek?: () => void;
+  onEnterOffseason?: () => void;
   onSaveToManualSlot: (slotIndex: number) => void;
   onLoadFromSlot: (slotKey: string, label: string) => void;
   onDeleteManualSlot: (slotIndex: number) => void;
@@ -31,6 +42,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   state,
   autoSaveSummary,
   manualSlotSummaries,
+  gamerRank,
+  avgMorale,
+  avgStamina,
+  isSeasonFinished = false,
+  onOpenFyiModal,
+  onSimulateCurrentWeek,
+  onEnterOffseason,
   onSaveToManualSlot,
   onLoadFromSlot,
   onDeleteManualSlot,
@@ -72,13 +90,15 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
       ? 'Persiapan'
       : state.screen === 'OFFSEASON'
         ? 'Akhir Musim'
-        : `P${state.currentWeek}/38`;
+        : `Matchweek ${state.currentWeek} / 38`;
+
+  const showDashboardHud = state.screen === 'DASHBOARD' && Boolean(gamerClub);
 
   return (
     <>
       <header className="sticky top-0 z-30 border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
-        <div className="mx-auto flex h-14 max-w-[1200px] items-center justify-between gap-3 px-4 sm:px-6">
-          {/* Left: Club Identity */}
+        <div className="mx-auto flex min-h-[56px] max-w-[1200px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
+          {/* Left: Club Identity & Compact HUD Metrics */}
           <div className="flex min-w-0 items-center gap-2.5">
             {gamerClub ? (
               <ClubBadge
@@ -91,27 +111,91 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <Trophy className="h-4 w-4" />
               </div>
             )}
-            <span className="truncate font-display text-sm font-bold tracking-tight text-slate-100 sm:text-base">
-              {gamerClub ? gamerClub.name : 'Football Manager'}
-            </span>
+            <div className="min-w-0">
+              <div className="flex items-center gap-2">
+                <span className="truncate font-display text-sm font-bold tracking-tight text-slate-100 sm:text-base">
+                  {gamerClub ? gamerClub.name : 'Football Manager'}
+                </span>
+                {showDashboardHud && typeof gamerRank === 'number' && gamerRank > 0 && (
+                  <span className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 tabular-nums">
+                    #{gamerRank}
+                  </span>
+                )}
+              </div>
+              {gamerClub && (
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400">
+                  <span className="font-mono font-semibold text-slate-300 tabular-nums">
+                    M{state.season} · {stageShort}
+                  </span>
+                  {showDashboardHud && typeof avgMorale === 'number' && (
+                    <span
+                      title="Rata-rata Moral Skuad"
+                      className="inline-flex items-center gap-1 font-mono text-sky-300 tabular-nums"
+                    >
+                      <Heart className="h-3 w-3 text-sky-400" />
+                      Moral {avgMorale}
+                    </span>
+                  )}
+                  {showDashboardHud && typeof avgStamina === 'number' && (
+                    <span
+                      title="Rata-rata Stamina Skuad"
+                      className="inline-flex items-center gap-1 font-mono text-emerald-300 tabular-nums"
+                    >
+                      <Zap className="h-3 w-3 text-emerald-400" />
+                      Stamina {avgStamina}%
+                    </span>
+                  )}
+                  <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums">
+                    <Coins className="h-3 w-3 text-amber-400" />
+                    {state.cp} CP
+                  </span>
+                </div>
+              )}
+            </div>
           </div>
 
-          {/* Right: Season/Week, CP & Save / Load Karier */}
-          <div className="flex shrink-0 items-center gap-3 sm:gap-4">
-            {gamerClub && (
-              <div className="flex items-center gap-2.5 text-xs sm:text-sm">
-                <span className="whitespace-nowrap font-mono font-semibold text-slate-300 tabular-nums">
-                  M{state.season} <span className="text-slate-600">•</span> {stageShort}
-                </span>
-                <span className="text-slate-700" aria-hidden="true">
-                  |
-                </span>
-                <span className="inline-flex items-center gap-1 whitespace-nowrap font-mono font-bold text-amber-300 tabular-nums">
-                  <Coins className="h-3.5 w-3.5 text-amber-400" />
-                  {state.cp} CP
-                </span>
-              </div>
+          {/* Right: FYI Sistem, Primary Matchweek CTA, Save/Load */}
+          <div className="flex shrink-0 items-center gap-2">
+            {onOpenFyiModal && (
+              <button
+                type="button"
+                onClick={onOpenFyiModal}
+                aria-label="FYI Rahasia Sistem Simulasi"
+                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+              >
+                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <span className="hidden md:inline">FYI Sistem</span>
+              </button>
             )}
+
+            {showDashboardHud &&
+              (isSeasonFinished ? (
+                onEnterOffseason && (
+                  <button
+                    type="button"
+                    onClick={onEnterOffseason}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-amber-400 px-3 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-amber-300"
+                  >
+                    <Trophy className="h-3.5 w-3.5 shrink-0" />
+                    <span>Masuk Akhir Musim</span>
+                  </button>
+                )
+              ) : (
+                onSimulateCurrentWeek && (
+                  <button
+                    type="button"
+                    onClick={onSimulateCurrentWeek}
+                    className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-emerald-400"
+                  >
+                    <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+                    <span>
+                      {state.currentWeek === 38
+                        ? 'Mainkan P38'
+                        : 'Mainkan Pekan Ini'}
+                    </span>
+                  </button>
+                )
+              ))}
 
             <button
               type="button"
@@ -120,10 +204,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 setMenuOpen(true);
               }}
               aria-label="Save / Load Karier"
-              className="inline-flex min-h-[40px] min-w-[40px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
+              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
             >
               <Save className="h-4 w-4 text-emerald-400" />
-              <span className="hidden sm:inline">Save / Load Karier</span>
+              <span className="hidden lg:inline">Save / Load</span>
             </button>
           </div>
         </div>

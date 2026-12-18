@@ -18,7 +18,7 @@ import {
 } from '../engine/seasonEngine';
 
 export type GameScreen = 'SETUP' | 'INITIAL_DRAFT' | 'DASHBOARD' | 'OFFSEASON';
-export type DashboardTab = 'TACTICS' | 'SCHEDULE' | 'STANDINGS' | 'HALL_OF_FAME';
+export type DashboardTab = 'TACTICS' | 'SCOUTING' | 'SQUAD' | 'STANDINGS' | 'REPORTS';
 export type OffseasonStage = 'AWARDS_REPORT' | 'REGEN_DRAFT' | 'TRANSFER_MARKET';
 
 export type PreSeasonStage = 1 | 2 | 3 | 4 | 5;

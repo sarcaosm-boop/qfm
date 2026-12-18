@@ -238,9 +238,15 @@ function normalizePlayer(raw: any, fallbackClubId: string): Player {
       goldenGlove: Number(raw.careerAwards?.goldenGlove ?? 0),
       ballonDor: Number(raw.careerAwards?.ballonDor ?? 0),
       playmaker: Number(raw.careerAwards?.playmaker ?? 0),
-      defenderOfYear: Number(raw.careerAwards?.defenderOfYear ?? 0),
-      midfielderOfYear: Number(raw.careerAwards?.midfielderOfYear ?? 0),
-      youngPlayer: Number(raw.careerAwards?.youngPlayer ?? 0),
+      defenderOfSeason: Number(
+        raw.careerAwards?.defenderOfSeason ?? raw.careerAwards?.defenderOfYear ?? 0
+      ),
+      midfielderOfSeason: Number(
+        raw.careerAwards?.midfielderOfSeason ?? raw.careerAwards?.midfielderOfYear ?? 0
+      ),
+      youngPlayerOfSeason: Number(
+        raw.careerAwards?.youngPlayerOfSeason ?? raw.careerAwards?.youngPlayer ?? 0
+      ),
       teamOfTheSeason: Number(raw.careerAwards?.teamOfTheSeason ?? 0),
     },
   };
@@ -259,6 +265,24 @@ function normalizeCoach(raw: any): Coach {
     preferredTactic: String(
       raw.preferredTactic ?? raw.preferredStrategy ?? 'gegenpressing'
     ),
+    aggressionRating:
+      raw.aggressionRating !== undefined ? Number(raw.aggressionRating) : undefined,
+    formationMastery:
+      raw.formationMastery && typeof raw.formationMastery === 'object'
+        ? { ...raw.formationMastery }
+        : undefined,
+    tacticMastery:
+      raw.tacticMastery && typeof raw.tacticMastery === 'object'
+        ? { ...raw.tacticMastery }
+        : undefined,
+    formationUsageCount:
+      raw.formationUsageCount && typeof raw.formationUsageCount === 'object'
+        ? { ...raw.formationUsageCount }
+        : undefined,
+    tacticUsageCount:
+      raw.tacticUsageCount && typeof raw.tacticUsageCount === 'object'
+        ? { ...raw.tacticUsageCount }
+        : undefined,
   };
 }
 

@@ -16,12 +16,16 @@ import {
   Player,
   QuantumMatrix,
   Strategy,
+  computeClubAggressionProfile,
   evaluateStartingXI,
   evaluateTacticalTriangle,
+  getCoachFormationMastery,
+  getCoachTacticMastery,
   resolveClubLeadership,
 } from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
 import { getPositionGroupColor } from '../utils/clubVisuals';
+import { SystemFyiCard } from './SystemFyiGuide';
 
 interface TacticsSquadTabProps {
   gamerClub: ClubState;
@@ -42,6 +46,7 @@ interface TacticsSquadTabProps {
   onAutoArrangeBestXI: () => void;
   onSetCaptain: (playerId: string) => void;
   onSetViceCaptain: (playerId: string) => void;
+  onOpenAllFyiModal?: () => void;
 }
 
 type SquadSelection = {
@@ -66,6 +71,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   onAutoArrangeBestXI,
   onSetCaptain,
   onSetViceCaptain,
+  onOpenAllFyiModal,
 }) => {
   const [squadViewMode, setSquadViewMode] = useState<'PITCH' | 'SEASON_STATS'>(
     'PITCH'
@@ -101,10 +107,21 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       evaluateStartingXI(
         xiPlayers,
         formation,
+        coach,
+        strategy,
+        gamerClub.consecutiveStrategyWeeks ?? 2,
         gamerClub.captainId,
         gamerClub.viceCaptainId
       ),
-    [xiPlayers, formation, gamerClub.captainId, gamerClub.viceCaptainId]
+    [
+      xiPlayers,
+      formation,
+      coach,
+      strategy,
+      gamerClub.consecutiveStrategyWeeks,
+      gamerClub.captainId,
+      gamerClub.viceCaptainId,
+    ]
   );
 
   const liveLeadership = useMemo(
@@ -137,6 +154,11 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   const triangle = useMemo(
     () => evaluateTacticalTriangle(coach, formation, strategy, quantumMatrix),
     [coach, formation, strategy, quantumMatrix]
+  );
+
+  const clubAggression = useMemo(
+    () => computeClubAggressionProfile(coach, strategy, evaluatedXI),
+    [coach, strategy, evaluatedXI]
   );
 
   const avgEffectiveOvr = useMemo(() => {
@@ -334,6 +356,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             >
               {coachHarmony.label}
             </span>
+            <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] text-slate-300 tabular-nums">
+              Formasi {Math.round(triangle.formationMastery)}% · Taktik {Math.round(triangle.tacticMastery)}%
+            </span>
           </div>
 
           <div className="flex items-center gap-4 text-xs">
@@ -387,9 +412,10 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const f = formations[fid];
                 if (!f) return null;
                 const isFav = coach.preferredFormations.includes(fid);
+                const mastery = Math.round(getCoachFormationMastery(coach, fid));
                 return (
                   <option key={fid} value={fid}>
-                    {f.name}
+                    {f.name} ({mastery}%)
                     {isFav ? ' ★' : ''}
                   </option>
                 );
@@ -414,9 +440,10 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const s = strategies[sid];
                 if (!s) return null;
                 const isFav = coach.preferredTactic === sid;
+                const mastery = Math.round(getCoachTacticMastery(coach, sid));
                 return (
                   <option key={sid} value={sid}>
-                    {s.name}
+                    {s.name} ({mastery}%)
                     {isFav ? ' ★' : ''}
                   </option>
                 );
@@ -433,6 +460,88 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             </span>
           </p>
         )}
+
+        {/* Coach Mastery & Club Aggression Progress Bars */}
+        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800/80 bg-slate-950/60 p-3.5 sm:grid-cols-3">
+          {(() => {
+            const formMastery = Math.round(triangle.formationMastery);
+            const tacMastery = Math.round(triangle.tacticMastery);
+            const aggro = clubAggression.overallAggression;
+            const aggroLabel =
+              aggro >= 75 ? 'Tinggi' : aggro >= 55 ? 'Sedang' : 'Terkontrol';
+            return (
+              <>
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      Penguasaan Formasi
+                    </span>
+                    <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                      {formMastery}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-emerald-500 transition-all"
+                      style={{ width: `${Math.min(100, Math.max(0, formMastery))}%` }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Naik tiap pekan dipakai · turun jika jarang dipakai
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      Penguasaan Taktik
+                    </span>
+                    <span className="font-mono font-bold text-sky-300 tabular-nums">
+                      {tacMastery}%
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-sky-500 transition-all"
+                      style={{ width: `${Math.min(100, Math.max(0, tacMastery))}%` }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Naik saat rutin dimainkan · meluruh jika diganti
+                  </p>
+                </div>
+
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between text-xs">
+                    <span className="font-medium text-slate-300">
+                      Agresivitas Klub
+                    </span>
+                    <span className="font-mono font-bold text-amber-300 tabular-nums">
+                      {aggro} ({aggroLabel})
+                    </span>
+                  </div>
+                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all ${
+                        aggro >= 75
+                          ? 'bg-rose-500'
+                          : aggro >= 55
+                            ? 'bg-amber-500'
+                            : 'bg-emerald-500'
+                      }`}
+                      style={{ width: `${Math.min(100, Math.max(0, aggro))}%` }}
+                    />
+                  </div>
+                  <p className="text-[10px] text-slate-500">
+                    Taktik {clubAggression.strategyAggression} · Pelatih{' '}
+                    {clubAggression.coachAggression} · Skuad{' '}
+                    {clubAggression.squadAggression}
+                  </p>
+                </div>
+              </>
+            );
+          })()}
+        </div>
 
         {/* Leadership Status Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/70 px-3.5 py-2.5 text-xs">
@@ -517,6 +626,10 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </button>
         </div>
       </div>
+
+      {onOpenAllFyiModal && (
+        <SystemFyiCard onOpenAllTipsModal={onOpenAllFyiModal} />
+      )}
 
       {squadViewMode === 'SEASON_STATS' ? (
         <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90">

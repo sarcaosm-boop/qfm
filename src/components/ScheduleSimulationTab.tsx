@@ -22,6 +22,9 @@ import {
   PlayerMatchStatLine,
   QuantumMatrix,
   Strategy,
+  computeClubAggressionProfile,
+  getCoachFormationMastery,
+  getCoachTacticMastery,
 } from '../engine/quantumEngine';
 import {
   ClubState,
@@ -45,6 +48,7 @@ interface ScheduleSimulationTabProps {
   lastWeekResults: MatchSimulationResult[];
   onSimulateCurrentWeek: () => void;
   onEnterOffseason: () => void;
+  viewMode?: 'ALL' | 'SCHEDULE' | 'REPORTS';
 }
 
 export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
@@ -60,6 +64,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
   lastWeekResults,
   onSimulateCurrentWeek,
   onEnterOffseason,
+  viewMode = 'ALL',
 }) => {
   const [inspectWeek, setInspectWeek] = useState<number>(currentWeek);
   const [reportModalMatch, setReportModalMatch] =
@@ -289,6 +294,16 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
         awayText: `${a.passAccuracy}%`,
         ...toBarPct(h.passAccuracy, a.passAccuracy),
       },
+      ...(h.teamAggression !== undefined && a.teamAggression !== undefined
+        ? [
+            {
+              label: 'Agresivitas Tim',
+              homeText: `${h.teamAggression}`,
+              awayText: `${a.teamAggression}`,
+              ...toBarPct(h.teamAggression, a.teamAggression),
+            },
+          ]
+        : []),
     ];
   };
 
@@ -301,8 +316,180 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
 
   return (
     <div className="space-y-6 pb-24 sm:pb-0">
+      {/* Inline Latest Gamer Match Report (shown in REPORTS mode) */}
+      {viewMode === 'REPORTS' && (
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-6 space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-50">
+                Laporan Pertandingan Terbaru
+              </h2>
+              <p className="text-xs text-slate-400">
+                {gamerLastMatchReport
+                  ? `Pekan ${lastSimulatedWeek} · Ringkasan skor, statistik proporsional, linimasa momen, & rating pemain (1.0–10.0)`
+                  : 'Belum ada pertandingan dimainkan musim ini. Klik "Mainkan Pekan Ini" di bar atas untuk memulai laga.'}
+              </p>
+            </div>
+            {gamerLastMatchReport && (
+              <button
+                type="button"
+                onClick={() => openMatchReport(gamerLastMatchReport)}
+                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+              >
+                <Eye className="h-3.5 w-3.5" />
+                <span>Buka Statistik &amp; Rating Lengkap</span>
+              </button>
+            )}
+          </div>
+
+          {gamerLastMatchReport && (
+            <div className="space-y-4">
+              {/* Scoreboard + Tactical Pill */}
+              <div className="flex flex-col gap-3 rounded-2xl border border-slate-800 bg-slate-950/80 p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex flex-1 items-center justify-between gap-3">
+                  <div className="flex flex-1 items-center justify-end gap-2 min-w-0 text-right">
+                    <span
+                      className={`truncate text-sm font-bold ${
+                        gamerLastMatchReport.homeClubId === gamerClubId
+                          ? 'text-emerald-300'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {clubs[gamerLastMatchReport.homeClubId]?.name}
+                    </span>
+                    <ClubBadge
+                      clubId={gamerLastMatchReport.homeClubId}
+                      shortName={
+                        clubs[gamerLastMatchReport.homeClubId]?.shortName ?? 'HOM'
+                      }
+                      size="md"
+                    />
+                  </div>
+                  <div className="shrink-0 rounded-xl border border-slate-700 bg-slate-900 px-4 py-1.5 font-mono text-xl font-extrabold text-white tabular-nums">
+                    {gamerLastMatchReport.homeGoals} -{' '}
+                    {gamerLastMatchReport.awayGoals}
+                  </div>
+                  <div className="flex flex-1 items-center gap-2 min-w-0 text-left">
+                    <ClubBadge
+                      clubId={gamerLastMatchReport.awayClubId}
+                      shortName={
+                        clubs[gamerLastMatchReport.awayClubId]?.shortName ?? 'AWY'
+                      }
+                      size="md"
+                    />
+                    <span
+                      className={`truncate text-sm font-bold ${
+                        gamerLastMatchReport.awayClubId === gamerClubId
+                          ? 'text-emerald-300'
+                          : 'text-slate-100'
+                      }`}
+                    >
+                      {clubs[gamerLastMatchReport.awayClubId]?.name}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex shrink-0 items-center justify-center gap-2">
+                  {(() => {
+                    const pill = getTacticStatusPill(gamerLastMatchReport);
+                    return (
+                      <span
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-semibold ${pill.cls}`}
+                      >
+                        {pill.label}
+                      </span>
+                    );
+                  })()}
+                  {gamerLastMatchReport.motmPlayerName && (
+                    <span className="rounded-full border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] font-bold text-amber-300">
+                      ⭐ {gamerLastMatchReport.motmPlayerName} (
+                      {(gamerLastMatchReport.motmRating ?? 7.5).toFixed(1)})
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              {/* Stats + Chronological Timeline side by side */}
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+                {gamerLastMatchReport.matchStats && (
+                  <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                    <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                      <span>{clubs[gamerLastMatchReport.homeClubId]?.shortName}</span>
+                      <span>Statistik Utama Laga</span>
+                      <span>{clubs[gamerLastMatchReport.awayClubId]?.shortName}</span>
+                    </div>
+                    {getFullMatchStatsRows(gamerLastMatchReport)
+                      .slice(0, 6)
+                      .map((row) => (
+                        <div key={`inline-${row.label}`} className="space-y-1">
+                          <div className="flex items-center justify-between text-[11px]">
+                            <span className="w-12 font-mono font-semibold text-emerald-300 tabular-nums">
+                              {row.homeText}
+                            </span>
+                            <span className="text-slate-400">{row.label}</span>
+                            <span className="w-12 text-right font-mono font-semibold text-sky-300 tabular-nums">
+                              {row.awayText}
+                            </span>
+                          </div>
+                          <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                            <div
+                              className="bg-emerald-500"
+                              style={{ width: `${row.homePct}%` }}
+                            />
+                            <div
+                              className="bg-sky-500"
+                              style={{ width: `${row.awayPct}%` }}
+                            />
+                          </div>
+                        </div>
+                      ))}
+                  </div>
+                )}
+
+                <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3.5">
+                  <div className="flex items-center justify-between text-xs font-semibold text-slate-300">
+                    <span>Linimasa Momen Kunci</span>
+                    <span className="font-mono text-[11px] text-slate-500">
+                      1&apos; – 90&apos;
+                    </span>
+                  </div>
+                  {(() => {
+                    const chrono = buildChronologicalMatchHighlights(
+                      gamerLastMatchReport,
+                      clubs
+                    );
+                    if (chrono.length === 0) {
+                      return (
+                        <p className="text-xs text-slate-500">
+                          Tidak ada kejadian menonjol pada laga ini.
+                        </p>
+                      );
+                    }
+                    return (
+                      <ul className="max-h-56 space-y-1.5 overflow-y-auto pr-1">
+                        {chrono.map((item, idx) => (
+                          <li
+                            key={`inline-chrono-${idx}`}
+                            className="flex items-start gap-2 rounded-lg border border-slate-800/80 bg-slate-900/70 px-2.5 py-1.5 text-[11px] text-slate-200"
+                          >
+                            <span className="w-6 shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                              {item.minute}&apos;
+                            </span>
+                            <span className="shrink-0">{item.icon}</span>
+                            <span className="min-w-0 flex-1">{item.text}</span>
+                          </li>
+                        ))}
+                      </ul>
+                    );
+                  })()}
+                </div>
+              </div>
+            </div>
+          )}
+        </div>
+      )}
+
       {/* 1. Highlighted Hero Card: Pertandingan Klub Anda */}
-      {gamerFixtureThisWeek && heroHome && heroAway && (
+      {viewMode !== 'REPORTS' && gamerFixtureThisWeek && heroHome && heroAway && (
         <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-5 sm:p-7 space-y-6">
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
             <span className="font-semibold text-emerald-400">
@@ -559,30 +746,32 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
       </div>
 
       {/* Sticky Mobile Bottom CTA */}
-      <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-        {isSeasonFinished ? (
-          <PrimaryCtaButton
-            label="Masuk Akhir Musim"
-            variant="amber"
-            icon={<Trophy className="h-4 w-4" />}
-            showArrow
-            fullWidth
-            onClick={onEnterOffseason}
-          />
-        ) : (
-          <PrimaryCtaButton
-            label={
-              currentWeek === 38
-                ? 'Mainkan Pekan 38 (Terakhir)'
-                : 'Mainkan Pekan Ini'
-            }
-            icon={<Play className="h-4 w-4" />}
-            showArrow
-            fullWidth
-            onClick={handlePlayWeek}
-          />
-        )}
-      </div>
+      {viewMode !== 'REPORTS' && (
+        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
+          {isSeasonFinished ? (
+            <PrimaryCtaButton
+              label="Masuk Akhir Musim"
+              variant="amber"
+              icon={<Trophy className="h-4 w-4" />}
+              showArrow
+              fullWidth
+              onClick={onEnterOffseason}
+            />
+          ) : (
+            <PrimaryCtaButton
+              label={
+                currentWeek === 38
+                  ? 'Mainkan Pekan 38 (Terakhir)'
+                  : 'Mainkan Pekan Ini'
+              }
+              icon={<Play className="h-4 w-4" />}
+              showArrow
+              fullWidth
+              onClick={handlePlayWeek}
+            />
+          )}
+        </div>
+      )}
 
       {/* =================================================================== */}
       {/* SIMPLE MATCH REPORT MODAL                                           */}
@@ -684,10 +873,10 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 evaluatedXI: reportModalMatch.awayEvaluatedXI ?? [],
               });
               const homeScore = Math.round(
-                reportModalMatch.teamHarmony?.home ?? homeComputed.score
+                reportModalMatch.matchStats?.home?.teamHarmony ?? homeComputed.score
               );
               const awayScore = Math.round(
-                reportModalMatch.teamHarmony?.away ?? awayComputed.score
+                reportModalMatch.matchStats?.away?.teamHarmony ?? awayComputed.score
               );
               const getHarmonyLabel = (val: number) =>
                 val >= 86
@@ -724,6 +913,104 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                     <span className="shrink-0 rounded-lg border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-xs font-bold text-sky-300 tabular-nums">
                       {awayScore}/100
                     </span>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Coach Mastery & Club Aggression Comparison Strip */}
+            {(() => {
+              const homeClub = clubs[reportModalMatch.homeClubId];
+              const awayClub = clubs[reportModalMatch.awayClubId];
+              const homeCoach = homeClub ? coaches[homeClub.coachId] : undefined;
+              const awayCoach = awayClub ? coaches[awayClub.coachId] : undefined;
+              const homeStrat = homeClub ? strategies[homeClub.tacticId] : undefined;
+              const awayStrat = awayClub ? strategies[awayClub.tacticId] : undefined;
+
+              const homeFormMastery = Math.round(
+                reportModalMatch.matchStats?.home?.coachFormationMastery ??
+                  (homeCoach && homeClub
+                    ? getCoachFormationMastery(homeCoach, homeClub.formationId)
+                    : 65)
+              );
+              const homeTacMastery = Math.round(
+                reportModalMatch.matchStats?.home?.coachTacticMastery ??
+                  (homeCoach && homeClub
+                    ? getCoachTacticMastery(homeCoach, homeClub.tacticId)
+                    : 65)
+              );
+              const awayFormMastery = Math.round(
+                reportModalMatch.matchStats?.away?.coachFormationMastery ??
+                  (awayCoach && awayClub
+                    ? getCoachFormationMastery(awayCoach, awayClub.formationId)
+                    : 65)
+              );
+              const awayTacMastery = Math.round(
+                reportModalMatch.matchStats?.away?.coachTacticMastery ??
+                  (awayCoach && awayClub
+                    ? getCoachTacticMastery(awayCoach, awayClub.tacticId)
+                    : 65)
+              );
+              const homeAggro = Math.round(
+                reportModalMatch.matchStats?.home?.teamAggression ??
+                  (homeCoach && homeStrat
+                    ? computeClubAggressionProfile(
+                        homeCoach,
+                        homeStrat,
+                        reportModalMatch.homeEvaluatedXI ?? []
+                      ).overallAggression
+                    : 58)
+              );
+              const awayAggro = Math.round(
+                reportModalMatch.matchStats?.away?.teamAggression ??
+                  (awayCoach && awayStrat
+                    ? computeClubAggressionProfile(
+                        awayCoach,
+                        awayStrat,
+                        reportModalMatch.awayEvaluatedXI ?? []
+                      ).overallAggression
+                    : 58)
+              );
+
+              return (
+                <div className="grid grid-cols-2 gap-2.5 rounded-xl border border-slate-800 bg-slate-950/60 px-3.5 py-2.5 text-[11px]">
+                  <div className="space-y-1">
+                    <div className="font-semibold text-slate-300">
+                      Pelatih &amp; Agresivitas ({homeClub?.shortName ?? 'HOM'})
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-slate-400">
+                      <span>
+                        Formasi:{' '}
+                        <strong className="text-emerald-300">{homeFormMastery}%</strong>
+                      </span>
+                      <span>
+                        Taktik:{' '}
+                        <strong className="text-sky-300">{homeTacMastery}%</strong>
+                      </span>
+                      <span>
+                        Agresi:{' '}
+                        <strong className="text-amber-300">{homeAggro}</strong>
+                      </span>
+                    </div>
+                  </div>
+                  <div className="space-y-1 border-l border-slate-800 pl-2.5">
+                    <div className="font-semibold text-slate-300">
+                      Pelatih &amp; Agresivitas ({awayClub?.shortName ?? 'AWY'})
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-slate-400">
+                      <span>
+                        Formasi:{' '}
+                        <strong className="text-emerald-300">{awayFormMastery}%</strong>
+                      </span>
+                      <span>
+                        Taktik:{' '}
+                        <strong className="text-sky-300">{awayTacMastery}%</strong>
+                      </span>
+                      <span>
+                        Agresi:{' '}
+                        <strong className="text-amber-300">{awayAggro}</strong>
+                      </span>
+                    </div>
                   </div>
                 </div>
               );
@@ -1112,7 +1399,14 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                                 <span className="shrink-0" aria-hidden="true">
                                   {item.icon}
                                 </span>
-                                <span className="min-w-0 flex-1">{item.text}</span>
+                                <div className="min-w-0 flex-1 space-y-0.5">
+                                  {item.title && (
+                                    <div className="font-semibold text-slate-100">
+                                      {item.title}
+                                    </div>
+                                  )}
+                                  <div>{item.text}</div>
+                                </div>
                               </li>
                             );
                           })}
@@ -1369,6 +1663,11 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                         {ev.type === 'INJURY' ? (
                           <span className="text-rose-300">
                             Cedera {ev.injuryWeeks ?? 1} pkn
+                            {ev.injurySource === 'OPPONENT_FOUL' && ev.causedByTeamId
+                              ? ` (tekel ${clubs[ev.causedByTeamId]?.shortName ?? 'lawan'})`
+                              : ev.injurySource === 'MATCH_STRAIN'
+                                ? ' (otot)'
+                                : ''}
                           </span>
                         ) : ev.type === 'RED_CARD' ? (
                           <span className="inline-flex items-center gap-1 text-rose-300">

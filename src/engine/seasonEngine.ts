@@ -13,43 +13,14 @@ import {
   Strategy,
   boltzmannSampleN,
   evaluateTacticalTriangle,
+  prepareSymmetricClubMatchSetup,
+  updateCoachMasteryAfterMatch,
 } from './quantumEngine';
 
-declare module './quantumEngine' {
-  interface CareerAwards {
-    defenderOfYear?: number;
-    midfielderOfYear?: number;
-    youngPlayer?: number;
-    teamOfTheSeason?: number;
-  }
-
-  interface Player {
-    morale?: number; // 0 - 99 (default 68)
-    weeksAtClub?: number; // lama bergabung di klub saat ini
-    careerApps?: number;
-    careerGoals?: number;
-    careerAssists?: number;
-    careerCleanSheets?: number;
-    careerMotm?: number;
-  }
-
-  interface MatchNarrative {
-    chronologicalHighlights?: Array<{
-      minute: number;
-      category: 'GOAL' | 'SUB' | 'CARD' | 'INJURY' | 'SAVE';
-      icon: string;
-      text: string;
-      teamId?: string;
-    }>;
-  }
-
-  interface MatchSimulationResult {
-    playerNextMorale?: Record<string, number>;
-    teamHarmony?: {
-      home: number;
-      away: number;
-    };
-  }
+export interface RecentFormEntry {
+  result: 'W' | 'D' | 'L';
+  opponentShort: string;
+  score: string;
 }
 
 export interface ClubSeasonStats {
@@ -93,6 +64,8 @@ export interface ClubState {
   stats: ClubSeasonStats;
   trophyCabinet?: ClubTrophyRecord[];
   initialOvrRank?: number;
+  recentForm?: RecentFormEntry[];
+  previousRank?: number;
 }
 
 export interface Fixture {
@@ -107,6 +80,7 @@ export interface Fixture {
 
 export interface LeagueStandingRow {
   rank: number;
+  previousRank: number;
   clubId: string;
   clubName: string;
   shortName: string;
@@ -119,6 +93,7 @@ export interface LeagueStandingRow {
   ga: number;
   gd: number;
   pts: number;
+  recentForm: RecentFormEntry[];
 }
 
 export interface AwardWinnerSummary {
@@ -544,10 +519,12 @@ export function generate38WeekSchedule(clubIds: string[]): Fixture[] {
 }
 
 export function computeLeagueStandings(
-  clubs: Record<string, ClubState>
+  clubs: Record<string, ClubState>,
+  fixtures: Fixture[] = []
 ): LeagueStandingRow[] {
   const rows: LeagueStandingRow[] = Object.values(clubs).map((c) => ({
     rank: 0,
+    previousRank: c.previousRank ?? 0,
     clubId: c.id,
     clubName: c.name,
     shortName: c.shortName,
@@ -560,17 +537,86 @@ export function computeLeagueStandings(
     ga: c.stats.ga,
     gd: c.stats.gf - c.stats.ga,
     pts: c.stats.pts,
+    recentForm: c.recentForm ?? [],
   }));
+
+  // Kumpulkan kelompok klub dengan Pts, GD, dan GF sama untuk perhitungan mini-klasemen Head-to-Head
+  const playedFixtures = fixtures.filter(
+    (f) => f.played && typeof f.homeGoals === 'number' && typeof f.awayGoals === 'number'
+  );
+
+  const computeHeadToHeadStats = (clubIds: Set<string>) => {
+    const map = new Map<string, { pts: number; gd: number; gf: number }>();
+    for (const id of clubIds) {
+      map.set(id, { pts: 0, gd: 0, gf: 0 });
+    }
+    for (const f of playedFixtures) {
+      if (!clubIds.has(f.homeClubId) || !clubIds.has(f.awayClubId)) continue;
+      const hg = f.homeGoals ?? 0;
+      const ag = f.awayGoals ?? 0;
+      const homeEntry = map.get(f.homeClubId)!;
+      const awayEntry = map.get(f.awayClubId)!;
+
+      homeEntry.gf += hg;
+      homeEntry.gd += hg - ag;
+      awayEntry.gf += ag;
+      awayEntry.gd += ag - hg;
+
+      if (hg > ag) {
+        homeEntry.pts += 3;
+      } else if (ag > hg) {
+        awayEntry.pts += 3;
+      } else {
+        homeEntry.pts += 1;
+        awayEntry.pts += 1;
+      }
+    }
+    return map;
+  };
+
+  const tieBucketCache = new Map<
+    string,
+    Map<string, { pts: number; gd: number; gf: number }>
+  >();
+  if (playedFixtures.length > 0) {
+    const groups = new Map<string, Set<string>>();
+    for (const r of rows) {
+      const key = `${r.pts}|${r.gd}|${r.gf}`;
+      if (!groups.has(key)) groups.set(key, new Set());
+      groups.get(key)!.add(r.clubId);
+    }
+    for (const [key, idSet] of groups.entries()) {
+      if (idSet.size > 1) {
+        tieBucketCache.set(key, computeHeadToHeadStats(idSet));
+      }
+    }
+  }
 
   rows.sort((a, b) => {
     if (b.pts !== a.pts) return b.pts - a.pts;
     if (b.gd !== a.gd) return b.gd - a.gd;
     if (b.gf !== a.gf) return b.gf - a.gf;
+
+    const bucketKey = `${a.pts}|${a.gd}|${a.gf}`;
+    const h2hMap = tieBucketCache.get(bucketKey);
+    if (h2hMap) {
+      const hA = h2hMap.get(a.clubId);
+      const hB = h2hMap.get(b.clubId);
+      if (hA && hB) {
+        if (hB.pts !== hA.pts) return hB.pts - hA.pts;
+        if (hB.gd !== hA.gd) return hB.gd - hA.gd;
+        if (hB.gf !== hA.gf) return hB.gf - hA.gf;
+      }
+    }
+
     return a.clubName.localeCompare(b.clubName);
   });
 
   rows.forEach((row, idx) => {
     row.rank = idx + 1;
+    if (row.previousRank <= 0) {
+      row.previousRank = row.rank;
+    }
   });
 
   return rows;
@@ -1213,9 +1259,9 @@ function generateSingleRegen(
       goldenGlove: 0,
       ballonDor: 0,
       playmaker: 0,
-      defenderOfYear: 0,
-      midfielderOfYear: 0,
-      youngPlayer: 0,
+      defenderOfSeason: 0,
+      midfielderOfSeason: 0,
+      youngPlayerOfSeason: 0,
       teamOfTheSeason: 0,
     },
   };
@@ -1274,9 +1320,10 @@ export function prepareOffseasonTransition(
   players: Record<string, Player>,
   clubs: Record<string, ClubState>,
   coaches: Record<string, Coach>,
-  currentHistory?: LeagueHistoryState
+  currentHistory?: LeagueHistoryState,
+  fixtures?: Fixture[]
 ): OffseasonPreparationState {
-  const standings = computeLeagueStandings(clubs);
+  const standings = computeLeagueStandings(clubs, fixtures);
   const championClubId = standings[0]?.clubId ?? '';
   const awards = calculateSeasonAwards(players, clubs, standings, coaches);
 
@@ -1301,6 +1348,8 @@ export function prepareOffseasonTransition(
     nextClubs[club.id] = {
       ...club,
       consecutiveStrategyWeeks: 0,
+      recentForm: [],
+      previousRank: undefined,
       startingXI: [...club.startingXI],
       bench: [...club.bench],
       trophyCabinet: [...(club.trophyCabinet ?? [])],
@@ -1459,13 +1508,13 @@ export function prepareOffseasonTransition(
       updatedAwards.ballonDor += 1;
     }
     if (p.id === awards.defenderOfSeason.playerId) {
-      updatedAwards.defenderOfYear = (updatedAwards.defenderOfYear ?? 0) + 1;
+      updatedAwards.defenderOfSeason = (updatedAwards.defenderOfSeason ?? 0) + 1;
     }
     if (p.id === awards.midfielderOfSeason.playerId) {
-      updatedAwards.midfielderOfYear = (updatedAwards.midfielderOfYear ?? 0) + 1;
+      updatedAwards.midfielderOfSeason = (updatedAwards.midfielderOfSeason ?? 0) + 1;
     }
     if (p.id === awards.youngPlayerOfSeason.playerId) {
-      updatedAwards.youngPlayer = (updatedAwards.youngPlayer ?? 0) + 1;
+      updatedAwards.youngPlayerOfSeason = (updatedAwards.youngPlayerOfSeason ?? 0) + 1;
     }
     if (totsIds.has(p.id)) {
       updatedAwards.teamOfTheSeason = (updatedAwards.teamOfTheSeason ?? 0) + 1;
@@ -1991,8 +2040,8 @@ export function pickDefaultClubCaptains(
 }
 
 /**
- * Membangun ClubSetup untuk simulasi pertandingan dengan menyertakan bench
- * untuk SEMUA 20 klub (baik klub gamer maupun klub AI).
+ * Membangun ClubSetup untuk simulasi pertandingan menggunakan prepareSymmetricClubMatchSetup
+ * agar seluruh 19 klub AI dan klub gamer diproses secara simetris tanpa bias.
  */
 export function buildClubSetupForMatch(params: {
   club: ClubState;
@@ -2004,82 +2053,132 @@ export function buildClubSetupForMatch(params: {
 }): ClubSetup {
   const { club, players, coaches, formations, strategies, canPlayThisWeek } =
     params;
-  const formation =
-    formations[club.formationId] ?? Object.values(formations)[0];
-  const strategy =
-    strategies[club.tacticId] ?? Object.values(strategies)[0];
+  const allFormationsList = Object.values(formations);
+  const allStrategiesList = Object.values(strategies);
+  const formation = formations[club.formationId] ?? allFormationsList[0];
+  const strategy = strategies[club.tacticId] ?? allStrategiesList[0];
   const coach = coaches[club.coachId] ?? Object.values(coaches)[0];
 
-  let matchdayXI: Player[];
-  let matchdayBench: Player[];
+  const uniqueSquadIds = Array.from(
+    new Set([...club.startingXI, ...club.bench])
+  );
+  const fullEligibleRoster = uniqueSquadIds
+    .map((id) => players[id])
+    .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
 
-  if (club.isGamer) {
-    matchdayXI = club.startingXI
-      .map((id) => players[id])
-      .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
-
-    const xiSet = new Set(matchdayXI.map((p) => p.id));
-    matchdayBench = club.bench
-      .map((id) => players[id])
-      .filter((p): p is Player => Boolean(p) && !xiSet.has(p.id));
-  } else {
-    const availableBench = club.bench
-      .map((id) => players[id])
-      .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
-
-    const selectedXI: Player[] = [];
-    club.startingXI.forEach((starterId, slotIdx) => {
-      const starter = players[starterId];
-      if (starter && canPlayThisWeek[starter.id]) {
-        selectedXI.push(starter);
-        return;
-      }
-      const targetPos = formation.slots[slotIdx]?.pos ?? 'CM';
-      if (availableBench.length > 0) {
-        let bestIdx = 0;
-        let bestScore = -999;
-        availableBench.forEach((cand, bIdx) => {
-          const posScore =
-            cand.primaryPos === targetPos
-              ? 100
-              : cand.secondaryPos === targetPos
-                ? 50
-                : 0;
-          const score = posScore + cand.baseOvr;
-          if (score > bestScore) {
-            bestScore = score;
-            bestIdx = bIdx;
-          }
-        });
-        const [sub] = availableBench.splice(bestIdx, 1);
-        selectedXI.push(sub);
-      }
-    });
-
-    matchdayXI = selectedXI;
-    const xiSet = new Set(matchdayXI.map((p) => p.id));
-    matchdayBench = club.bench
-      .map((id) => players[id])
-      .filter((p): p is Player => Boolean(p) && !xiSet.has(p.id));
-  }
+  const rawXI = club.startingXI
+    .map((id) => players[id])
+    .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
+  const rawBench = club.bench
+    .map((id) => players[id])
+    .filter((p): p is Player => Boolean(p) && Boolean(canPlayThisWeek[p.id]));
 
   const strategyStreak =
     club.lastStrategyId === club.tacticId
       ? club.consecutiveStrategyWeeks ?? 0
       : 0;
 
-  return {
+  const baseSetup: ClubSetup = {
     id: club.id,
     name: club.name,
     shortName: club.shortName,
     coach,
     formation,
     strategy,
-    startingXI: matchdayXI,
-    bench: matchdayBench,
+    startingXI: rawXI,
+    bench: rawBench,
     consecutiveStrategyWeeks: strategyStreak,
     captainId: club.captainId,
     viceCaptainId: club.viceCaptainId,
+  };
+
+  return prepareSymmetricClubMatchSetup({
+    club: baseSetup,
+    fullRoster: fullEligibleRoster,
+    allFormations: allFormationsList,
+    allStrategies: allStrategiesList,
+    isAiControlled: !club.isGamer,
+  });
+}
+
+/**
+ * Menyusun XI terbaik otomatis bagi klub gamer memakai mesin simetris
+ * (prepareSymmetricClubMatchSetup) dengan tetap menjaga pemain cedera/skors di bangku cadangan.
+ */
+export function arrangeBestSymmetricClubSquad(params: {
+  club: ClubState;
+  players: Record<string, Player>;
+  coaches: Record<string, Coach>;
+  formations: Record<string, Formation>;
+  strategies: Record<string, Strategy>;
+}): {
+  startingXI: string[];
+  bench: string[];
+  captainId?: string;
+  viceCaptainId?: string;
+} {
+  const { club, players, coaches, formations, strategies } = params;
+  const allFormationsList = Object.values(formations);
+  const allStrategiesList = Object.values(strategies);
+  const formation = formations[club.formationId] ?? allFormationsList[0];
+  const strategy = strategies[club.tacticId] ?? allStrategiesList[0];
+  const coach = coaches[club.coachId] ?? Object.values(coaches)[0];
+
+  const allClubIds = Array.from(new Set([...club.startingXI, ...club.bench])).filter(
+    (id) => Boolean(players[id])
+  );
+  const fullRoster = allClubIds.map((id) => players[id]);
+
+  const prepared = prepareSymmetricClubMatchSetup({
+    club: {
+      id: club.id,
+      name: club.name,
+      shortName: club.shortName,
+      coach,
+      formation,
+      strategy,
+      startingXI: [],
+      bench: [],
+      consecutiveStrategyWeeks: club.consecutiveStrategyWeeks ?? 0,
+      captainId: club.captainId,
+      viceCaptainId: club.viceCaptainId,
+    },
+    fullRoster,
+    allFormations: allFormationsList,
+    allStrategies: allStrategiesList,
+    isAiControlled: false,
+  });
+
+  const xiIds = prepared.startingXI.map((p) => p.id);
+  const usedSet = new Set(xiIds);
+
+  // Jika jumlah pemain bugar < 11, isi sisa slot XI dengan pemain tersisa agar tetap 11 slot valid
+  const unavailableIds = allClubIds.filter((id) => !usedSet.has(id));
+  while (xiIds.length < 11 && unavailableIds.length > 0) {
+    const nextId = unavailableIds.shift()!;
+    xiIds.push(nextId);
+    usedSet.add(nextId);
+  }
+
+  const benchIds: string[] = [];
+  for (const p of prepared.bench ?? []) {
+    if (!usedSet.has(p.id)) {
+      benchIds.push(p.id);
+      usedSet.add(p.id);
+    }
+  }
+  for (const id of allClubIds) {
+    if (!usedSet.has(id)) {
+      benchIds.push(id);
+      usedSet.add(id);
+    }
+  }
+
+  return {
+    startingXI: xiIds,
+    bench: benchIds,
+    captainId: prepared.captainId,
+    viceCaptainId: prepared.viceCaptainId,
   };
 }
 
@@ -2835,6 +2934,7 @@ export interface ChronologicalHighlightItem {
   minute: number;
   category: 'GOAL' | 'SUB' | 'CARD' | 'INJURY' | 'SAVE';
   icon: string;
+  title?: string;
   text: string;
   teamId?: string;
 }
@@ -2852,9 +2952,16 @@ export function buildChronologicalMatchHighlights(
     result.narrative?.chronologicalHighlights &&
     result.narrative.chronologicalHighlights.length > 0
   ) {
-    return [...result.narrative.chronologicalHighlights].sort(
-      (a, b) => a.minute - b.minute
-    );
+    return [...result.narrative.chronologicalHighlights]
+      .map((ev) => ({
+        minute: ev.minute,
+        category: ev.category,
+        icon: ev.icon,
+        title: ev.title,
+        text: ev.narrative,
+        teamId: ev.teamId,
+      }))
+      .sort((a, b) => a.minute - b.minute);
   }
 
   const items: ChronologicalHighlightItem[] = [];
@@ -2947,6 +3054,91 @@ export function buildChronologicalMatchHighlights(
 
   items.sort((a, b) => a.minute - b.minute);
   return items;
+}
+
+/**
+ * Memperbarui penguasaan formasi & taktik pelatih kedua klub (Gamer & seluruh 19 klub AI)
+ * setelah pertandingan liga menggunakan updateCoachMasteryAfterMatch dari quantumEngine.
+ */
+export function applyCoachMasteryEvolutionForMatch(params: {
+  coaches: Record<string, Coach>;
+  homeClub: ClubState;
+  awayClub: ClubState;
+  outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN';
+  allFormationIds: string[];
+  allStrategyIds: string[];
+}): void {
+  const {
+    coaches,
+    homeClub,
+    awayClub,
+    outcome,
+    allFormationIds,
+    allStrategyIds,
+  } = params;
+
+  const homeOutcome: 'WIN' | 'DRAW' | 'LOSS' =
+    outcome === 'HOME_WIN' ? 'WIN' : outcome === 'AWAY_WIN' ? 'LOSS' : 'DRAW';
+  const awayOutcome: 'WIN' | 'DRAW' | 'LOSS' =
+    outcome === 'AWAY_WIN' ? 'WIN' : outcome === 'HOME_WIN' ? 'LOSS' : 'DRAW';
+
+  if (coaches[homeClub.coachId]) {
+    coaches[homeClub.coachId] = updateCoachMasteryAfterMatch({
+      coach: coaches[homeClub.coachId],
+      usedFormationId: homeClub.formationId,
+      usedStrategyId: homeClub.tacticId,
+      allFormationIds,
+      allStrategyIds,
+      matchOutcome: homeOutcome,
+    });
+  }
+
+  if (coaches[awayClub.coachId]) {
+    coaches[awayClub.coachId] = updateCoachMasteryAfterMatch({
+      coach: coaches[awayClub.coachId],
+      usedFormationId: awayClub.formationId,
+      usedStrategyId: awayClub.tacticId,
+      allFormationIds,
+      allStrategyIds,
+      matchOutcome: awayOutcome,
+    });
+  }
+}
+
+/**
+ * Menyimpan riwayat 5 pertandingan terakhir untuk kedua klub (simetris Gamer & AI).
+ */
+export function recordMatchRecentFormForClubs(params: {
+  homeClub: ClubState;
+  awayClub: ClubState;
+  homeGoals: number;
+  awayGoals: number;
+  outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN';
+}): void {
+  const { homeClub, awayClub, homeGoals, awayGoals, outcome } = params;
+
+  const homeResult: 'W' | 'D' | 'L' =
+    outcome === 'HOME_WIN' ? 'W' : outcome === 'AWAY_WIN' ? 'L' : 'D';
+  const awayResult: 'W' | 'D' | 'L' =
+    outcome === 'AWAY_WIN' ? 'W' : outcome === 'HOME_WIN' ? 'L' : 'D';
+
+  homeClub.recentForm = [
+    ...(homeClub.recentForm ?? []),
+    {
+      result: homeResult,
+      opponentShort: awayClub.shortName,
+      score: `${homeGoals}-${awayGoals}`,
+    },
+  ].slice(-5);
+
+  awayClub.recentForm = [
+    ...(awayClub.recentForm ?? []),
+    {
+      result: awayResult,
+      opponentShort: homeClub.shortName,
+      score: `${awayGoals}-${homeGoals}`,
+    },
+  ].slice(-5);
 }
 
 
