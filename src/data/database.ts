@@ -8,7 +8,7 @@ import {
   QuantumMatrix,
   PositionCode,
 } from '../engine/quantumEngine';
-import { ClubState } from '../engine/seasonEngine';
+import { ClubState, pickDefaultClubCaptains } from '../engine/seasonEngine';
 
 import clubsPart1Raw from './clubsPart1.json';
 import clubsPart2Raw from './clubsPart2.json';
@@ -29,24 +29,193 @@ function toArray(val: any): any[] {
   return [];
 }
 
+interface TransfermarktDisciplineProfile {
+  aggression: number; // 1 - 99
+  tmYellowCards: number;
+  tmRedCards: number;
+  tmMatchesPlayed: number;
+}
+
+const TRANSFERMARKT_DISCIPLINE_PROFILES: Record<string, TransfermarktDisciplineProfile> = {
+  // Bek & gelandang bertahan agresif (82 - 94)
+  'cristian romero': { aggression: 93, tmYellowCards: 11, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'antonio rudiger': { aggression: 90, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 36 },
+  'dani carvajal': { aggression: 88, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 35 },
+  'ronald araujo': { aggression: 89, tmYellowCards: 8, tmRedCards: 2, tmMatchesPlayed: 32 },
+  'gavi': { aggression: 92, tmYellowCards: 12, tmRedCards: 1, tmMatchesPlayed: 34 },
+  'casemiro': { aggression: 90, tmYellowCards: 11, tmRedCards: 2, tmMatchesPlayed: 32 },
+  'granit xhaka': { aggression: 86, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 35 },
+  'lisandro martinez': { aggression: 91, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 31 },
+  'manuel ugarte': { aggression: 89, tmYellowCards: 11, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'nicolas otamendi': { aggression: 88, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 34 },
+  'gianluca mancini': { aggression: 92, tmYellowCards: 12, tmRedCards: 1, tmMatchesPlayed: 35 },
+  'leandro paredes': { aggression: 89, tmYellowCards: 11, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'denzel dumfries': { aggression: 84, tmYellowCards: 8, tmRedCards: 1, tmMatchesPlayed: 34 },
+  'theo hernandez': { aggression: 85, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 35 },
+  'moises caicedo': { aggression: 87, tmYellowCards: 11, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'enzo fernandez': { aggression: 83, tmYellowCards: 9, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'emre can': { aggression: 86, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 32 },
+  'ramy bensebaini': { aggression: 84, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 30 },
+  'gabriel magalhaes': { aggression: 84, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'rodrigo de paul': { aggression: 87, tmYellowCards: 10, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'jose maria gimenez': { aggression: 88, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 30 },
+  'nahuel molina': { aggression: 82, tmYellowCards: 8, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'federico gatti': { aggression: 88, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 32 },
+  'strahinja pavlovic': { aggression: 87, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 31 },
+  'joao palhinha': { aggression: 91, tmYellowCards: 13, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'robert andrich': { aggression: 87, tmYellowCards: 10, tmRedCards: 1, tmMatchesPlayed: 32 },
+  'marc cucurella': { aggression: 84, tmYellowCards: 10, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'bryan cristante': { aggression: 83, tmYellowCards: 9, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'wataru endo': { aggression: 82, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 33 },
+  'nicolas jackson': { aggression: 82, tmYellowCards: 10, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'vinicius junior': { aggression: 82, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 36 },
+  'aurelien tchouameni': { aggression: 80, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'eduardo camavinga': { aggression: 81, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'rodri': { aggression: 80, tmYellowCards: 8, tmRedCards: 1, tmMatchesPlayed: 36 },
+  'dayot upamecano': { aggression: 83, tmYellowCards: 7, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'konrad laimer': { aggression: 83, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'piero hincapie': { aggression: 84, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 33 },
+  'julian ryerson': { aggression: 82, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 33 },
+  'ibrahima konate': { aggression: 81, tmYellowCards: 7, tmRedCards: 1, tmMatchesPlayed: 32 },
+  'lautaro martinez': { aggression: 79, tmYellowCards: 7, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'nicolo barella': { aggression: 79, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'hakan calhanoglu': { aggression: 76, tmYellowCards: 7, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'jude bellingham': { aggression: 78, tmYellowCards: 8, tmRedCards: 1, tmMatchesPlayed: 35 },
+  'bruno fernandes': { aggression: 78, tmYellowCards: 9, tmRedCards: 1, tmMatchesPlayed: 36 },
+  'ruben dias': { aggression: 77, tmYellowCards: 6, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'achraf hakimi': { aggression: 76, tmYellowCards: 7, tmRedCards: 1, tmMatchesPlayed: 34 },
+  'nuno mendes': { aggression: 74, tmYellowCards: 6, tmRedCards: 0, tmMatchesPlayed: 32 },
+  'alexis mac allister': { aggression: 76, tmYellowCards: 8, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'declan rice': { aggression: 75, tmYellowCards: 6, tmRedCards: 1, tmMatchesPlayed: 36 },
+  'ben white': { aggression: 75, tmYellowCards: 7, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'joshua kimmich': { aggression: 74, tmYellowCards: 6, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'dusan vlahovic': { aggression: 76, tmYellowCards: 7, tmRedCards: 0, tmMatchesPlayed: 34 },
+
+  // Pemain disiplin & sangat bersih di lapangan (40 - 54)
+  'bukayo saka': { aggression: 46, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'jamal musiala': { aggression: 42, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'pedri': { aggression: 44, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'toni kroos': { aggression: 45, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'martin odegaard': { aggression: 47, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'phil foden': { aggression: 43, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'bernardo silva': { aggression: 49, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'florian wirtz': { aggression: 45, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'lamine yamal': { aggression: 40, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'mohamed salah': { aggression: 43, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'harry kane': { aggression: 48, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'cole palmer': { aggression: 47, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'jadon sancho': { aggression: 42, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 32 },
+  'ousmane dembele': { aggression: 46, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'vitinha': { aggression: 51, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'frenkie de jong': { aggression: 50, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 32 },
+  'julian brandt': { aggression: 44, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'paulo dybala': { aggression: 45, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 32 },
+  'mats hummels': { aggression: 52, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 31 },
+  'virgil van dijk': { aggression: 54, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'william saliba': { aggression: 53, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'pau cubarsi': { aggression: 50, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'alessandro bastoni': { aggression: 54, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'ilkay gundogan': { aggression: 46, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'arda guler': { aggression: 42, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 28 },
+  'rodrygo': { aggression: 45, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'kylian mbappe': { aggression: 50, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'erling haaland': { aggression: 53, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'christian eriksen': { aggression: 41, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 31 },
+  'christian pulisic': { aggression: 46, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'rafael leao': { aggression: 48, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'tijjani reijnders': { aggression: 49, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'antoine griezmann': { aggression: 48, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'julian alvarez': { aggression: 51, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'robert lewandowski': { aggression: 52, tmYellowCards: 4, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'kevin de bruyne': { aggression: 48, tmYellowCards: 3, tmRedCards: 0, tmMatchesPlayed: 32 },
+  'thibaut courtois': { aggression: 34, tmYellowCards: 1, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'alisson becker': { aggression: 35, tmYellowCards: 1, tmRedCards: 0, tmMatchesPlayed: 34 },
+  'manuel neuer': { aggression: 38, tmYellowCards: 1, tmRedCards: 0, tmMatchesPlayed: 33 },
+  'yann sommer': { aggression: 34, tmYellowCards: 1, tmRedCards: 0, tmMatchesPlayed: 35 },
+  'jan oblak': { aggression: 35, tmYellowCards: 1, tmRedCards: 0, tmMatchesPlayed: 36 },
+  'gianluigi donnarumma': { aggression: 41, tmYellowCards: 2, tmRedCards: 0, tmMatchesPlayed: 35 },
+};
+
+function resolveTransfermarktDiscipline(
+  name: string,
+  primaryPos: PositionCode,
+  age: number
+): TransfermarktDisciplineProfile {
+  const key = name.trim().toLowerCase();
+  const explicit = TRANSFERMARKT_DISCIPLINE_PROFILES[key];
+  if (explicit) return explicit;
+
+  // Deterministic hash agar tiap pemain punya profil disiplin unik namun realistis sesuai posisi
+  let hash = 0;
+  for (let i = 0; i < key.length; i++) {
+    hash = (hash * 31 + key.charCodeAt(i)) % 997;
+  }
+
+  const posDefault: Record<PositionCode, { minAg: number; maxAg: number; maxY: number }> = {
+    GK: { minAg: 30, maxAg: 44, maxY: 2 },
+    CB: { minAg: 62, maxAg: 80, maxY: 7 },
+    LB: { minAg: 58, maxAg: 76, maxY: 7 },
+    RB: { minAg: 58, maxAg: 76, maxY: 7 },
+    CDM: { minAg: 64, maxAg: 82, maxY: 8 },
+    CM: { minAg: 52, maxAg: 72, maxY: 6 },
+    CAM: { minAg: 42, maxAg: 60, maxY: 4 },
+    LW: { minAg: 42, maxAg: 62, maxY: 4 },
+    RW: { minAg: 42, maxAg: 62, maxY: 4 },
+    CF: { minAg: 45, maxAg: 64, maxY: 4 },
+    ST: { minAg: 46, maxAg: 68, maxY: 5 },
+  };
+
+  const cfg = posDefault[primaryPos] ?? { minAg: 48, maxAg: 68, maxY: 5 };
+  const span = cfg.maxAg - cfg.minAg + 1;
+  const aggression = cfg.minAg + (hash % span);
+  const tmMatchesPlayed = 28 + (hash % 9);
+  const normRatio = (aggression - 30) / 65;
+  const tmYellowCards = Math.max(
+    1,
+    Math.round(normRatio * cfg.maxY + (age >= 28 ? 1 : 0))
+  );
+  const tmRedCards = aggression >= 78 && hash % 5 === 0 ? 1 : 0;
+
+  return {
+    aggression,
+    tmYellowCards,
+    tmRedCards,
+    tmMatchesPlayed,
+  };
+}
+
 function normalizePlayer(raw: any, fallbackClubId: string): Player {
   const clubId = raw.currentClubId || raw.clubId || fallbackClubId;
+  const name = String(raw.name);
+  const age = Number(raw.age ?? 24);
+  const primaryPos = (raw.primaryPos || raw.position || 'CM') as PositionCode;
+  const tm = resolveTransfermarktDiscipline(name, primaryPos, age);
+
   return {
     id: String(raw.id),
-    name: String(raw.name),
-    age: Number(raw.age ?? 24),
+    name,
+    age,
     nationality: String(raw.nationality ?? 'Unknown'),
     originClubId: String(raw.originClubId || clubId),
     currentClubId: String(clubId),
-    primaryPos: (raw.primaryPos || raw.position || 'CM') as PositionCode,
+    primaryPos,
     secondaryPos: (raw.secondaryPos ?? null) as PositionCode | null,
     baseOvr: Number(raw.baseOvr ?? raw.ovr ?? 75),
+    ovrProgress: Number(raw.ovrProgress ?? 0),
     form: Number(raw.form ?? 0),
+    morale: Number(raw.morale ?? 68),
+    weeksAtClub: Number(raw.weeksAtClub ?? 38),
     stamina: Number(raw.stamina ?? 100),
+    aggression: Number(raw.aggression ?? tm.aggression),
+    tmYellowCards: Number(raw.tmYellowCards ?? tm.tmYellowCards),
+    tmRedCards: Number(raw.tmRedCards ?? tm.tmRedCards),
+    tmMatchesPlayed: Number(raw.tmMatchesPlayed ?? tm.tmMatchesPlayed),
     yellowCards: Number(raw.yellowCards ?? 0),
     suspendedWeeks: Number(raw.suspendedWeeks ?? 0),
     injuryWeeks: Number(raw.injuryWeeks ?? 0),
     seasonApps: Number(raw.seasonApps ?? 0),
+    seasonMinutes: Number(raw.seasonMinutes ?? 0),
+    seasonSubsOn: Number(raw.seasonSubsOn ?? 0),
     seasonGoals: Number(raw.seasonGoals ?? 0),
     seasonAssists: Number(raw.seasonAssists ?? 0),
     seasonCleanSheets: Number(raw.seasonCleanSheets ?? 0),
@@ -54,13 +223,25 @@ function normalizePlayer(raw: any, fallbackClubId: string): Player {
     seasonSaves: Number(raw.seasonSaves ?? 0),
     seasonKeyDuelsWon: Number(raw.seasonKeyDuelsWon ?? 0),
     seasonMotmCount: Number(raw.seasonMotmCount ?? 0),
+    seasonYellowCards: Number(raw.seasonYellowCards ?? 0),
     seasonRedCards: Number(raw.seasonRedCards ?? 0),
     seasonH2hDeltaSum: Number(raw.seasonH2hDeltaSum ?? 0),
+    seasonRatingSum: Number(raw.seasonRatingSum ?? 0),
+    seasonOvrDelta: Number(raw.seasonOvrDelta ?? 0),
+    careerApps: Number(raw.careerApps ?? 0),
+    careerGoals: Number(raw.careerGoals ?? 0),
+    careerAssists: Number(raw.careerAssists ?? 0),
+    careerCleanSheets: Number(raw.careerCleanSheets ?? 0),
+    careerMotm: Number(raw.careerMotm ?? 0),
     careerAwards: {
       goldenBoot: Number(raw.careerAwards?.goldenBoot ?? 0),
       goldenGlove: Number(raw.careerAwards?.goldenGlove ?? 0),
       ballonDor: Number(raw.careerAwards?.ballonDor ?? 0),
       playmaker: Number(raw.careerAwards?.playmaker ?? 0),
+      defenderOfYear: Number(raw.careerAwards?.defenderOfYear ?? 0),
+      midfielderOfYear: Number(raw.careerAwards?.midfielderOfYear ?? 0),
+      youngPlayer: Number(raw.careerAwards?.youngPlayer ?? 0),
+      teamOfTheSeason: Number(raw.careerAwards?.teamOfTheSeason ?? 0),
     },
   };
 }
@@ -178,6 +359,11 @@ export function createInitialGameDatabase(): GameDatabase {
       rawClub.defaultTacticId || rawClub.tacticId || 'gegenpressing'
     );
 
+    const captains = pickDefaultClubCaptains(
+      [...startingXI, ...bench],
+      players
+    );
+
     clubs[clubId] = {
       id: clubId,
       name: String(rawClub.name),
@@ -191,11 +377,31 @@ export function createInitialGameDatabase(): GameDatabase {
       tacticId: strategies[rawTacticId] ? rawTacticId : 'gegenpressing',
       consecutiveStrategyWeeks: 0,
       lastStrategyId: strategies[rawTacticId] ? rawTacticId : 'gegenpressing',
+      captainId: captains.captainId,
+      viceCaptainId: captains.viceCaptainId,
       startingXI,
       bench,
       stats: { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0 },
+      trophyCabinet: [],
     };
   }
+
+  // Hitung initialOvrRank setiap klub sebagai patokan penghargaan Overachiever
+  const rankedByOvr = Object.values(clubs)
+    .map((c) => {
+      const sq = [...c.startingXI, ...c.bench]
+        .map((id) => players[id])
+        .filter(Boolean);
+      const avg =
+        sq.length > 0
+          ? sq.reduce((acc, p) => acc + p.baseOvr, 0) / sq.length
+          : 75;
+      return { clubId: c.id, avg };
+    })
+    .sort((a, b) => b.avg - a.avg);
+  rankedByOvr.forEach((item, idx) => {
+    clubs[item.clubId].initialOvrRank = idx + 1;
+  });
 
   return {
     clubs,

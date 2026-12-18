@@ -1,9 +1,10 @@
 // src/components/ClubSelectionScreen.tsx
 
 import React, { useMemo, useState } from 'react';
-import { Check, Trophy } from 'lucide-react';
+import { Check, Play, Trophy } from 'lucide-react';
 import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
+import { SaveSlotSummary } from '../types/game';
 import { getClubAverageOvr, getClubSquadPlayers } from '../utils/clubVisuals';
 import { ClubBadge } from './ClubBadge';
 import { PreSeasonStepper } from './PreSeasonStepper';
@@ -16,6 +17,8 @@ interface ClubSelectionScreenProps {
   formations: Record<string, Formation>;
   strategies: Record<string, Strategy>;
   candidateClubIds: string[];
+  continueSaveSummary?: SaveSlotSummary | null;
+  onContinueCareer?: () => void;
   onDrawGachaClubs: () => void;
   onSelectClub: (clubId: string) => void;
 }
@@ -27,6 +30,8 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
   formations,
   strategies,
   candidateClubIds,
+  continueSaveSummary,
+  onContinueCareer,
   onDrawGachaClubs,
   onSelectClub,
 }) => {
@@ -55,8 +60,71 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
       });
   }, [candidateClubIds, clubs, players, coaches, formations, strategies]);
 
+  const formatSaveTimestamp = (iso: string) => {
+    try {
+      return new Date(iso).toLocaleString('id-ID', {
+        day: '2-digit',
+        month: 'short',
+        hour: '2-digit',
+        minute: '2-digit',
+      });
+    } catch {
+      return iso;
+    }
+  };
+
   return (
     <section className="mx-auto max-w-[1000px] px-4 py-6 pb-28 sm:px-6 sm:py-10">
+      {continueSaveSummary && onContinueCareer && (
+        <div className="mb-6 rounded-2xl border border-emerald-500/45 bg-gradient-to-r from-emerald-950/60 via-slate-900 to-slate-900 p-4 sm:p-5">
+          <div className="flex flex-col justify-between gap-4 sm:flex-row sm:items-center">
+            <div className="flex items-center gap-3.5 min-w-0">
+              <ClubBadge
+                clubId={continueSaveSummary.clubId}
+                shortName={continueSaveSummary.shortName}
+                size="lg"
+              />
+              <div className="min-w-0">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-emerald-400">
+                  Simpanan Terakhir Tersedia
+                </div>
+                <div className="truncate font-display text-base font-extrabold text-white sm:text-lg">
+                  {continueSaveSummary.clubName}
+                </div>
+                <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-300">
+                  <span className="font-mono font-semibold text-amber-300">
+                    Musim {continueSaveSummary.season} ·{' '}
+                    {continueSaveSummary.screen === 'INITIAL_DRAFT'
+                      ? 'Persiapan Skuad'
+                      : continueSaveSummary.screen === 'OFFSEASON'
+                        ? 'Akhir Musim'
+                        : `Pekan ${continueSaveSummary.currentWeek}/38`}
+                  </span>
+                  {continueSaveSummary.rank !== null && (
+                    <span>· Peringkat #{continueSaveSummary.rank}</span>
+                  )}
+                  {continueSaveSummary.avgOvr > 0 && (
+                    <span>· OVR {continueSaveSummary.avgOvr}</span>
+                  )}
+                  <span className="text-slate-400">
+                    · {formatSaveTimestamp(continueSaveSummary.savedAt)}
+                  </span>
+                </div>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={onContinueCareer}
+              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 shadow-lg shadow-emerald-950/50 transition-colors hover:bg-emerald-400"
+            >
+              <Play className="h-4 w-4 fill-current" />
+              <span>▶️ Lanjutkan Karier (Continue)</span>
+            </button>
+          </div>
+        </div>
+      )}
+
       <PreSeasonStepper currentStage={1} />
 
       {candidates.length === 0 ? (
@@ -71,7 +139,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             Mulai Karier Manajer Anda
           </h1>
           <p className="mx-auto mt-3 max-w-md text-sm text-slate-400 leading-relaxed">
-            Undi 3 klub kandidat dari liga utama untuk menentukan klub awal Anda sebelum menyusun pelatih, taktik, dan skuad 16 pemain.
+            Undi 3 klub kandidat dari liga utama untuk menentukan klub awal Anda sebelum menyusun pelatih, taktik, dan skuad 23 pemain.
           </p>
 
           <div className="mt-8 hidden justify-center sm:flex">

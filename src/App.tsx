@@ -5,6 +5,7 @@ import {
   LayoutGrid,
   CalendarDays,
   Trophy,
+  Crown,
   CheckCircle2,
   AlertCircle,
   X,
@@ -12,7 +13,6 @@ import {
 } from 'lucide-react';
 import { createInitialGameDatabase } from './data/database';
 import {
-  ClubSetup,
   Formation,
   FormationSlot,
   MatchSimulationResult,
@@ -24,13 +24,19 @@ import {
 import {
   ClubState,
   TRANSFER_CP_COSTS,
+  applyMatchResultToPlayers,
+  applyRestedBenchStaminaRecovery,
   attemptPlayerBarterWithProbability,
+  buildClubSetupForMatch,
+  createEmptyLeagueHistory,
   drawRookieDraftCandidates,
   executeDirectCoachBarter,
   finalizeRegenDistributionToAI,
   generate38WeekSchedule,
   getPlayerBarterCPCost,
+  pickDefaultClubCaptains,
   prepareOffseasonTransition,
+  recordMatchdayIntoLeagueHistory,
   runAiOffseasonBarters,
 } from './engine/seasonEngine';
 import {
@@ -39,14 +45,25 @@ import {
   DraftTransactionLog,
   EnrichedSeasonAwards,
   GameState,
+  SaveSlotSummary,
 } from './types/game';
 import { getClubAverageOvr, getPositionLine } from './utils/clubVisuals';
+import {
+  AUTOSAVE_KEY,
+  MANUAL_SLOT_KEYS,
+  deleteSaveSlot,
+  normalizeLoadedGameState,
+  readAllSaveSlotSummaries,
+  readSaveSlotState,
+  writeSaveSlot,
+} from './utils/saveStorage';
 import { TopHeader } from './components/TopHeader';
 import { ClubSelectionScreen } from './components/ClubSelectionScreen';
 import { InitialDraftScreen } from './components/InitialDraftScreen';
 import { TacticsSquadTab } from './components/TacticsSquadTab';
 import { ScheduleSimulationTab } from './components/ScheduleSimulationTab';
 import { StandingsStatsTab } from './components/StandingsStatsTab';
+import { HallOfFameTab } from './components/HallOfFameTab';
 import { OffseasonScreen } from './components/OffseasonScreen';
 
 function createInitialState(): GameState {
@@ -74,6 +91,7 @@ function createInitialState(): GameState {
     offseasonRookieCandidates: [],
     offseasonAiRegensDistributed: false,
     lastAiTransferLogs: [],
+    leagueHistory: createEmptyLeagueHistory(db.clubs),
   };
 }
 
@@ -213,6 +231,9 @@ export function App() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [activeTab, setActiveTab] = useState<DashboardTab>('TACTICS');
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
+  const [saveSummaries, setSaveSummaries] = useState(() =>
+    readAllSaveSlotSummaries()
+  );
   const [toast, setToast] = useState<{
     type: 'success' | 'error';
     message: string;
@@ -222,6 +243,21 @@ export function App() {
     () => Object.values(state.clubs).find((c) => c.isGamer) ?? null,
     [state.clubs]
   );
+
+  const continueSaveSummary = useMemo<SaveSlotSummary | null>(() => {
+    const candidates = [
+      saveSummaries.autoSave,
+      ...saveSummaries.manualSlots,
+    ].filter((s): s is SaveSlotSummary => Boolean(s));
+    if (candidates.length === 0) return null;
+    return [...candidates].sort(
+      (a, b) => new Date(b.savedAt).getTime() - new Date(a.savedAt).getTime()
+    )[0];
+  }, [saveSummaries]);
+
+  const refreshSaveSummaries = () => {
+    setSaveSummaries(readAllSaveSlotSummaries());
+  };
 
   const notify = (type: 'success' | 'error', message: string) => {
     setToast({ type, message });
@@ -235,9 +271,61 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  // Auto-Save otomatis ke localStorage setiap ada perubahan progres karier aktif
+  useEffect(() => {
+    if (state.screen === 'SETUP' || !gamerClub) return;
+    writeSaveSlot(AUTOSAVE_KEY, 0, state);
+    setSaveSummaries(readAllSaveSlotSummaries());
+  }, [state, gamerClub]);
+
   // ============================================================================
-  // SAVE / LOAD JSON & RESET
+  // SAVE / LOAD (LOCALSTORAGE SLOTS & JSON) + RESET
   // ============================================================================
+
+  const handleSaveToManualSlot = (slotIndex: number) => {
+    const slotKey = MANUAL_SLOT_KEYS[slotIndex];
+    if (!slotKey || !gamerClub) return;
+    const saved = writeSaveSlot(slotKey, slotIndex + 1, state);
+    if (saved) {
+      refreshSaveSummaries();
+      notify(
+        'success',
+        `Karier disimpan ke Slot ${slotIndex + 1} (${saved.clubName} · M${saved.season} P${saved.currentWeek}).`
+      );
+    } else {
+      notify('error', `Gagal menyimpan ke Slot ${slotIndex + 1}.`);
+    }
+  };
+
+  const handleLoadFromSlot = (slotKey: string, label: string) => {
+    const loaded = readSaveSlotState(slotKey);
+    if (!loaded) {
+      notify('error', `Data pada ${label} tidak ditemukan atau rusak.`);
+      return;
+    }
+    setState(loaded);
+    setActiveTab('TACTICS');
+    notify(
+      'success',
+      `${label} berhasil dimuat: Musim ${loaded.season}, Pekan ${loaded.currentWeek}.`
+    );
+  };
+
+  const handleDeleteManualSlot = (slotIndex: number) => {
+    const slotKey = MANUAL_SLOT_KEYS[slotIndex];
+    if (!slotKey) return;
+    deleteSaveSlot(slotKey);
+    refreshSaveSummaries();
+    notify('success', `Slot ${slotIndex + 1} berhasil dihapus.`);
+  };
+
+  const handleContinueCareer = () => {
+    if (!continueSaveSummary) return;
+    handleLoadFromSlot(
+      continueSaveSummary.slotKey,
+      `Karier ${continueSaveSummary.clubName}`
+    );
+  };
 
   const handleExportSave = () => {
     try {
@@ -261,48 +349,16 @@ export function App() {
     try {
       const text = await file.text();
       const parsed = JSON.parse(text) as Partial<GameState>;
-      if (
-        !parsed ||
-        !parsed.clubs ||
-        !parsed.players ||
-        !parsed.coaches ||
-        !parsed.formations ||
-        !parsed.strategies ||
-        !parsed.quantumMatrix ||
-        !parsed.screen ||
-        typeof parsed.season !== 'number' ||
-        typeof parsed.currentWeek !== 'number'
-      ) {
+      const normalized = normalizeLoadedGameState(parsed);
+      if (!normalized) {
         notify('error', 'Format file save (.json) tidak valid atau rusak.');
         return;
       }
-      const normalizedPlayers: Record<string, Player> = {};
-      for (const [id, rawP] of Object.entries(parsed.players)) {
-        normalizedPlayers[id] = {
-          ...rawP,
-          form: rawP.form ?? 0,
-          seasonAssists: rawP.seasonAssists ?? 0,
-          seasonSaves: rawP.seasonSaves ?? 0,
-          seasonKeyDuelsWon: rawP.seasonKeyDuelsWon ?? 0,
-          seasonMotmCount: rawP.seasonMotmCount ?? 0,
-          seasonRedCards: rawP.seasonRedCards ?? 0,
-          careerAwards: {
-            goldenBoot: rawP.careerAwards?.goldenBoot ?? 0,
-            goldenGlove: rawP.careerAwards?.goldenGlove ?? 0,
-            ballonDor: rawP.careerAwards?.ballonDor ?? 0,
-            playmaker: rawP.careerAwards?.playmaker ?? 0,
-          },
-        };
-      }
-      setState({
-        ...(parsed as GameState),
-        players: normalizedPlayers,
-        gachaClubCandidateIds: parsed.gachaClubCandidateIds ?? [],
-      });
+      setState(normalized);
       setActiveTab('TACTICS');
       notify(
         'success',
-        `Save berhasil dimuat: Musim ${parsed.season}, Pekan ${parsed.currentWeek}.`
+        `Save berhasil dimuat: Musim ${normalized.season}, Pekan ${normalized.currentWeek}.`
       );
     } catch {
       notify('error', 'Gagal membaca file save (.json). Pastikan format JSON benar.');
@@ -310,6 +366,8 @@ export function App() {
   };
 
   const handleResetGame = () => {
+    deleteSaveSlot(AUTOSAVE_KEY);
+    refreshSaveSummaries();
     setState(createInitialState());
     setActiveTab('TACTICS');
     notify('success', 'Karier baru dimulai. Silakan pilih klub.');
@@ -1133,12 +1191,24 @@ export function App() {
           delete nextPlayers[leftover.id];
         }
       }
+      const defaultCaptains = pickDefaultClubCaptains(
+        [...gClub.startingXI, ...gClub.bench],
+        nextPlayers
+      );
       const fixtures = generate38WeekSchedule(Object.keys(prev.clubs));
       return {
         ...prev,
         screen: 'DASHBOARD',
         currentWeek: 1,
         cp: 0,
+        clubs: {
+          ...prev.clubs,
+          [gClub.id]: {
+            ...gClub,
+            captainId: defaultCaptains.captainId,
+            viceCaptainId: defaultCaptains.viceCaptainId,
+          },
+        },
         players: nextPlayers,
         fixtures,
         lastWeekResults: [],
@@ -1181,6 +1251,62 @@ export function App() {
         },
       },
     }));
+  };
+
+  const handleSetCaptain = (playerId: string) => {
+    if (!gamerClub) return;
+    const pName = state.players[playerId]?.name ?? 'Pemain';
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      if (club.captainId === playerId) return prev;
+      const nextVice =
+        club.viceCaptainId === playerId
+          ? club.captainId && club.captainId !== playerId
+            ? club.captainId
+            : undefined
+          : club.viceCaptainId;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [club.id]: {
+            ...club,
+            captainId: playerId,
+            viceCaptainId: nextVice,
+          },
+        },
+      };
+    });
+    notify('success', `${pName} ditunjuk sebagai Kapten (C) klub.`);
+  };
+
+  const handleSetViceCaptain = (playerId: string) => {
+    if (!gamerClub) return;
+    const pName = state.players[playerId]?.name ?? 'Pemain';
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      if (club.viceCaptainId === playerId) return prev;
+      const nextCaptain =
+        club.captainId === playerId
+          ? club.viceCaptainId && club.viceCaptainId !== playerId
+            ? club.viceCaptainId
+            : undefined
+          : club.captainId;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [club.id]: {
+            ...club,
+            captainId: nextCaptain,
+            viceCaptainId: playerId,
+          },
+        },
+      };
+    });
+    notify('success', `${pName} ditunjuk sebagai Wakil Kapten (VC) klub.`);
   };
 
   const handleSwapPlayers = (
@@ -1429,75 +1555,15 @@ export function App() {
         };
       }
 
-      const buildClubSetup = (club: ClubState): ClubSetup => {
-        const formation =
-          prev.formations[club.formationId] ?? Object.values(prev.formations)[0];
-        const strategy =
-          prev.strategies[club.tacticId] ?? Object.values(prev.strategies)[0];
-        const coach =
-          prev.coaches[club.coachId] ?? Object.values(prev.coaches)[0];
-
-        let matchdayXI: Player[];
-
-        if (club.isGamer) {
-          // Gamer: hanya masukkan pemain yang injuryWeeks === 0 && suspendedWeeks === 0
-          // Jika ada yang absen dan belum diganti, evaluateStartingXI otomatis memakai Academy Stand-In
-          matchdayXI = club.startingXI
-            .map((id) => nextPlayers[id])
-            .filter((p): p is Player => Boolean(p) && canPlayThisWeek[p.id]);
-        } else {
-          // AI: otomatis gantikan starter absen dengan pemain bench yang fit
-          const availableBench = club.bench
-            .map((id) => nextPlayers[id])
-            .filter((p): p is Player => Boolean(p) && canPlayThisWeek[p.id]);
-
-          const selectedXI: Player[] = [];
-          club.startingXI.forEach((starterId, slotIdx) => {
-            const starter = nextPlayers[starterId];
-            if (starter && canPlayThisWeek[starter.id]) {
-              selectedXI.push(starter);
-              return;
-            }
-            const targetPos = formation.slots[slotIdx]?.pos ?? 'CM';
-            if (availableBench.length > 0) {
-              // Prioritaskan posisi utama -> posisi sekunder -> OVR tertinggi
-              let bestIdx = 0;
-              let bestScore = -999;
-              availableBench.forEach((cand, bIdx) => {
-                const posScore =
-                  cand.primaryPos === targetPos
-                    ? 100
-                    : cand.secondaryPos === targetPos
-                      ? 50
-                      : 0;
-                const score = posScore + cand.baseOvr;
-                if (score > bestScore) {
-                  bestScore = score;
-                  bestIdx = bIdx;
-                }
-              });
-              const [sub] = availableBench.splice(bestIdx, 1);
-              selectedXI.push(sub);
-            }
-          });
-          matchdayXI = selectedXI;
-        }
-        const strategyStreak =
-          club.lastStrategyId === club.tacticId
-            ? club.consecutiveStrategyWeeks ?? 0
-            : 0;
-
-        return {
-          id: club.id,
-          name: club.name,
-          shortName: club.shortName,
-          coach,
-          formation,
-          strategy,
-          startingXI: matchdayXI,
-          consecutiveStrategyWeeks: strategyStreak,
-        };
-      };
+      const buildClubSetup = (club: ClubState) =>
+        buildClubSetupForMatch({
+          club,
+          players: nextPlayers,
+          coaches: prev.coaches,
+          formations: prev.formations,
+          strategies: prev.strategies,
+          canPlayThisWeek,
+        });
 
       const weekResults: MatchSimulationResult[] = [];
       const participatingPlayerIds = new Set<string>();
@@ -1560,97 +1626,30 @@ export function App() {
           awayClub.stats.pts += 1;
         }
 
-        // Update player apps, GK clean sheets/conceded/saves, H2H delta, key duels, conditional stamina, OU form
-        const applyEvaluatedSlots = (
-          slots: MatchSimulationResult['homeEvaluatedXI'],
-          goalsConceded: number,
-          gkSaves: number,
-          playerLossMap: Record<string, number>,
-          playerNextFormMap: Record<string, number>
-        ) => {
-          for (const slot of slots) {
-            const pid = slot.player.id;
-            if (slot.player.originClubId === 'academy' || !nextPlayers[pid]) {
-              continue;
-            }
-            participatingPlayerIds.add(pid);
-            const p = nextPlayers[pid];
-            p.seasonApps += 1;
-            p.seasonH2hDeltaSum += slot.h2hDelta;
-            if (slot.h2hDelta >= 2.0) {
-              p.seasonKeyDuelsWon += 1;
-            }
-            const loss = playerLossMap[pid] ?? 0;
-            p.stamina = Math.min(100, Math.max(0, p.stamina - loss));
-            if (typeof playerNextFormMap[pid] === 'number') {
-              p.form = playerNextFormMap[pid];
-            }
-
-            if (slot.assignedPos === 'GK' || slot.slotIndex === 0) {
-              p.seasonConceded += goalsConceded;
-              p.seasonSaves += gkSaves;
-              if (goalsConceded === 0) {
-                p.seasonCleanSheets += 1;
-              }
-            }
-          }
-        };
-
-        applyEvaluatedSlots(
-          res.homeEvaluatedXI,
-          res.awayGoals,
-          res.homeGkSaves,
-          res.playerStaminaLoss,
-          res.playerNextForm
-        );
-        applyEvaluatedSlots(
-          res.awayEvaluatedXI,
-          res.homeGoals,
-          res.awayGkSaves,
-          res.playerStaminaLoss,
-          res.playerNextForm
-        );
-
-        // Update seasonGoals & seasonAssists
-        for (const goal of res.goals) {
-          if (nextPlayers[goal.scorerId]) {
-            nextPlayers[goal.scorerId].seasonGoals += 1;
-          }
-          if (goal.assistId && nextPlayers[goal.assistId]) {
-            nextPlayers[goal.assistId].seasonAssists += 1;
-          }
-        }
-
-        // Update MOTM count
-        if (res.motmPlayerId && nextPlayers[res.motmPlayerId]) {
-          nextPlayers[res.motmPlayerId].seasonMotmCount += 1;
-        }
-
-        // Apply new cards & injuries
-        for (const ev of res.events) {
-          const p = nextPlayers[ev.playerId];
-          if (!p) continue;
-          if (ev.type === 'INJURY') {
-            p.injuryWeeks = Math.max(p.injuryWeeks, ev.injuryWeeks ?? 1);
-          } else if (ev.type === 'RED_CARD') {
-            p.seasonRedCards += 1;
-            p.suspendedWeeks += 1;
-          } else if (ev.type === 'YELLOW_CARD') {
-            p.yellowCards += 1;
-            if (ev.suspendedNextWeek) {
-              p.suspendedWeeks += 1;
-            }
-          }
-        }
+        // Akumulasi penuh statistik pemain (homePlayerStats & awayPlayerStats),
+        // evolusi OVR anti-inflasi, stamina, form, dan disiplin untuk Gamer & AI
+        applyMatchResultToPlayers({
+          players: nextPlayers,
+          result: res,
+          participatingPlayerIds,
+        });
       }
 
-      // Bench recovery: pemain non-peserta memulihkan +20 stamina (maks 100)
-      for (const p of Object.values(nextPlayers)) {
-        if (p.originClubId === 'academy') continue;
-        if (!participatingPlayerIds.has(p.id)) {
-          p.stamina = Math.min(100, p.stamina + 20);
-        }
-      }
+      // Pemulihan pemain cadangan yang tidak bermain sama sekali (+20 s.d. +25 stamina, maks 100)
+      applyRestedBenchStaminaRecovery(
+        nextPlayers,
+        nextClubs,
+        participatingPlayerIds
+      );
+
+      const updatedLeagueHistory = recordMatchdayIntoLeagueHistory({
+        history: prev.leagueHistory,
+        season: prev.season,
+        week: prev.currentWeek,
+        weekResults,
+        clubs: nextClubs,
+        players: nextPlayers,
+      });
 
       const nextFixtures = prev.fixtures.map((f) => {
         const res = fixtureResultMap.get(f.id);
@@ -1672,6 +1671,7 @@ export function App() {
         players: nextPlayers,
         fixtures: nextFixtures,
         lastWeekResults: weekResults,
+        leagueHistory: updatedLeagueHistory,
       };
     });
   };
@@ -1686,7 +1686,8 @@ export function App() {
         prev.season,
         prev.players,
         prev.clubs,
-        prev.coaches
+        prev.coaches,
+        prev.leagueHistory
       );
       const candidates =
         prep.gamerRookieDraftRoundsRemaining > 0 && prep.regenPool.length > 0
@@ -1720,6 +1721,7 @@ export function App() {
         offseasonStage: 'AWARDS_REPORT',
         offseasonRookieCandidates: candidates,
         offseasonAiRegensDistributed: false,
+        leagueHistory: prep.updatedLeagueHistory ?? prev.leagueHistory,
       };
     });
   };
@@ -2003,8 +2005,29 @@ export function App() {
       const balancedClubs: Record<string, ClubState> = {};
       for (const c of Object.values(aiRes.clubs)) {
         if (c.id === gClub.id || c.isGamer) {
+          const gSquadIds = [...c.startingXI, ...c.bench].filter((id) =>
+            Boolean(aiRes.players[id])
+          );
+          const gCaps = pickDefaultClubCaptains(gSquadIds, aiRes.players);
+          const validCap =
+            c.captainId && gSquadIds.includes(c.captainId)
+              ? c.captainId
+              : gCaps.captainId;
+          const validVice =
+            c.viceCaptainId &&
+            gSquadIds.includes(c.viceCaptainId) &&
+            c.viceCaptainId !== validCap
+              ? c.viceCaptainId
+              : gCaps.viceCaptainId !== validCap
+                ? gCaps.viceCaptainId
+                : gCaps.captainId !== validCap
+                  ? gCaps.captainId
+                  : undefined;
+
           balancedClubs[c.id] = {
             ...c,
+            captainId: validCap,
+            viceCaptainId: validVice,
             consecutiveStrategyWeeks: 0,
             lastStrategyId: c.tacticId,
           };
@@ -2024,9 +2047,12 @@ export function App() {
           : outfield.slice(0, 11).map((p) => p.id);
         const xiSet = new Set(nextXI);
         const nextBench = allIds.filter((id) => !xiSet.has(id));
+        const aiCaps = pickDefaultClubCaptains(allIds, aiRes.players);
 
         balancedClubs[c.id] = {
           ...c,
+          captainId: aiCaps.captainId,
+          viceCaptainId: aiCaps.viceCaptainId,
           startingXI: nextXI,
           bench: nextBench,
           consecutiveStrategyWeeks: 0,
@@ -2066,6 +2092,11 @@ export function App() {
     <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       <TopHeader
         state={state}
+        autoSaveSummary={saveSummaries.autoSave}
+        manualSlotSummaries={saveSummaries.manualSlots}
+        onSaveToManualSlot={handleSaveToManualSlot}
+        onLoadFromSlot={handleLoadFromSlot}
+        onDeleteManualSlot={handleDeleteManualSlot}
         onExportSave={handleExportSave}
         onImportSave={handleImportSave}
         onResetGame={handleResetGame}
@@ -2110,6 +2141,8 @@ export function App() {
             formations={state.formations}
             strategies={state.strategies}
             candidateClubIds={state.gachaClubCandidateIds}
+            continueSaveSummary={continueSaveSummary}
+            onContinueCareer={handleContinueCareer}
             onDrawGachaClubs={handleDrawGachaClubs}
             onSelectClub={handleSelectClub}
           />
@@ -2187,10 +2220,10 @@ export function App() {
               </div>
             )}
 
-            {/* Clean 3-Tab Dashboard Bar */}
+            {/* Clean 4-Tab Dashboard Bar */}
             <nav
               aria-label="Navigasi Dasbor"
-              className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:inline-grid sm:w-auto sm:min-w-[360px]"
+              className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:inline-grid sm:w-auto sm:grid-cols-4 sm:min-w-[520px]"
             >
               <button
                 type="button"
@@ -2230,6 +2263,19 @@ export function App() {
                 <Trophy className="h-4 w-4 shrink-0" />
                 <span>Liga</span>
               </button>
+
+              <button
+                type="button"
+                onClick={() => setActiveTab('HALL_OF_FAME')}
+                className={`inline-flex min-h-[42px] items-center justify-center gap-2 whitespace-nowrap rounded-xl px-4 text-xs sm:text-sm font-bold transition-colors ${
+                  activeTab === 'HALL_OF_FAME'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-300 hover:bg-slate-800 hover:text-amber-300'
+                }`}
+              >
+                <Crown className="h-4 w-4 shrink-0" />
+                <span>Hall of Fame</span>
+              </button>
             </nav>
 
             {activeTab === 'TACTICS' && (
@@ -2242,8 +2288,11 @@ export function App() {
                 quantumMatrix={state.quantumMatrix}
                 unlockedFormationIds={state.unlockedFormationIds}
                 unlockedStrategyIds={state.unlockedStrategyIds}
+                lastWeekResults={state.lastWeekResults}
                 onChangeFormation={handleChangeFormation}
                 onChangeStrategy={handleChangeStrategy}
+                onSetCaptain={handleSetCaptain}
+                onSetViceCaptain={handleSetViceCaptain}
                 onSwapPlayers={handleSwapPlayers}
                 onAutoArrangeBestXI={handleAutoArrangeBestXI}
               />
@@ -2254,6 +2303,11 @@ export function App() {
                 currentWeek={state.currentWeek}
                 gamerClubId={gamerClub.id}
                 clubs={state.clubs}
+                players={state.players}
+                coaches={state.coaches}
+                formations={state.formations}
+                strategies={state.strategies}
+                quantumMatrix={state.quantumMatrix}
                 fixtures={state.fixtures}
                 lastWeekResults={state.lastWeekResults}
                 onSimulateCurrentWeek={handleSimulateCurrentWeek}
@@ -2265,7 +2319,19 @@ export function App() {
               <StandingsStatsTab
                 clubs={state.clubs}
                 players={state.players}
+                coaches={state.coaches}
+                formations={state.formations}
+                strategies={state.strategies}
                 gamerClubId={gamerClub.id}
+              />
+            )}
+
+            {activeTab === 'HALL_OF_FAME' && (
+              <HallOfFameTab
+                currentSeason={state.season}
+                gamerClubId={gamerClub.id}
+                clubs={state.clubs}
+                leagueHistory={state.leagueHistory}
               />
             )}
           </div>

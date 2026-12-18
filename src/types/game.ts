@@ -12,20 +12,35 @@ import {
 import {
   ClubState,
   Fixture,
+  LeagueHistoryState,
   OffseasonPreparationState,
   AiTransferLog,
 } from '../engine/seasonEngine';
 
 export type GameScreen = 'SETUP' | 'INITIAL_DRAFT' | 'DASHBOARD' | 'OFFSEASON';
-export type DashboardTab = 'TACTICS' | 'SCHEDULE' | 'STANDINGS';
+export type DashboardTab = 'TACTICS' | 'SCHEDULE' | 'STANDINGS' | 'HALL_OF_FAME';
 export type OffseasonStage = 'AWARDS_REPORT' | 'REGEN_DRAFT' | 'TRANSFER_MARKET';
 
 export type PreSeasonStage = 1 | 2 | 3 | 4 | 5;
 
+export interface SaveSlotSummary {
+  slotKey: string;
+  slotIndex: number; // 0 = auto, 1..3 = manual
+  clubId: string;
+  clubName: string;
+  shortName: string;
+  season: number;
+  currentWeek: number;
+  screen: GameScreen;
+  rank: number | null;
+  avgOvr: number;
+  savedAt: string;
+}
+
 export interface DraftSlot {
-  slotIndex: number; // 0..15
+  slotIndex: number; // 0..22
   pos: PositionCode;
-  isStarter: boolean; // true for 0..10, false for 11..15
+  isStarter: boolean; // true for 0..10, false for 11..22
   playerId: string | null;
 }
 
@@ -49,7 +64,7 @@ export interface InitialDraftState {
   // Stage 4: Strategy Gacha (4 drawn, pick 2)
   strategyCandidateIds: string[];
   selectedStrategyIds: string[];
-  // Stage 5: 16-slot Player Gacha (2 clubs drawn per slot)
+  // Stage 5: 23-slot Player Gacha (2 clubs drawn per slot)
   unassignedGamerOriginPool: Player[];
   draftSlots: DraftSlot[];
   activeSlotIndex: number;
@@ -109,4 +124,5 @@ export interface GameState {
   offseasonRookieCandidates: Player[];
   offseasonAiRegensDistributed: boolean;
   lastAiTransferLogs: AiTransferLog[];
+  leagueHistory: LeagueHistoryState;
 }

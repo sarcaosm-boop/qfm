@@ -1,14 +1,17 @@
 // src/components/StandingsStatsTab.tsx
 
 import React, { useMemo, useState } from 'react';
-import { Award, Shield, Sparkles, Swords } from 'lucide-react';
-import { Player } from '../engine/quantumEngine';
+import { Award, ChevronRight, Shield, Sparkles, Swords, X } from 'lucide-react';
+import { Coach, Formation, Player, Strategy } from '../engine/quantumEngine';
 import { ClubState, computeLeagueStandings } from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
 
 interface StandingsStatsTabProps {
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
+  coaches?: Record<string, Coach>;
+  formations?: Record<string, Formation>;
+  strategies?: Record<string, Strategy>;
   gamerClubId: string;
 }
 
@@ -17,10 +20,14 @@ type StatLeaderFilter = 'GOALS' | 'ASSISTS' | 'GOALKEEPERS' | 'DUELS';
 export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
   clubs,
   players,
+  coaches,
+  formations,
+  strategies,
   gamerClubId,
 }) => {
   const [statLeaderTab, setStatLeaderTab] =
     useState<StatLeaderFilter>('GOALS');
+  const [selectedClubId, setSelectedClubId] = useState<string | null>(null);
 
   const standings = useMemo(() => computeLeagueStandings(clubs), [clubs]);
 
@@ -98,14 +105,38 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
     [activePlayers]
   );
 
+  const selectedClub = selectedClubId ? clubs[selectedClubId] : null;
+  const selectedClubStanding = selectedClubId
+    ? standings.find((s) => s.clubId === selectedClubId)
+    : null;
+  const selectedClubSquad = useMemo(() => {
+    if (!selectedClub) return [];
+    const starters = selectedClub.startingXI
+      .map((id) => players[id])
+      .filter((p): p is Player => Boolean(p))
+      .map((p) => ({ p, role: 'XI' as const }));
+    const xiIds = new Set(selectedClub.startingXI);
+    const bench = selectedClub.bench
+      .filter((id) => !xiIds.has(id))
+      .map((id) => players[id])
+      .filter((p): p is Player => Boolean(p))
+      .map((p) => ({ p, role: 'Cad' as const }));
+    return [...starters, ...bench];
+  }, [selectedClub, players]);
+
   return (
     <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
       {/* Compact 20-Club Standings Table */}
       <div className="overflow-hidden rounded-2xl border border-slate-800 bg-slate-900/90 lg:col-span-7">
         <div className="flex items-center justify-between border-b border-slate-800 px-4 py-3.5 sm:px-5">
-          <h2 className="font-display text-base font-bold text-slate-100">
-            Klasemen Liga
-          </h2>
+          <div>
+            <h2 className="font-display text-base font-bold text-slate-100">
+              Klasemen Liga
+            </h2>
+            <p className="text-[11px] text-slate-400">
+              Ketuk nama klub untuk melihat detail skuad &amp; statistik pemain
+            </p>
+          </div>
           <span className="text-xs text-slate-400">20 Klub</span>
         </div>
 
@@ -135,11 +166,12 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
               return (
                 <tr
                   key={row.clubId}
-                  className={
+                  onClick={() => setSelectedClubId(row.clubId)}
+                  className={`cursor-pointer transition-colors ${
                     row.isGamer
-                      ? 'bg-emerald-500/15'
-                      : 'hover:bg-slate-800/40'
-                  }
+                      ? 'bg-emerald-500/15 hover:bg-emerald-500/25'
+                      : 'hover:bg-slate-800/50'
+                  }`}
                 >
                   <td
                     className={`px-3 py-2.5 text-center font-mono font-bold tabular-nums ${rankColor}`}
@@ -147,21 +179,24 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                     {row.rank}
                   </td>
                   <td className="px-2 py-2.5">
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <ClubBadge
-                        clubId={row.clubId}
-                        shortName={row.shortName}
-                        size="sm"
-                      />
-                      <span
-                        className={`truncate font-medium ${
-                          row.isGamer
-                            ? 'font-bold text-emerald-300'
-                            : 'text-slate-100'
-                        }`}
-                      >
-                        {row.clubName}
-                      </span>
+                    <div className="flex min-w-0 items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <ClubBadge
+                          clubId={row.clubId}
+                          shortName={row.shortName}
+                          size="sm"
+                        />
+                        <span
+                          className={`truncate font-medium ${
+                            row.isGamer
+                              ? 'font-bold text-emerald-300'
+                              : 'text-slate-100'
+                          }`}
+                        >
+                          {row.clubName}
+                        </span>
+                      </div>
+                      <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-600" />
                     </div>
                   </td>
                   <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
@@ -315,6 +350,290 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
           </div>
         </div>
       </div>
+
+      {/* Modal Detail Skuad & Statistik Klub (AI & Gamer) */}
+      {selectedClub && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setSelectedClubId(null)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-t-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl sm:p-6 space-y-4"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <ClubBadge
+                  clubId={selectedClub.id}
+                  shortName={selectedClub.shortName}
+                  size="lg"
+                />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate font-display text-lg font-bold text-slate-100">
+                      {selectedClub.name}
+                    </h2>
+                    {selectedClub.isGamer && (
+                      <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-bold text-emerald-300">
+                        Klub Anda
+                      </span>
+                    )}
+                    {selectedClubStanding && (
+                      <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] font-semibold text-amber-300">
+                        Peringkat #{selectedClubStanding.rank} ·{' '}
+                        {selectedClubStanding.pts} Poin
+                      </span>
+                    )}
+                  </div>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {coaches?.[selectedClub.coachId]
+                      ? `Pelatih: ${coaches[selectedClub.coachId].name} (${coaches[selectedClub.coachId].rating}) · `
+                      : ''}
+                    {formations?.[selectedClub.formationId]
+                      ? `${formations[selectedClub.formationId].name} · `
+                      : ''}
+                    {strategies?.[selectedClub.tacticId]
+                      ? strategies[selectedClub.tacticId].name
+                      : ''}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setSelectedClubId(null)}
+                aria-label="Tutup Detail Klub"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-center text-xs sm:grid-cols-6">
+              <div>
+                <div className="text-[10px] text-slate-500">Main</div>
+                <div className="font-mono font-bold text-slate-100">
+                  {selectedClub.stats.played}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">M / S / K</div>
+                <div className="font-mono font-bold text-slate-100">
+                  {selectedClub.stats.won}/{selectedClub.stats.drawn}/
+                  {selectedClub.stats.lost}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Gol (GM-GK)</div>
+                <div className="font-mono font-bold text-slate-100">
+                  {selectedClub.stats.gf}-{selectedClub.stats.ga}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Kapten (C)</div>
+                <div className="truncate font-semibold text-amber-300">
+                  {selectedClub.captainId
+                    ? players[selectedClub.captainId]?.name ?? '-'
+                    : '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Wakil (VC)</div>
+                <div className="truncate font-semibold text-sky-300">
+                  {selectedClub.viceCaptainId
+                    ? players[selectedClub.viceCaptainId]?.name ?? '-'
+                    : '-'}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10px] text-slate-500">Skuad &amp; Trofi</div>
+                <div className="font-mono font-bold text-emerald-300">
+                  {selectedClubSquad.length} Pmn · 🏆{' '}
+                  {selectedClub.trophyCabinet?.length ?? 0}
+                </div>
+              </div>
+            </div>
+
+            {selectedClub.trophyCabinet &&
+              selectedClub.trophyCabinet.length > 0 && (
+                <div className="flex flex-wrap items-center gap-1.5 rounded-xl border border-amber-500/30 bg-amber-950/20 px-3 py-2 text-[11px]">
+                  <span className="font-bold text-amber-300">Lemari Trofi:</span>
+                  {selectedClub.trophyCabinet.map((t, idx) => (
+                    <span
+                      key={`club-trophy-${idx}`}
+                      className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-amber-200"
+                    >
+                      🏆 M{t.season} {t.label}
+                    </span>
+                  ))}
+                </div>
+              )}
+
+            <div className="overflow-hidden rounded-xl border border-slate-800 bg-slate-950/70">
+              <div className="overflow-x-auto">
+                <table className="w-full border-collapse text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-slate-800 bg-slate-950 text-[11px] font-semibold text-slate-400">
+                      <th className="px-3 py-2.5">Pemain</th>
+                      <th className="px-2 py-2.5 text-center">Pos</th>
+                      <th className="px-2 py-2.5 text-right">Umur</th>
+                      <th className="px-2 py-2.5 text-right">OVR</th>
+                      <th className="px-2 py-2.5 text-right">Apps</th>
+                      <th className="px-2 py-2.5 text-right">Menit</th>
+                      <th className="px-2 py-2.5 text-right">Gol</th>
+                      <th className="px-2 py-2.5 text-right">Assist</th>
+                      <th className="px-2 py-2.5 text-right">CS / Save</th>
+                      <th className="px-2 py-2.5 text-center">K / M</th>
+                      <th className="px-2 py-2.5 text-right">Mrl</th>
+                      <th className="px-3 py-2.5 text-right">Rating</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-800/70">
+                    {selectedClubSquad.map(({ p, role }) => {
+                      const isCap = selectedClub.captainId === p.id;
+                      const isVice = selectedClub.viceCaptainId === p.id;
+                      const ovrDelta = p.seasonOvrDelta ?? 0;
+                      const avgRating =
+                        p.seasonApps > 0
+                          ? (
+                              (p.seasonRatingSum ?? p.seasonApps * 6.0) /
+                              p.seasonApps
+                            ).toFixed(2)
+                          : '-';
+                      const avgNum =
+                        p.seasonApps > 0
+                          ? (p.seasonRatingSum ?? p.seasonApps * 6.0) /
+                            p.seasonApps
+                          : 0;
+                      const ratingCls =
+                        p.seasonApps === 0
+                          ? 'text-slate-500'
+                          : avgNum >= 7.5
+                            ? 'text-emerald-300 font-bold'
+                            : avgNum >= 6.7
+                              ? 'text-sky-300 font-semibold'
+                              : avgNum >= 6.0
+                                ? 'text-slate-200'
+                                : 'text-rose-300';
+
+                      return (
+                        <tr
+                          key={`club-modal-${p.id}`}
+                          className="hover:bg-slate-800/40"
+                        >
+                          <td className="px-3 py-2">
+                            <div className="flex min-w-[160px] items-center gap-1.5">
+                              <span
+                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  role === 'XI'
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-slate-800 text-slate-400'
+                                }`}
+                              >
+                                {role}
+                              </span>
+                              <span className="truncate font-semibold text-slate-100">
+                                {p.name}
+                              </span>
+                              {isCap && (
+                                <span className="rounded bg-amber-400 px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none text-slate-950">
+                                  C
+                                </span>
+                              )}
+                              {isVice && (
+                                <span className="rounded bg-sky-400 px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none text-slate-950">
+                                  VC
+                                </span>
+                              )}
+                            </div>
+                          </td>
+                          <td className="px-2 py-2 text-center font-mono text-slate-300">
+                            {p.primaryPos}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-400 tabular-nums">
+                            {p.age}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono tabular-nums">
+                            <span className="font-bold text-amber-300">
+                              {p.baseOvr}
+                            </span>
+                            {ovrDelta !== 0 && (
+                              <span
+                                className={`ml-1 rounded px-1 py-0.5 text-[10px] font-bold ${
+                                  ovrDelta > 0
+                                    ? 'bg-emerald-500/20 text-emerald-300'
+                                    : 'bg-rose-500/20 text-rose-300'
+                                }`}
+                              >
+                                {ovrDelta > 0 ? `+${ovrDelta}` : ovrDelta}
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-200 tabular-nums">
+                            {p.seasonApps}
+                            {(p.seasonSubsOn ?? 0) > 0 && (
+                              <span className="ml-0.5 text-[10px] text-slate-400">
+                                ({p.seasonSubsOn})
+                              </span>
+                            )}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-300 tabular-nums">
+                            {p.seasonMinutes ?? 0}&apos;
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono font-bold text-slate-100 tabular-nums">
+                            {p.seasonGoals}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-emerald-300 tabular-nums">
+                            {p.seasonAssists}
+                          </td>
+                          <td className="px-2 py-2 text-right font-mono text-slate-300 tabular-nums">
+                            {p.primaryPos === 'GK'
+                              ? `${p.seasonCleanSheets} / ${p.seasonSaves}`
+                              : '-'}
+                          </td>
+                          <td className="px-2 py-2 text-center font-mono text-slate-300 tabular-nums">
+                            <span className="text-amber-300">
+                              {p.seasonYellowCards ?? p.yellowCards}
+                            </span>
+                            <span className="text-slate-600"> / </span>
+                            <span className="text-rose-400">
+                              {p.seasonRedCards}
+                            </span>
+                          </td>
+                          <td
+                            className={`px-2 py-2 text-right font-mono font-semibold tabular-nums ${
+                              (p.morale ?? 68) >= 78
+                                ? 'text-emerald-300'
+                                : (p.morale ?? 68) >= 58
+                                  ? 'text-slate-300'
+                                  : 'text-rose-300'
+                            }`}
+                          >
+                            {p.morale ?? 68}
+                          </td>
+                          <td
+                            className={`px-3 py-2 text-right font-mono tabular-nums ${ratingCls}`}
+                          >
+                            {avgRating}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => setSelectedClubId(null)}
+              className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+            >
+              Tutup Detail Klub
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
+

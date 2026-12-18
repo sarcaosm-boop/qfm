@@ -365,6 +365,177 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
             ))}
           </div>
 
+          {/* Penghargaan Posisi, U-23 & Manajer Terbaik */}
+          {offseasonState.awards.defenderOfSeason && (
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  title: 'Defender of the Season',
+                  name: offseasonState.awards.defenderOfSeason.playerName,
+                  sub: `${offseasonState.awards.defenderOfSeason.clubName} · ${offseasonState.awards.defenderOfSeason.primaryPos}`,
+                  stat: offseasonState.awards.defenderOfSeason.secondaryStatText,
+                  cls: 'text-emerald-300',
+                },
+                {
+                  title: 'Midfielder of the Season',
+                  name: offseasonState.awards.midfielderOfSeason.playerName,
+                  sub: `${offseasonState.awards.midfielderOfSeason.clubName} · ${offseasonState.awards.midfielderOfSeason.primaryPos}`,
+                  stat: offseasonState.awards.midfielderOfSeason.secondaryStatText,
+                  cls: 'text-sky-300',
+                },
+                {
+                  title: 'Young Player (U-23)',
+                  name: offseasonState.awards.youngPlayerOfSeason.playerName,
+                  sub: `${offseasonState.awards.youngPlayerOfSeason.clubName} · ${offseasonState.awards.youngPlayerOfSeason.primaryPos}`,
+                  stat: offseasonState.awards.youngPlayerOfSeason.secondaryStatText,
+                  cls: 'text-amber-300',
+                },
+                {
+                  title: 'Manager of the Season',
+                  name: offseasonState.awards.managerOfSeason.coachName,
+                  sub: `${offseasonState.awards.managerOfSeason.clubName} · Rating ${offseasonState.awards.managerOfSeason.rating}`,
+                  stat: offseasonState.awards.managerOfSeason.detail,
+                  cls: 'text-violet-300',
+                },
+              ].map((item) => (
+                <div
+                  key={item.title}
+                  className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-1.5"
+                >
+                  <div className={`text-[11px] font-bold ${item.cls}`}>
+                    {item.title}
+                  </div>
+                  <div className="truncate font-display text-sm font-bold text-slate-50">
+                    {item.name}
+                  </div>
+                  <div className="truncate text-[11px] text-slate-400">
+                    {item.sub}
+                  </div>
+                  <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200">
+                    {item.stat}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* Penghargaan Klub & Team of the Season (Best XI) */}
+          {offseasonState.awards.clubAwards && (
+            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center gap-2">
+                  <Trophy className="h-4 w-4 text-amber-400" />
+                  <h2 className="font-display text-sm font-bold text-slate-100">
+                    Penghargaan Klub Musim Ini
+                  </h2>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
+                  {[
+                    {
+                      label: '🏆 Juara Liga',
+                      item: offseasonState.awards.clubAwards.champion,
+                      highlight: true,
+                    },
+                    {
+                      label: '🥈 Runner-Up',
+                      item: offseasonState.awards.clubAwards.runnerUp,
+                    },
+                    {
+                      label: '⚔️ Serangan Terbaik',
+                      item: offseasonState.awards.clubAwards.bestAttack,
+                    },
+                    {
+                      label: '🛡️ Pertahanan Terbaik',
+                      item: offseasonState.awards.clubAwards.bestDefense,
+                    },
+                    {
+                      label: '🤝 Fair Play Award',
+                      item: offseasonState.awards.clubAwards.fairPlay,
+                    },
+                    {
+                      label: '🚀 Kejutan Musim Ini',
+                      item: offseasonState.awards.clubAwards.overachiever,
+                    },
+                  ].map((ca) => (
+                    <div
+                      key={ca.label}
+                      className={`rounded-xl border p-3 ${
+                        ca.highlight
+                          ? 'border-amber-500/45 bg-amber-950/25'
+                          : 'border-slate-800/80 bg-slate-950/60'
+                      }`}
+                    >
+                      <div className="text-[11px] font-bold text-amber-300">
+                        {ca.label}
+                      </div>
+                      <div className="mt-1 flex items-center gap-2">
+                        <ClubBadge
+                          clubId={ca.item.clubId}
+                          shortName={ca.item.shortName}
+                          size="sm"
+                        />
+                        <span className="truncate font-bold text-slate-100">
+                          {ca.item.clubName}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        {ca.item.metricText}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-xs">
+                  <span className="font-bold text-emerald-300">Zona Top 4: </span>
+                  <span className="text-slate-300">
+                    {offseasonState.awards.clubAwards.topFour
+                      .map((c, idx) => `#${idx + 1} ${c.clubName}`)
+                      .join(' · ')}
+                  </span>
+                </div>
+              </div>
+
+              {/* Team of the Season (Best XI) */}
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Sparkles className="h-4 w-4 text-emerald-400" />
+                    <h2 className="font-display text-sm font-bold text-slate-100">
+                      Team of the Season (Best XI)
+                    </h2>
+                  </div>
+                  <span className="font-mono text-[11px] text-slate-400">
+                    1 GK · 4 DEF · 3 MID · 3 FWD
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-xs">
+                  {offseasonState.awards.teamOfTheSeason.map((slot) => (
+                    <div
+                      key={`tots-${slot.playerId}`}
+                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/65 px-2.5 py-1.5"
+                    >
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="w-8 shrink-0 rounded bg-slate-800 py-0.5 text-center font-mono text-[10px] font-bold text-emerald-300">
+                          {slot.primaryPos}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="truncate font-semibold text-slate-100">
+                            {slot.playerName}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {slot.shortName} · {slot.statSummary}
+                          </div>
+                        </div>
+                      </div>
+                      <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-300 tabular-nums">
+                        {slot.avgRating.toFixed(2)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Ballon d'Or Top 5 & CP Bonus */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">

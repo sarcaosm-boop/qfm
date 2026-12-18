@@ -1,0 +1,2289 @@
+Perbarui file `src/engine/quantumEngine.ts` persis sesuai kode di bawah ini untuk menerapkan sistem Man of the Match berbasis peran, hukum kekekalan gol & tembakan ke gawang, narasi kaya per gol, probabilitas penalti & gol bunuh diri, serta keterhubungan menyeluruh antar-variabel:
+
+```typescript
+// src/engine/quantumEngine.ts
+
+export type PositionCode =
+  | 'GK'
+  | 'CB'
+  | 'LB'
+  | 'RB'
+  | 'CDM'
+  | 'CM'
+  | 'CAM'
+  | 'LW'
+  | 'RW'
+  | 'CF'
+  | 'ST';
+
+export type PitchZone =
+  | 'GK'
+  | 'DEF_LEFT'
+  | 'DEF_CENTER'
+  | 'DEF_RIGHT'
+  | 'MID_CENTER'
+  | 'ATT_LEFT'
+  | 'ATT_CENTER'
+  | 'ATT_RIGHT';
+
+export type GoalProcessType =
+  | 'OPEN_PLAY'
+  | 'COUNTER_ATTACK'
+  | 'HEADER_CROSS'
+  | 'SET_PIECE'
+  | 'PENALTY'
+  | 'OWN_GOAL'
+  | 'QUANTUM_TUNNEL';
+
+export interface CareerAwards {
+  goldenBoot: number;
+  goldenGlove: number;
+  ballonDor: number;
+  playmaker?: number;
+}
+
+export interface Player {
+  id: string;
+  name: string;
+  age: number;
+  nationality: string;
+  originClubId: string;
+  currentClubId: string;
+  primaryPos: PositionCode;
+  secondaryPos: PositionCode | null;
+  baseOvr: number;
+  form: number; // -4.0 s.d. +4.0 (Proses Ornstein-Uhlenbeck)
+  stamina: number; // 0 - 100
+  yellowCards: number;
+  suspendedWeeks: number;
+  injuryWeeks: number;
+  seasonApps: number;
+  seasonGoals: number;
+  seasonAssists: number;
+  seasonCleanSheets: number;
+  seasonConceded: number;
+  seasonSaves: number;
+  seasonKeyDuelsWon: number;
+  seasonMotmCount: number;
+  seasonRedCards: number;
+  seasonH2hDeltaSum: number;
+  careerAwards: CareerAwards;
+}
+
+export interface Coach {
+  id: string;
+  name: string;
+  nationality: string;
+  age: number;
+  rating: number;
+  preferredFormations: string[];
+  preferredTactic: string;
+}
+
+export interface FormationSlot {
+  slotIndex: number;
+  pos: PositionCode;
+  zone: PitchZone;
+  x: number;
+  y: number;
+}
+
+export interface Formation {
+  id: string;
+  name: string;
+  category: 'Attacking' | 'Balanced' | 'Control' | 'Defensive' | string;
+  hasWingPresence: boolean;
+  slots: FormationSlot[];
+}
+
+export interface StrategyQuantumParams {
+  basePhaseRad: number;
+  tunnelKappa: number;
+  fermiTemp: number;
+}
+
+export interface Strategy {
+  id: string;
+  name: string;
+  description: string;
+  staminaDrain: number;
+  wingZoneBonus: number;
+  strongAgainst: string[];
+  weakAgainst: string[];
+  idealFormations: string[];
+  quantumParams: StrategyQuantumParams;
+}
+
+export interface QuantumMatrix {
+  description?: string;
+  coachAlignmentPhaseShift: {
+    fullMatch: number;
+    partialMatch: number;
+    mismatch: number;
+  };
+  formationTacticHarmonyShift: {
+    idealFormation: number;
+    standardFormation: number;
+    wingPlayWithoutWingPenalty: number;
+  };
+  phaseDiffMatrix: Record<string, Record<string, number>>;
+}
+
+export interface ClubSetup {
+  id: string;
+  name: string;
+  shortName: string;
+  coach: Coach;
+  formation: Formation;
+  strategy: Strategy;
+  startingXI: Player[];
+  consecutiveStrategyWeeks?: number;
+}
+
+export interface EvaluatedPlayerSlot {
+  player: Player;
+  slotIndex: number;
+  assignedPos: PositionCode;
+  zone: PitchZone;
+  positionMultiplier: number;
+  staminaMultiplier: number;
+  synergyBonus: number;
+  formBonus: number;
+  effectiveOvr: number;
+  h2hDelta: number;
+  matchRating: number; // 5.0 - 10.0
+  isCaptain: boolean;
+}
+
+export interface ZoneDuelSummary {
+  zoneName: 'MIDFIELD' | 'LEFT_FLANK' | 'RIGHT_FLANK' | 'PENALTY_BOX';
+  homeScore: number;
+  awayScore: number;
+  delta: number;
+}
+
+export interface GoalEvent {
+  minute: number;
+  teamId: string;
+  scorerId: string;
+  scorerName: string;
+  assistId?: string;
+  assistName?: string;
+  assistType?: string;
+  goalType: GoalProcessType;
+  isPenalty: boolean;
+  isOwnGoal: boolean;
+  isQuantumTunneling: boolean;
+  scoreAfterGoal: string;
+  narrative: string;
+}
+
+export interface DisciplineInjuryEvent {
+  playerId: string;
+  playerName: string;
+  teamId: string;
+  type: 'YELLOW_CARD' | 'RED_CARD' | 'INJURY';
+  injuryWeeks?: number;
+  suspendedNextWeek: boolean;
+}
+
+export interface TeamMatchStatistics {
+  possession: number;
+  shots: number;
+  shotsOnTarget: number;
+  bigChances: number;
+  saves: number;
+  corners: number;
+  fouls: number;
+  offsides: number;
+  yellowCards: number;
+  redCards: number;
+  passAccuracy: number;
+}
+
+export interface MatchNarrative {
+  headline: string;
+  summary: string;
+  tacticalNote: string;
+  highlights: string[];
+}
+
+export interface MatchSimulationResult {
+  homeClubId: string;
+  awayClubId: string;
+  homeGoals: number;
+  awayGoals: number;
+  outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN';
+  bornProbabilities: {
+    pHome: number;
+    pDraw: number;
+    pAway: number;
+  };
+  interferenceCosine: number;
+  effectivePhaseRad: number;
+  decoherenceFactor: number;
+  zoneDuels: ZoneDuelSummary[];
+  goals: GoalEvent[];
+  events: DisciplineInjuryEvent[];
+  homeEvaluatedXI: EvaluatedPlayerSlot[];
+  awayEvaluatedXI: EvaluatedPlayerSlot[];
+  playerStaminaLoss: Record<string, number>;
+  playerStaminaRecovery: Record<string, number>;
+  playerNextForm: Record<string, number>;
+  homeGkSaves: number;
+  awayGkSaves: number;
+  matchStats: {
+    home: TeamMatchStatistics;
+    away: TeamMatchStatistics;
+  };
+  motmPlayerId: string;
+  motmPlayerName: string;
+  motmRating: number;
+  narrative: MatchNarrative;
+  staminaDrainApplied: {
+    home: number;
+    away: number;
+  };
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+function safeExp(exponent: number): number {
+  return Math.exp(clamp(exponent, -50, 50));
+}
+
+function average(nums: number[]): number {
+  if (nums.length === 0) return 60;
+  return nums.reduce((acc, v) => acc + v, 0) / nums.length;
+}
+
+function pickRandom<T>(items: T[]): T {
+  return items[Math.floor(Math.random() * items.length)];
+}
+
+function sampleGaussian(stdDev = 1): number {
+  const u1 = Math.max(1e-6, Math.random());
+  const u2 = Math.random();
+  const z0 = Math.sqrt(-2.0 * Math.log(u1)) * Math.cos(2.0 * Math.PI * u2);
+  return z0 * stdDev;
+}
+
+export function evaluateStartingXI(
+  players: Player[],
+  formation: Formation
+): EvaluatedPlayerSlot[] {
+  const normalizedXI: Player[] = [...players];
+  while (normalizedXI.length < 11) {
+    const idx = normalizedXI.length;
+    const targetSlot = formation.slots[idx];
+    normalizedXI.push({
+      id: `academy_standin_${idx}`,
+      name: `Academy Stand-In #${idx + 1}`,
+      age: 18,
+      nationality: 'Local',
+      originClubId: 'academy',
+      currentClubId: 'academy',
+      primaryPos: targetSlot ? targetSlot.pos : 'CM',
+      secondaryPos: null,
+      baseOvr: 55,
+      form: 0,
+      stamina: 100,
+      yellowCards: 0,
+      suspendedWeeks: 0,
+      injuryWeeks: 0,
+      seasonApps: 0,
+      seasonGoals: 0,
+      seasonAssists: 0,
+      seasonCleanSheets: 0,
+      seasonConceded: 0,
+      seasonSaves: 0,
+      seasonKeyDuelsWon: 0,
+      seasonMotmCount: 0,
+      seasonRedCards: 0,
+      seasonH2hDeltaSum: 0,
+      careerAwards: { goldenBoot: 0, goldenGlove: 0, ballonDor: 0, playmaker: 0 },
+    });
+  }
+
+  // Tentukan Kapten Tim berdasarkan kombinasi OVR dasar dan pengalaman usia
+  let captainIdx = 0;
+  let bestLeaderScore = -1;
+  normalizedXI.forEach((p, i) => {
+    const leaderScore = p.baseOvr + p.age * 0.35 + (p.originClubId === 'academy' ? -20 : 0);
+    if (leaderScore > bestLeaderScore) {
+      bestLeaderScore = leaderScore;
+      captainIdx = i;
+    }
+  });
+
+  return formation.slots.map((slot, idx) => {
+    const player = normalizedXI[idx];
+    const assignedPos = slot.pos;
+
+    let positionMultiplier = 0.6;
+    if (player.primaryPos === assignedPos) {
+      positionMultiplier = 1.0;
+    } else if (player.secondaryPos === assignedPos) {
+      positionMultiplier = 0.9;
+    }
+
+    const staminaMultiplier = 0.5 + 0.5 * (clamp(player.stamina, 0, 100) / 100);
+
+    let sameClubCount = 0;
+    let sameNationCount = 0;
+    for (let j = 0; j < 11; j++) {
+      if (j === idx) continue;
+      const teammate = normalizedXI[j];
+      if (
+        player.originClubId !== 'academy' &&
+        teammate.originClubId === player.originClubId
+      ) {
+        sameClubCount++;
+      }
+      if (
+        player.nationality !== 'Local' &&
+        teammate.nationality === player.nationality
+      ) {
+        sameNationCount++;
+      }
+    }
+
+    const clubSynergy = Math.min(6, sameClubCount * 2);
+    const nationSynergy = Math.min(3, sameNationCount * 1);
+    const synergyBonus = clubSynergy + nationSynergy;
+    const formBonus = clamp(player.form ?? 0, -4, 4);
+    const isCaptain = idx === captainIdx;
+    const captainAura = isCaptain ? 1.2 : 0;
+
+    const effectiveOvr =
+      player.baseOvr * positionMultiplier * staminaMultiplier +
+      synergyBonus +
+      formBonus +
+      captainAura;
+
+    return {
+      player,
+      slotIndex: slot.slotIndex,
+      assignedPos,
+      zone: slot.zone,
+      positionMultiplier,
+      staminaMultiplier,
+      synergyBonus,
+      formBonus,
+      effectiveOvr,
+      h2hDelta: 0,
+      matchRating: 6.3,
+      isCaptain,
+    };
+  });
+}
+
+export function evaluateTacticalTriangle(
+  coach: Coach,
+  formation: Formation,
+  strategy: Strategy,
+  quantumMatrix: QuantumMatrix
+): {
+  effectiveCoachRating: number;
+  coachMultiplier: number;
+  phaseShiftRad: number;
+} {
+  const formationMatchesCoach = coach.preferredFormations.includes(formation.id);
+  const tacticMatchesCoach = coach.preferredTactic === strategy.id;
+
+  let coachMultiplier = 0.8;
+  let coachPhaseShift = quantumMatrix.coachAlignmentPhaseShift.mismatch;
+
+  if (formationMatchesCoach && tacticMatchesCoach) {
+    coachMultiplier = 1.0;
+    coachPhaseShift = quantumMatrix.coachAlignmentPhaseShift.fullMatch;
+  } else if (formationMatchesCoach || tacticMatchesCoach) {
+    coachMultiplier = 0.9;
+    coachPhaseShift = quantumMatrix.coachAlignmentPhaseShift.partialMatch;
+  }
+
+  const isIdealFormation = strategy.idealFormations.includes(formation.id);
+  let harmonyShift = isIdealFormation
+    ? quantumMatrix.formationTacticHarmonyShift.idealFormation
+    : quantumMatrix.formationTacticHarmonyShift.standardFormation;
+
+  if (strategy.id === 'wing_play' && !formation.hasWingPresence) {
+    harmonyShift +=
+      quantumMatrix.formationTacticHarmonyShift.wingPlayWithoutWingPenalty;
+  }
+
+  return {
+    effectiveCoachRating: coach.rating * coachMultiplier,
+    coachMultiplier,
+    phaseShiftRad: coachPhaseShift + harmonyShift,
+  };
+}
+
+export function computeFourZoneDuels(
+  homeXI: EvaluatedPlayerSlot[],
+  awayXI: EvaluatedPlayerSlot[],
+  homeFormation: Formation,
+  awayFormation: Formation,
+  homeStrategy: Strategy,
+  awayStrategy: Strategy,
+  homeCoachMultiplier: number,
+  awayCoachMultiplier: number,
+  homeAdvantage = 1.05
+): {
+  duels: ZoneDuelSummary[];
+  homeWeightedRating: number;
+  awayWeightedRating: number;
+  homeAttackVsAwayDefDelta: number;
+  awayAttackVsHomeDefDelta: number;
+  leftFlankHomeNet: number;
+  leftFlankAwayNet: number;
+  rightFlankHomeNet: number;
+  rightFlankAwayNet: number;
+} {
+  const getZoneAvg = (xi: EvaluatedPlayerSlot[], zones: PitchZone[]): number => {
+    const matched = xi.filter((s) => zones.includes(s.zone));
+    if (matched.length > 0) {
+      return average(matched.map((s) => s.effectiveOvr));
+    }
+    const midFallback = xi.filter((s) => s.zone === 'MID_CENTER');
+    return midFallback.length > 0
+      ? average(midFallback.map((s) => s.effectiveOvr)) * 0.85
+      : 65;
+  };
+
+  const hDiscipline = 0.6 + 0.4 * homeCoachMultiplier;
+  const aDiscipline = 0.6 + 0.4 * awayCoachMultiplier;
+
+  const hWingBonus = homeFormation.hasWingPresence ? 1 + homeStrategy.wingZoneBonus : 1;
+  const aWingBonus = awayFormation.hasWingPresence ? 1 + awayStrategy.wingZoneBonus : 1;
+
+  const hMid = getZoneAvg(homeXI, ['MID_CENTER']) * hDiscipline * homeAdvantage;
+  const aMid = getZoneAvg(awayXI, ['MID_CENTER']) * aDiscipline;
+  const midDelta = hMid - aMid;
+
+  const hAttLeft = getZoneAvg(homeXI, ['ATT_LEFT']) * hWingBonus * hDiscipline * homeAdvantage;
+  const aDefRight = getZoneAvg(awayXI, ['DEF_RIGHT']) * aDiscipline;
+  const aAttRight = getZoneAvg(awayXI, ['ATT_RIGHT']) * aWingBonus * aDiscipline;
+  const hDefLeft = getZoneAvg(homeXI, ['DEF_LEFT']) * hDiscipline * homeAdvantage;
+
+  const leftFlankHomeNet = hAttLeft - aDefRight;
+  const leftFlankAwayNet = aAttRight - hDefLeft;
+  const leftFlankDelta = (leftFlankHomeNet - leftFlankAwayNet) / 2;
+
+  const hAttRight = getZoneAvg(homeXI, ['ATT_RIGHT']) * hWingBonus * hDiscipline * homeAdvantage;
+  const aDefLeft = getZoneAvg(awayXI, ['DEF_LEFT']) * aDiscipline;
+  const aAttLeft = getZoneAvg(awayXI, ['ATT_LEFT']) * aWingBonus * aDiscipline;
+  const hDefRight = getZoneAvg(homeXI, ['DEF_RIGHT']) * hDiscipline * homeAdvantage;
+
+  const rightFlankHomeNet = hAttRight - aDefLeft;
+  const rightFlankAwayNet = aAttLeft - hDefRight;
+  const rightFlankDelta = (rightFlankHomeNet - rightFlankAwayNet) / 2;
+
+  const hAttCenter = getZoneAvg(homeXI, ['ATT_CENTER']) * hDiscipline * homeAdvantage;
+  const aBoxDef =
+    (getZoneAvg(awayXI, ['DEF_CENTER']) * 0.65 + getZoneAvg(awayXI, ['GK']) * 0.35) *
+    aDiscipline;
+
+  const aAttCenter = getZoneAvg(awayXI, ['ATT_CENTER']) * aDiscipline;
+  const hBoxDef =
+    (getZoneAvg(homeXI, ['DEF_CENTER']) * 0.65 + getZoneAvg(homeXI, ['GK']) * 0.35) *
+    hDiscipline *
+    homeAdvantage;
+
+  const homeBoxAttackNet = hAttCenter - aBoxDef;
+  const awayBoxAttackNet = aAttCenter - hBoxDef;
+  const boxDelta = (homeBoxAttackNet - awayBoxAttackNet) / 2;
+
+  for (const slot of homeXI) {
+    if (slot.zone === 'MID_CENTER') slot.h2hDelta = midDelta;
+    else if (slot.zone === 'ATT_LEFT') slot.h2hDelta = leftFlankHomeNet;
+    else if (slot.zone === 'DEF_LEFT') slot.h2hDelta = -leftFlankAwayNet;
+    else if (slot.zone === 'ATT_RIGHT') slot.h2hDelta = rightFlankHomeNet;
+    else if (slot.zone === 'DEF_RIGHT') slot.h2hDelta = -rightFlankAwayNet;
+    else if (slot.zone === 'ATT_CENTER') slot.h2hDelta = homeBoxAttackNet;
+    else slot.h2hDelta = -awayBoxAttackNet;
+  }
+
+  for (const slot of awayXI) {
+    if (slot.zone === 'MID_CENTER') slot.h2hDelta = -midDelta;
+    else if (slot.zone === 'ATT_LEFT') slot.h2hDelta = rightFlankAwayNet;
+    else if (slot.zone === 'DEF_LEFT') slot.h2hDelta = -rightFlankHomeNet;
+    else if (slot.zone === 'ATT_RIGHT') slot.h2hDelta = leftFlankAwayNet;
+    else if (slot.zone === 'DEF_RIGHT') slot.h2hDelta = -leftFlankHomeNet;
+    else if (slot.zone === 'ATT_CENTER') slot.h2hDelta = awayBoxAttackNet;
+    else slot.h2hDelta = -homeBoxAttackNet;
+  }
+
+  const homeWeightedRating =
+    hMid * 0.35 +
+    ((hAttCenter + hBoxDef) / 2) * 0.35 +
+    ((hAttLeft + hDefLeft) / 2) * 0.15 +
+    ((hAttRight + hDefRight) / 2) * 0.15;
+
+  const awayWeightedRating =
+    aMid * 0.35 +
+    ((aAttCenter + aBoxDef) / 2) * 0.35 +
+    ((aAttLeft + aDefLeft) / 2) * 0.15 +
+    ((aAttRight + aDefRight) / 2) * 0.15;
+
+  return {
+    duels: [
+      { zoneName: 'MIDFIELD', homeScore: hMid, awayScore: aMid, delta: midDelta },
+      {
+        zoneName: 'LEFT_FLANK',
+        homeScore: (hAttLeft + hDefLeft) / 2,
+        awayScore: (aAttRight + aDefRight) / 2,
+        delta: leftFlankDelta,
+      },
+      {
+        zoneName: 'RIGHT_FLANK',
+        homeScore: (hAttRight + hDefRight) / 2,
+        awayScore: (aAttLeft + aDefLeft) / 2,
+        delta: rightFlankDelta,
+      },
+      {
+        zoneName: 'PENALTY_BOX',
+        homeScore: (hAttCenter + hBoxDef) / 2,
+        awayScore: (aAttCenter + aBoxDef) / 2,
+        delta: boxDelta,
+      },
+    ],
+    homeWeightedRating,
+    awayWeightedRating,
+    homeAttackVsAwayDefDelta: homeBoxAttackNet,
+    awayAttackVsHomeDefDelta: awayBoxAttackNet,
+    leftFlankHomeNet,
+    leftFlankAwayNet,
+    rightFlankHomeNet,
+    rightFlankAwayNet,
+  };
+}
+
+export function computeTacticalDecoherence(
+  homeStreak: number,
+  awayStreak: number
+): number {
+  const gammaMin = 0.4;
+  const tauD = 5.0;
+  const gammaH = gammaMin + (1 - gammaMin) * safeExp(-Math.max(0, homeStreak) / tauD);
+  const gammaA = gammaMin + (1 - gammaMin) * safeExp(-Math.max(0, awayStreak) / tauD);
+  return Math.sqrt(gammaH * gammaA);
+}
+
+export function collapseMatchOutcome(
+  homeWeightedRating: number,
+  awayWeightedRating: number,
+  phaseDiffRad: number,
+  decoherenceFactor = 1.0
+): {
+  outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN';
+  probabilities: { pHome: number; pDraw: number; pAway: number };
+  interferenceCosine: number;
+} {
+  const rH = homeWeightedRating / 100;
+  const rA = awayWeightedRating / 100;
+  const interferenceCosine = Math.cos(phaseDiffRad) * decoherenceFactor;
+
+  const ampHomeSq = Math.max(
+    0.04,
+    Math.pow(rH, 2.2) + 0.18 * rH * rA * interferenceCosine
+  );
+  const ampAwaySq = Math.max(
+    0.04,
+    Math.pow(rA, 2.2) - 0.18 * rH * rA * interferenceCosine
+  );
+
+  const ratingGap = Math.abs(rH - rA);
+  const balanceFactor = 1 - clamp(ratingGap * 2.4, 0, 1);
+  const ampDrawSq = 0.26 * (0.35 + 0.65 * balanceFactor);
+
+  const Z = ampHomeSq + ampDrawSq + ampAwaySq;
+  const pHome = ampHomeSq / Z;
+  const pDraw = ampDrawSq / Z;
+  const pAway = ampAwaySq / Z;
+
+  const roll = Math.random();
+  let outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN' = 'AWAY_WIN';
+  if (roll < pHome) {
+    outcome = 'HOME_WIN';
+  } else if (roll < pHome + pDraw) {
+    outcome = 'DRAW';
+  }
+
+  return {
+    outcome,
+    probabilities: { pHome, pDraw, pAway },
+    interferenceCosine,
+  };
+}
+
+export function checkQuantumTunnelingGoal(
+  attackerOvr: number,
+  defenseGkOvr: number,
+  avgAttackStamina: number,
+  baseTunnelKappa: number
+): boolean {
+  const barrierDelta = Math.max(0, defenseGkOvr - attackerOvr);
+  const effectiveKappa = baseTunnelKappa * (2 - clamp(avgAttackStamina, 0, 100) / 100);
+  const tunnelProb = safeExp(-2 * effectiveKappa * barrierDelta);
+
+  return Math.random() < tunnelProb * 0.16;
+}
+
+function sampleHawkesGoalMinutes(totalGoals: number): number[] {
+  if (totalGoals <= 0) return [];
+  const minutes: number[] = [];
+  const alpha = 0.55;
+  const beta = 0.12;
+
+  for (let g = 0; g < totalGoals; g++) {
+    let acceptedMinute = Math.floor(Math.random() * 90) + 1;
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const candidate = Math.floor(Math.random() * 90) + 1;
+      const baseIntensity = candidate >= 75 ? 1.45 : candidate <= 15 ? 1.15 : 1.0;
+      let excitation = 0;
+      for (const prevT of minutes) {
+        if (candidate > prevT) {
+          excitation += alpha * safeExp(-beta * (candidate - prevT));
+        }
+      }
+      const lambdaT = baseIntensity + excitation;
+      if (Math.random() < lambdaT / 2.6) {
+        acceptedMinute = candidate;
+        break;
+      }
+    }
+    minutes.push(acceptedMinute);
+  }
+
+  return minutes.sort((a, b) => a - b);
+}
+
+export function selectQuantumGoalScorer(
+  evaluatedXI: EvaluatedPlayerSlot[],
+  fermiTemp: number
+): EvaluatedPlayerSlot {
+  const roleScoringMultiplier: Record<PositionCode, number> = {
+    ST: 1.0,
+    CF: 0.92,
+    LW: 0.68,
+    RW: 0.68,
+    CAM: 0.52,
+    CM: 0.22,
+    CDM: 0.09,
+    LB: 0.055,
+    RB: 0.055,
+    CB: 0.04,
+    GK: 0.0004,
+  };
+
+  const energies = evaluatedXI.map((slot) => {
+    const h2hBoost = clamp(slot.h2hDelta, -8, 12) * 0.22;
+    const staminaFactor = clamp(slot.player.stamina, 15, 100) / 100;
+    const ovrFactor = (slot.effectiveOvr - 70) * 0.06;
+    return -(staminaFactor * 3.0 + h2hBoost + ovrFactor);
+  });
+
+  const mu = average(energies);
+  const weights = evaluatedXI.map((slot, i) => {
+    const fermiOccupancy = 1 / (safeExp((energies[i] - mu) / fermiTemp) + 1);
+    const roleMult = roleScoringMultiplier[slot.assignedPos] ?? 0.15;
+    return fermiOccupancy * roleMult;
+  });
+
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  if (totalWeight <= 0) return evaluatedXI[evaluatedXI.length - 1];
+
+  let roll = Math.random() * totalWeight;
+  for (let i = 0; i < evaluatedXI.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) return evaluatedXI[i];
+  }
+  return evaluatedXI[evaluatedXI.length - 1];
+}
+
+function selectPenaltyTaker(evaluatedXI: EvaluatedPlayerSlot[]): EvaluatedPlayerSlot {
+  const rolePenaltyWeight: Record<PositionCode, number> = {
+    ST: 1.0,
+    CF: 0.95,
+    CAM: 0.85,
+    LW: 0.72,
+    RW: 0.72,
+    CM: 0.55,
+    CDM: 0.25,
+    LB: 0.18,
+    RB: 0.18,
+    CB: 0.12,
+    GK: 0.01,
+  };
+
+  let bestSlot = evaluatedXI[0];
+  let bestScore = -1;
+  for (const slot of evaluatedXI) {
+    const score =
+      (slot.effectiveOvr + slot.formBonus * 2 + (slot.isCaptain ? 3 : 0)) *
+      (rolePenaltyWeight[slot.assignedPos] ?? 0.2);
+    if (score > bestScore) {
+      bestScore = score;
+      bestSlot = slot;
+    }
+  }
+  return bestSlot;
+}
+
+function selectOwnGoalUnfortunateDefender(
+  defendingXI: EvaluatedPlayerSlot[]
+): EvaluatedPlayerSlot {
+  const candidates = defendingXI.filter((s) =>
+    ['CB', 'LB', 'RB', 'CDM'].includes(s.assignedPos)
+  );
+  const pool = candidates.length > 0 ? candidates : defendingXI.filter((s) => s.assignedPos !== 'GK');
+  const weights = pool.map((s) => {
+    const fatigueRisk = Math.max(0.2, (110 - s.player.stamina) / 40);
+    const duelLossRisk = s.h2hDelta < 0 ? Math.abs(s.h2hDelta) * 0.25 : 0.3;
+    return fatigueRisk + duelLossRisk;
+  });
+
+  const total = weights.reduce((a, b) => a + b, 0);
+  let roll = Math.random() * total;
+  for (let i = 0; i < pool.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) return pool[i];
+  }
+  return pool[0];
+}
+
+function selectQuantumAssistProvider(
+  evaluatedXI: EvaluatedPlayerSlot[],
+  scorerId: string,
+  fermiTemp: number
+): EvaluatedPlayerSlot | null {
+  if (Math.random() > 0.82) return null;
+
+  const candidates = evaluatedXI.filter((s) => s.player.id !== scorerId);
+  if (candidates.length === 0) return null;
+
+  const roleAssistMultiplier: Record<PositionCode, number> = {
+    CAM: 1.0,
+    LW: 0.82,
+    RW: 0.82,
+    CM: 0.72,
+    LB: 0.42,
+    RB: 0.42,
+    CF: 0.55,
+    ST: 0.35,
+    CDM: 0.32,
+    CB: 0.08,
+    GK: 0.015,
+  };
+
+  const energies = candidates.map((slot) => {
+    const h2hBoost = clamp(slot.h2hDelta, -8, 12) * 0.2;
+    const ovrFactor = (slot.effectiveOvr - 70) * 0.06;
+    return -(h2hBoost + ovrFactor);
+  });
+
+  const mu = average(energies);
+  const weights = candidates.map((slot, i) => {
+    const fermiOccupancy = 1 / (safeExp((energies[i] - mu) / fermiTemp) + 1);
+    const roleMult = roleAssistMultiplier[slot.assignedPos] ?? 0.2;
+    return fermiOccupancy * roleMult;
+  });
+
+  const totalWeight = weights.reduce((acc, w) => acc + w, 0);
+  if (totalWeight <= 0) return null;
+
+  let roll = Math.random() * totalWeight;
+  for (let i = 0; i < candidates.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) return candidates[i];
+  }
+  return candidates[0];
+}
+
+function determineGoalProcessAndNarrative(params: {
+  minute: number;
+  scoringClub: ClubSetup;
+  defendingClub: ClubSetup;
+  scorerSlot: EvaluatedPlayerSlot;
+  assistSlot: EvaluatedPlayerSlot | null;
+  isQuantumTunneling: boolean;
+  isPenalty: boolean;
+  isOwnGoal: boolean;
+  scoreAfterGoal: string;
+  prevHomeGoals: number;
+  prevAwayGoals: number;
+  newHomeGoals: number;
+  newAwayGoals: number;
+  isHomeScoring: boolean;
+}): {
+  goalType: GoalProcessType;
+  assistType?: string;
+  narrative: string;
+} {
+  const {
+    minute,
+    scoringClub,
+    defendingClub,
+    scorerSlot,
+    assistSlot,
+    isQuantumTunneling,
+    isPenalty,
+    isOwnGoal,
+    scoreAfterGoal,
+    prevHomeGoals,
+    prevAwayGoals,
+    newHomeGoals,
+    newAwayGoals,
+    isHomeScoring,
+  } = params;
+
+  const scorerName = scorerSlot.player.name;
+  const assistName = assistSlot?.player.name;
+
+  // Konteks situasi skor setelah gol tercipta
+  const totalNew = newHomeGoals + newAwayGoals;
+  const teamNew = isHomeScoring ? newHomeGoals : newAwayGoals;
+  const oppNew = isHomeScoring ? newAwayGoals : newHomeGoals;
+  const teamPrev = isHomeScoring ? prevHomeGoals : prevAwayGoals;
+  const oppPrev = isHomeScoring ? prevAwayGoals : prevHomeGoals;
+
+  let scoreContext = `mengubah skor menjadi ${scoreAfterGoal}`;
+  if (totalNew === 1) {
+    scoreContext = `memecah kebuntuan dan membawa ${scoringClub.shortName} unggul ${scoreAfterGoal}`;
+  } else if (teamNew === oppNew) {
+    scoreContext = `menyamakan kedudukan menjadi ${scoreAfterGoal}`;
+  } else if (teamPrev === oppPrev && teamNew > oppNew) {
+    scoreContext = `membalikkan keadaan sekaligus membawa ${scoringClub.shortName} memimpin ${scoreAfterGoal}`;
+  } else if (teamNew - oppNew >= 2) {
+    scoreContext = `memperlebar keunggulan ${scoringClub.shortName} menjadi ${scoreAfterGoal}`;
+  }
+
+  const timeTag =
+    minute <= 10
+      ? `Gol kilat di menit ${minute}'!`
+      : minute >= 88
+      ? `Drama menit akhir (${minute}')!`
+      : `Menit ${minute}':`;
+
+  // 1. Gol Bunuh Diri
+  if (isOwnGoal) {
+    const ogTemplates = [
+      `${timeTag} Petaka bagi ${defendingClub.name}! Bermaksud memotong umpan silang mendatar di depan gawang, ${scorerName} justru mengarahkan bola ke gawangnya sendiri dan ${scoreContext}.`,
+      `${timeTag} Kesalahan antisipasi di kotak penalti membuat sapuan ${scorerName} berbelok tajam mengecoh kiper ${defendingClub.shortName}, gol bunuh diri yang ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'OWN_GOAL',
+      assistType: 'Tekanan Kotak Penalti',
+      narrative: pickRandom(ogTemplates),
+    };
+  }
+
+  // 2. Gol Penalti
+  if (isPenalty) {
+    const foulContext = assistName
+      ? `Hadiah penalti didapat usai ${assistName} dijatuhkan di kotak terlarang.`
+      : `Wasit menunjuk titik putih setelah pelanggaran bek ${defendingClub.shortName} di area penalti.`;
+    const penTemplates = [
+      `${timeTag} ${foulContext} ${scorerName} maju sebagai algojo dan melepaskan tembakan terukur ke sudut gawang, ${scoreContext}.`,
+      `${timeTag} Eksekusi penalti dingin dari ${scorerName} berhasil mengecoh kiper ${defendingClub.shortName} ke arah berlawanan dan ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'PENALTY',
+      assistType: assistName ? 'Dilanggar di Kotak Penalti' : 'Eksekusi Titik Putih',
+      narrative: pickRandom(penTemplates),
+    };
+  }
+
+  // 3. Gol Kejutan (Quantum Tunneling)
+  if (isQuantumTunneling) {
+    const qtTemplates = [
+      `${timeTag} Spekulasi luar biasa! Tanpa ruang tembak ideal, ${scorerName} melepaskan sepakan keras jarak jauh yang menembus rapatnya blokade ${defendingClub.shortName} dan ${scoreContext}.`,
+      `${timeTag} Momen magis dari sudut sempit! ${scorerName}${assistName ? ` menerima sodoran ${assistName} lalu` : ''} menaklukkan kiper ${defendingClub.shortName} lewat tembakan tak terduga yang ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'QUANTUM_TUNNEL',
+      assistType: assistName ? 'Sodoran Ruang Sempit' : 'Aksi Individu Spekulatif',
+      narrative: pickRandom(qtTemplates),
+    };
+  }
+
+  // 4. Bola Mati (Bek mencetak gol)
+  if (['CB', 'LB', 'RB'].includes(scorerSlot.assignedPos)) {
+    const spTemplates = [
+      `${timeTag} Skema bola mati berjalan sempurna! ${assistName ? `Sepak pojok terukur ${assistName}` : 'Umpan tendangan bebas ke tiang jauh'} disambut tandukan keras ${scorerName} yang ${scoreContext}.`,
+      `${timeTag} Memenangi duel udara di tengah kemelut depan gawang ${defendingClub.shortName}, ${scorerName} menyambar bola mati dan ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'SET_PIECE',
+      assistType: 'Bola Mati / Sepak Pojok',
+      narrative: pickRandom(spTemplates),
+    };
+  }
+
+  // 5. Umpan Silang & Sundulan (Wing Play / Assist dari Sayap)
+  if (
+    scoringClub.strategy.id === 'wing_play' ||
+    assistSlot?.zone === 'ATT_LEFT' ||
+    assistSlot?.zone === 'ATT_RIGHT'
+  ) {
+    const crossTemplates = [
+      `${timeTag} Akselerasi dari sektor sayap membuka ruang! ${assistName ? `${assistName} mengirim umpan silang akurat yang` : 'Umpan lambung ke jantung pertahanan'} dituntaskan ${scorerName} dengan penyelesaian tajam, ${scoreContext}.`,
+      `${timeTag} Serangan sisi lapangan ${scoringClub.shortName} membuahkan hasil setelah ${scorerName} lepas dari kawalan bek ${defendingClub.shortName} menyambut umpan silang${assistName ? ` ${assistName}` : ''} dan ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'HEADER_CROSS',
+      assistType: 'Umpan Silang Sayap',
+      narrative: pickRandom(crossTemplates),
+    };
+  }
+
+  // 6. Serangan Balik Kilat
+  if (scoringClub.strategy.id === 'counter_attack' || scoringClub.strategy.id === 'long_ball') {
+    const caTemplates = [
+      `${timeTag} Transisi serangan balik super cepat! Memanfaatkan garis pertahanan ${defendingClub.shortName} yang terbuka, ${assistName ? `${assistName} melepas umpan terobosan jauh kepada ${scorerName} yang` : `${scorerName} berlari menembus ruang kosong dan`} menaklukkan kiper lawan, ${scoreContext}.`,
+      `${timeTag} Dari tekanan lawan berbalik menjadi petaka: ${scorerName}${assistName ? ` menuntaskan umpan vertikal ${assistName} lewat` : ' melancarkan'} penyelesaian klinis satu lawan satu yang ${scoreContext}.`,
+    ];
+    return {
+      goalType: 'COUNTER_ATTACK',
+      assistType: 'Umpan Vertikal Transisi',
+      narrative: pickRandom(caTemplates),
+    };
+  }
+
+  // 7. Kombinasi Permainan Terbuka (Open Play)
+  const opTemplates = [
+    `${timeTag} Aliran bola rapi di lini tengah membongkar pertahanan ${defendingClub.shortName}. ${assistName ? `Kombinasi satu-dua dengan ${assistName} memanjakan ${scorerName}` : `${scorerName} menemukan celah di kotak penalti`} untuk melepaskan tembakan mendatar yang ${scoreContext}.`,
+    `${timeTag} Kerja sama apik antar-lini ${scoringClub.shortName} diakhiri dengan sepakan terarah ${scorerName}${assistName ? ` usai menerima umpan matang ${assistName}` : ''}, ${scoreContext}.`,
+  ];
+  return {
+    goalType: 'OPEN_PLAY',
+    assistType: assistName ? 'Umpan Terobosan' : 'Penyelesaian Kotak Penalti',
+    narrative: pickRandom(opTemplates),
+  };
+}
+
+function computeOrnsteinUhlenbeckNextForm(
+  slot: EvaluatedPlayerSlot,
+  matchRating: number
+): number {
+  const currentForm = clamp(slot.player.form ?? 0, -4, 4);
+  const theta = 0.28;
+  const sigma = 0.45;
+  const gaussianNoise = sampleGaussian(0.55);
+
+  const ratingDelta = (matchRating - 6.4) * 0.42;
+  const nextForm =
+    currentForm + theta * (0 - currentForm) + ratingDelta + sigma * gaussianNoise;
+
+  return Number(clamp(nextForm, -4.0, 4.0).toFixed(2));
+}
+
+export function evaluateQuantumDisciplineAndInjuries(
+  evaluatedXI: EvaluatedPlayerSlot[],
+  teamId: string,
+  strategy: Strategy
+): DisciplineInjuryEvent[] {
+  const events: DisciplineInjuryEvent[] = [];
+  const temp = strategy.quantumParams.fermiTemp;
+
+  for (const slot of evaluatedXI) {
+    const p = slot.player;
+    if (p.originClubId === 'academy') continue;
+
+    const fatigue = 100 - clamp(p.stamina, 0, 100);
+    const duelPressure = slot.h2hDelta < -2 ? Math.abs(slot.h2hDelta) * 0.8 : 0;
+
+    const injuryOccupancy = 1 / (safeExp((62 - (fatigue + duelPressure)) / (temp * 6)) + 1);
+    const injuryProb = injuryOccupancy * 0.095;
+
+    if (Math.random() < injuryProb) {
+      const weeks = Math.floor(Math.random() * 2) + 1;
+      events.push({
+        playerId: p.id,
+        playerName: p.name,
+        teamId,
+        type: 'INJURY',
+        injuryWeeks: weeks,
+        suspendedNextWeek: false,
+      });
+    }
+
+    const aggroEnergy = 68 - (fatigue * 0.35 + duelPressure * 0.9 + (temp - 1) * 14);
+    const cardOccupancy = 1 / (safeExp(aggroEnergy / 12) + 1);
+
+    if (Math.random() < cardOccupancy * 0.2) {
+      if (Math.random() < 0.065) {
+        events.push({
+          playerId: p.id,
+          playerName: p.name,
+          teamId,
+          type: 'RED_CARD',
+          suspendedNextWeek: true,
+        });
+      } else {
+        const willSuspend = (p.yellowCards + 1) % 5 === 0;
+        events.push({
+          playerId: p.id,
+          playerName: p.name,
+          teamId,
+          type: 'YELLOW_CARD',
+          suspendedNextWeek: willSuspend,
+        });
+      }
+    }
+  }
+
+  return events;
+}
+
+function computeConditionalStaminaBalance(
+  evaluatedXI: EvaluatedPlayerSlot[],
+  strategy: Strategy,
+  lossMap: Record<string, number>,
+  recoveryMap: Record<string, number>
+): void {
+  const randomFatigueProb = clamp(0.05 + strategy.staminaDrain / 160, 0.08, 0.16);
+
+  for (const slot of evaluatedXI) {
+    if (slot.player.originClubId === 'academy') continue;
+
+    let loss = 0;
+
+    if (slot.h2hDelta <= -5.5) {
+      const deficit = Math.abs(slot.h2hDelta) - 5.5;
+      loss += Math.round(clamp(5 + deficit * 1.15, 5, 13));
+    }
+
+    if (Math.random() < randomFatigueProb) {
+      loss += Math.floor(Math.random() * 4) + 3;
+    }
+
+    if (loss > 0) {
+      const clampedLoss = clamp(loss, 1, 16);
+      lossMap[slot.player.id] = clampedLoss;
+      recoveryMap[slot.player.id] = 0;
+    } else {
+      const gain = Math.floor(Math.random() * 5) + 5;
+      lossMap[slot.player.id] = -gain;
+      recoveryMap[slot.player.id] = gain;
+    }
+  }
+}
+
+// ============================================================================
+// SISTEMATIKA STATISTIK ORGANIK & HUBUNGAN RELASIONAL ANTAR-VARIABEL
+// ============================================================================
+
+const STRATEGY_POSSESSION_BIAS: Record<string, number> = {
+  tiki_taka: 9.5,
+  total_football: 7.5,
+  overload_midfield: 6.5,
+  gegenpressing: 4.5,
+  high_line_offside: 3.0,
+  wing_play: 1.5,
+  long_ball: -4.5,
+  counter_attack: -6.5,
+  catenaccio: -8.0,
+  park_the_bus: -10.5,
+};
+
+const STRATEGY_DIRECTNESS_BONUS: Record<string, number> = {
+  gegenpressing: 2.2,
+  total_football: 2.0,
+  counter_attack: 2.8,
+  wing_play: 1.8,
+  long_ball: 1.6,
+  tiki_taka: 0.6,
+  overload_midfield: 0.9,
+  high_line_offside: 1.4,
+  catenaccio: -1.4,
+  park_the_bus: -2.2,
+};
+
+const STRATEGY_OFFSIDE_TRAP_BIAS: Record<string, number> = {
+  high_line_offside: 3.8,
+  gegenpressing: 2.1,
+  total_football: 1.8,
+  tiki_taka: 1.3,
+  overload_midfield: 0.9,
+  wing_play: 0.6,
+  counter_attack: -0.4,
+  long_ball: -0.5,
+  catenaccio: -1.6,
+  park_the_bus: -2.2,
+};
+
+interface PreliminaryTeamFlow {
+  possession: number;
+  shots: number;
+  shotsOnTarget: number;
+  passAccuracy: number;
+  fouls: number;
+  offsides: number;
+  yellowCards: number;
+  redCards: number;
+  boxAttackNet: number;
+  flankNetSum: number;
+  avgSynergy: number;
+  oppGkOvr: number;
+}
+
+function computePreliminaryMatchFlow(params: {
+  home: ClubSetup;
+  away: ClubSetup;
+  homeEvaluatedXI: EvaluatedPlayerSlot[];
+  awayEvaluatedXI: EvaluatedPlayerSlot[];
+  homeCoachMultiplier: number;
+  awayCoachMultiplier: number;
+  interferenceCosine: number;
+  h2h: {
+    duels: ZoneDuelSummary[];
+    homeAttackVsAwayDefDelta: number;
+    awayAttackVsHomeDefDelta: number;
+    leftFlankHomeNet: number;
+    leftFlankAwayNet: number;
+    rightFlankHomeNet: number;
+    rightFlankAwayNet: number;
+  };
+  events: DisciplineInjuryEvent[];
+}): {
+  home: PreliminaryTeamFlow;
+  away: PreliminaryTeamFlow;
+} {
+  const {
+    home,
+    away,
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    homeCoachMultiplier,
+    awayCoachMultiplier,
+    interferenceCosine,
+    h2h,
+    events,
+  } = params;
+
+  const homeYellowCards = events.filter(
+    (e) => e.teamId === home.id && e.type === 'YELLOW_CARD'
+  ).length;
+  const awayYellowCards = events.filter(
+    (e) => e.teamId === away.id && e.type === 'YELLOW_CARD'
+  ).length;
+  const homeRedCards = events.filter(
+    (e) => e.teamId === home.id && e.type === 'RED_CARD'
+  ).length;
+  const awayRedCards = events.filter(
+    (e) => e.teamId === away.id && e.type === 'RED_CARD'
+  ).length;
+
+  // 1. Penguasaan Bola (terhubung dengan duel lini tengah, formasi, strategi, pelatih, fase kuantum, & kartu merah)
+  const midDuel = h2h.duels.find((d) => d.zoneName === 'MIDFIELD');
+  const midDelta = midDuel ? midDuel.delta : 0;
+
+  const catBias = (cat: string) =>
+    cat === 'Control' ? 3.5 : cat === 'Attacking' ? 1.5 : cat === 'Defensive' ? -3.5 : 0;
+
+  const stratPossDiff =
+    (STRATEGY_POSSESSION_BIAS[home.strategy.id] ?? 0) -
+    (STRATEGY_POSSESSION_BIAS[away.strategy.id] ?? 0);
+  const formCatDiff =
+    catBias(home.formation.category) - catBias(away.formation.category);
+  const coachControlDiff = (homeCoachMultiplier - awayCoachMultiplier) * 12;
+  const phaseControlShift = interferenceCosine * 3.8;
+  const redCardPossPenalty = (awayRedCards - homeRedCards) * 8.0;
+
+  const rawHomePoss =
+    50 +
+    midDelta * 0.85 +
+    stratPossDiff * 0.65 +
+    formCatDiff +
+    coachControlDiff +
+    phaseControlShift +
+    redCardPossPenalty +
+    sampleGaussian(2.6);
+
+  const homePossession = Math.round(clamp(rawHomePoss, 25, 75));
+  const awayPossession = 100 - homePossession;
+
+  const buildFlow = (
+    xi: EvaluatedPlayerSlot[],
+    oppXi: EvaluatedPlayerSlot[],
+    club: ClubSetup,
+    oppClub: ClubSetup,
+    possession: number,
+    boxAttackNet: number,
+    flankNetSum: number,
+    ownYellowCards: number,
+    ownRedCards: number,
+    oppRedCards: number,
+    oppCoachMult: number
+  ): PreliminaryTeamFlow => {
+    const attSlots = xi.filter(
+      (s) => s.zone.startsWith('ATT') || s.assignedPos === 'CAM'
+    );
+    const midSlots = xi.filter((s) => s.zone === 'MID_CENTER');
+    const oppDefSlots = oppXi.filter(
+      (s) => s.zone.startsWith('DEF') || s.zone === 'GK'
+    );
+
+    const avgAttOvr = average(attSlots.map((s) => s.effectiveOvr));
+    const avgAttForm = average(attSlots.map((s) => s.formBonus));
+    const avgAttStamina = average(attSlots.map((s) => s.player.stamina));
+    const avgMidOvr = average(midSlots.map((s) => s.effectiveOvr));
+    const avgSynergy = average(xi.map((s) => s.synergyBonus));
+    const avgOppDefOvr = average(oppDefSlots.map((s) => s.effectiveOvr));
+    const oppGkSlot = oppXi.find((s) => s.assignedPos === 'GK') ?? oppXi[0];
+    const oppGkOvr = oppGkSlot?.effectiveOvr ?? 75;
+
+    // Total Tembakan (Shots)
+    const possChanceFactor = (possession - 50) * 0.14;
+    const zoneChanceFactor =
+      clamp(boxAttackNet, -14, 18) * 0.23 + clamp(flankNetSum, -18, 24) * 0.12;
+    const tempoFactor = (club.strategy.staminaDrain - 10) * 0.24;
+    const styleDirectness = STRATEGY_DIRECTNESS_BONUS[club.strategy.id] ?? 0;
+    const formShotBoost = avgAttForm * 0.45;
+    const manAdvantageMod = oppRedCards * 2.5 - ownRedCards * 2.8;
+
+    const expectedShots =
+      12.0 +
+      possChanceFactor +
+      zoneChanceFactor +
+      tempoFactor +
+      styleDirectness +
+      formShotBoost +
+      manAdvantageMod +
+      sampleGaussian(2.2);
+
+    const shots = Math.max(4, Math.round(clamp(expectedShots, 4, 28)));
+
+    // Tembakan Tepat Sasaran (Shots on Target) berbasis kualitas & stamina penyerang
+    const strikerAccuracyFactor =
+      (avgAttOvr - avgOppDefOvr) * 0.005 +
+      (avgAttStamina - 75) * 0.0018 +
+      avgAttForm * 0.015 +
+      avgSynergy * 0.004;
+
+    const onTargetRatio = clamp(
+      0.4 + strikerAccuracyFactor + sampleGaussian(0.055),
+      0.26,
+      0.64
+    );
+
+    const shotsOnTarget = clamp(Math.round(shots * onTargetRatio), 1, shots - 1);
+
+    // Akurasi Umpan
+    const stylePassMod =
+      club.strategy.id === 'tiki_taka'
+        ? 4.2
+        : club.strategy.id === 'total_football'
+        ? 2.8
+        : club.strategy.id === 'long_ball'
+        ? -5.2
+        : club.strategy.id === 'counter_attack'
+        ? -2.8
+        : 0;
+
+    const passAccuracy = Math.round(
+      clamp(
+        75 +
+          (possession - 50) * 0.32 +
+          (avgMidOvr - 75) * 0.28 +
+          avgSynergy * 0.55 +
+          stylePassMod +
+          sampleGaussian(1.4),
+        66,
+        95
+      )
+    );
+
+    // Pelanggaran
+    const lostDuelsCount = xi.filter((s) => s.h2hDelta < -2.0).length;
+    const avgTeamStamina = average(xi.map((s) => s.player.stamina));
+    const fatigueFoulMod = Math.max(0, 78 - avgTeamStamina) * 0.11;
+    const aggroFoulMod =
+      (club.strategy.quantumParams.fermiTemp - 1.0) * 7.5 +
+      (club.strategy.staminaDrain - 10) * 0.25;
+
+    const minFoulsFromCards = ownYellowCards * 2 + ownRedCards * 2 + 3;
+    const expectedFouls =
+      7.5 +
+      aggroFoulMod +
+      lostDuelsCount * 0.55 +
+      fatigueFoulMod +
+      sampleGaussian(1.8);
+
+    const fouls = Math.max(
+      minFoulsFromCards,
+      Math.round(clamp(expectedFouls, minFoulsFromCards, 24))
+    );
+
+    // Offside
+    const oppTrapBias = STRATEGY_OFFSIDE_TRAP_BIAS[oppClub.strategy.id] ?? 0;
+    const oppDisciplineFactor =
+      (avgOppDefOvr - 74) * 0.12 + (oppCoachMult - 0.85) * 4.5;
+    const ownVerticality =
+      club.strategy.id === 'counter_attack' || club.strategy.id === 'long_ball'
+        ? 1.1
+        : 0.3;
+
+    const expectedOffsides =
+      1.6 +
+      oppTrapBias +
+      oppDisciplineFactor +
+      ownVerticality +
+      sampleGaussian(0.95);
+
+    const offsides = Math.max(0, Math.round(clamp(expectedOffsides, 0, 10)));
+
+    return {
+      possession,
+      shots,
+      shotsOnTarget,
+      passAccuracy,
+      fouls,
+      offsides,
+      yellowCards: ownYellowCards,
+      redCards: ownRedCards,
+      boxAttackNet,
+      flankNetSum,
+      avgSynergy,
+      oppGkOvr,
+    };
+  };
+
+  return {
+    home: buildFlow(
+      homeEvaluatedXI,
+      awayEvaluatedXI,
+      home,
+      away,
+      homePossession,
+      h2h.homeAttackVsAwayDefDelta,
+      h2h.leftFlankHomeNet + h2h.rightFlankHomeNet,
+      homeYellowCards,
+      homeRedCards,
+      awayRedCards,
+      awayCoachMultiplier
+    ),
+    away: buildFlow(
+      awayEvaluatedXI,
+      homeEvaluatedXI,
+      away,
+      home,
+      awayPossession,
+      h2h.awayAttackVsHomeDefDelta,
+      h2h.leftFlankAwayNet + h2h.rightFlankAwayNet,
+      awayYellowCards,
+      awayRedCards,
+      homeRedCards,
+      homeCoachMultiplier
+    ),
+  };
+}
+
+function finalizeMatchStatisticsWithConservation(params: {
+  home: ClubSetup;
+  away: ClubSetup;
+  homeFlow: PreliminaryTeamFlow;
+  awayFlow: PreliminaryTeamFlow;
+  homeGoals: number;
+  awayGoals: number;
+  homeOwnGoalsFor: number;
+  awayOwnGoalsFor: number;
+  homePenalties: number;
+  awayPenalties: number;
+  homeTunnelGoals: number;
+  awayTunnelGoals: number;
+}): {
+  home: TeamMatchStatistics;
+  away: TeamMatchStatistics;
+} {
+  const {
+    home,
+    away,
+    homeFlow,
+    awayFlow,
+    homeGoals,
+    awayGoals,
+    homeOwnGoalsFor,
+    awayOwnGoalsFor,
+    homePenalties,
+    awayPenalties,
+    homeTunnelGoals,
+    awayTunnelGoals,
+  } = params;
+
+  const finalizeSide = (
+    club: ClubSetup,
+    flow: PreliminaryTeamFlow,
+    goalsScored: number,
+    oppGoalsScored: number,
+    ownGoalsBenefited: number,
+    penaltiesScored: number,
+    tunnelGoals: number
+  ) => {
+    // Jika tim tertinggal, ada tambahan tembakan urgensi di babak kedua
+    const chasingBoost = oppGoalsScored > goalsScored ? 2 : 0;
+
+    // Minimal penyelamatan organik yang dihadapi kiper lawan dari tembakan tepat sasaran non-gol
+    const nonOwnGoals = Math.max(0, goalsScored - ownGoalsBenefited);
+    const gkPresenceBonus = flow.oppGkOvr >= 82 ? 1 : 0;
+    const minSavesByOppGk = Math.max(1, Math.round(flow.shotsOnTarget * 0.55) + gkPresenceBonus);
+
+    // HUKUM KEKEKALAN: shotsOnTarget >= nonOwnGoals + saves DAN shotsOnTarget >= goalsScored
+    const shotsOnTarget = Math.max(
+      flow.shotsOnTarget,
+      nonOwnGoals + minSavesByOppGk,
+      goalsScored
+    );
+
+    // HUKUM KEKEKALAN: total shots selalu lebih besar dari shotsOnTarget secara realistis
+    const minWideOrBlocked = Math.max(2, Math.round(shotsOnTarget * 0.55));
+    const shots = Math.max(flow.shots + chasingBoost, shotsOnTarget + minWideOrBlocked);
+
+    const savedByOppGk = Math.max(0, shotsOnTarget - nonOwnGoals);
+
+    const expectedBigChances =
+      shotsOnTarget * 0.42 +
+      Math.max(0, flow.boxAttackNet) * 0.1 +
+      flow.avgSynergy * 0.06 +
+      penaltiesScored * 0.9 +
+      tunnelGoals * 0.75 +
+      sampleGaussian(0.5);
+
+    const bigChances = clamp(
+      Math.max(goalsScored, Math.round(expectedBigChances)),
+      goalsScored,
+      shots
+    );
+
+    const blockedOrWide = Math.max(0, shots - shotsOnTarget);
+    const wingPressFactor =
+      (club.formation.hasWingPresence ? 1.2 : 0) +
+      club.strategy.wingZoneBonus * 14 +
+      Math.max(0, flow.flankNetSum) * 0.13;
+
+    const expectedCorners =
+      blockedOrWide * 0.38 +
+      savedByOppGk * 0.25 +
+      wingPressFactor +
+      (flow.possession - 50) * 0.05 +
+      sampleGaussian(1.2);
+
+    const corners = Math.max(1, Math.round(clamp(expectedCorners, 1, 16)));
+
+    return {
+      shots,
+      shotsOnTarget,
+      savedByOppGk,
+      bigChances,
+      corners,
+    };
+  };
+
+  const hFinal = finalizeSide(
+    home,
+    homeFlow,
+    homeGoals,
+    awayGoals,
+    homeOwnGoalsFor,
+    homePenalties,
+    homeTunnelGoals
+  );
+
+  const aFinal = finalizeSide(
+    away,
+    awayFlow,
+    awayGoals,
+    homeGoals,
+    awayOwnGoalsFor,
+    awayPenalties,
+    awayTunnelGoals
+  );
+
+  return {
+    home: {
+      possession: homeFlow.possession,
+      shots: hFinal.shots,
+      shotsOnTarget: hFinal.shotsOnTarget,
+      bigChances: hFinal.bigChances,
+      saves: aFinal.savedByOppGk,
+      corners: hFinal.corners,
+      fouls: homeFlow.fouls,
+      offsides: homeFlow.offsides,
+      yellowCards: homeFlow.yellowCards,
+      redCards: homeFlow.redCards,
+      passAccuracy: homeFlow.passAccuracy,
+    },
+    away: {
+      possession: awayFlow.possession,
+      shots: aFinal.shots,
+      shotsOnTarget: aFinal.shotsOnTarget,
+      bigChances: aFinal.bigChances,
+      saves: hFinal.savedByOppGk,
+      corners: aFinal.corners,
+      fouls: awayFlow.fouls,
+      offsides: awayFlow.offsides,
+      yellowCards: awayFlow.yellowCards,
+      redCards: awayFlow.redCards,
+      passAccuracy: awayFlow.passAccuracy,
+    },
+  };
+}
+
+/**
+ * Sistem Man of the Match (MOTM) & Match Rating (5.0 - 10.0) berbasis peran objektif.
+ * Kiper hanya mendapat rating tinggi jika melakukan penyelamatan nyata di bawah tekanan,
+ * serta terhindar dari bias duel bek.
+ */
+function computePlayerMatchRatings(params: {
+  evaluatedXI: EvaluatedPlayerSlot[];
+  goals: GoalEvent[];
+  events: DisciplineInjuryEvent[];
+  teamId: string;
+  teamGoalsFor: number;
+  teamGoalsAgainst: number;
+  teamGkSaves: number;
+  teamPossession: number;
+  teamPassAccuracy: number;
+  teamBigChances: number;
+  teamWon: boolean;
+  teamDrew: boolean;
+}): void {
+  const {
+    evaluatedXI,
+    goals,
+    events,
+    teamId,
+    teamGoalsAgainst,
+    teamGkSaves,
+    teamPossession,
+    teamPassAccuracy,
+    teamBigChances,
+    teamWon,
+    teamDrew,
+  } = params;
+
+  for (const slot of evaluatedXI) {
+    const pid = slot.player.id;
+
+    const nonPenGoals = goals.filter(
+      (g) => g.teamId === teamId && g.scorerId === pid && !g.isOwnGoal && !g.isPenalty
+    ).length;
+    const penGoals = goals.filter(
+      (g) => g.teamId === teamId && g.scorerId === pid && g.isPenalty
+    ).length;
+    const ownGoals = goals.filter(
+      (g) => g.isOwnGoal && g.scorerId === pid
+    ).length;
+    const pAssists = goals.filter(
+      (g) => g.teamId === teamId && g.assistId === pid && !g.isOwnGoal
+    ).length;
+
+    const hasYellow = events.some(
+      (e) => e.playerId === pid && e.type === 'YELLOW_CARD'
+    );
+    const hasRed = events.some(
+      (e) => e.playerId === pid && e.type === 'RED_CARD'
+    );
+
+    let rating = 6.25;
+
+    if (slot.assignedPos === 'GK') {
+      // Kiper dinilai murni dari penyelamatan nyata, kebobolan, dan clean sheet di bawah tekanan
+      const savePoints = Math.min(2.6, teamGkSaves * 0.36);
+      const concededPenalty = teamGoalsAgainst * 0.56;
+      const cleanSheetBonus =
+        teamGoalsAgainst === 0 ? (teamGkSaves >= 3 ? 0.6 : 0.15) : 0;
+
+      rating =
+        6.0 +
+        savePoints -
+        concededPenalty +
+        cleanSheetBonus +
+        (teamWon ? 0.2 : 0) +
+        sampleGaussian(0.12);
+    } else if (['CB', 'LB', 'RB'].includes(slot.assignedPos)) {
+      const duelMod = clamp(slot.h2hDelta * 0.08, -0.75, 0.85);
+      const cleanSheetMod = teamGoalsAgainst === 0 ? 0.5 : -teamGoalsAgainst * 0.22;
+      rating =
+        6.25 +
+        duelMod +
+        cleanSheetMod +
+        nonPenGoals * 1.25 +
+        penGoals * 0.85 +
+        pAssists * 0.85 +
+        (teamWon ? 0.25 : teamDrew ? 0.05 : -0.15) +
+        sampleGaussian(0.15);
+    } else if (['CDM', 'CM', 'CAM'].includes(slot.assignedPos)) {
+      const duelMod = clamp(slot.h2hDelta * 0.09, -0.8, 0.95);
+      const distributionMod =
+        (teamPassAccuracy - 78) * 0.02 + (teamPossession - 50) * 0.012;
+      rating =
+        6.25 +
+        duelMod +
+        distributionMod +
+        nonPenGoals * 1.2 +
+        penGoals * 0.85 +
+        pAssists * 0.9 +
+        (teamWon ? 0.25 : teamDrew ? 0.05 : -0.15) +
+        sampleGaussian(0.15);
+    } else {
+      // Penyerang (ST, CF, LW, RW)
+      const duelMod = clamp(slot.h2hDelta * 0.075, -0.7, 0.85);
+      const wastedChancePenalty =
+        nonPenGoals + penGoals === 0 && teamBigChances >= 3 ? -0.22 : 0;
+      rating =
+        6.25 +
+        duelMod +
+        wastedChancePenalty +
+        nonPenGoals * 1.25 +
+        penGoals * 0.85 +
+        pAssists * 0.85 +
+        (teamWon ? 0.25 : teamDrew ? 0.05 : -0.15) +
+        sampleGaussian(0.15);
+    }
+
+    if (slot.isCaptain && (teamWon || teamDrew)) {
+      rating += 0.15;
+    }
+
+    if (ownGoals > 0) rating -= ownGoals * 1.45;
+    if (hasYellow) rating -= 0.35;
+    if (hasRed) rating -= 1.85;
+
+    slot.matchRating = Number(clamp(rating, 5.0, 10.0).toFixed(1));
+  }
+}
+
+function generateVariedMatchNarrative(
+  home: ClubSetup,
+  away: ClubSetup,
+  homeGoals: number,
+  awayGoals: number,
+  outcome: 'HOME_WIN' | 'DRAW' | 'AWAY_WIN',
+  interferenceCosine: number,
+  zoneDuels: ZoneDuelSummary[],
+  goals: GoalEvent[],
+  events: DisciplineInjuryEvent[],
+  motmName: string,
+  motmRating: number,
+  matchStats: { home: TeamMatchStatistics; away: TeamMatchStatistics }
+): MatchNarrative {
+  const goalDiff = Math.abs(homeGoals - awayGoals);
+  const winner = outcome === 'HOME_WIN' ? home : outcome === 'AWAY_WIN' ? away : null;
+  const loser = outcome === 'HOME_WIN' ? away : outcome === 'AWAY_WIN' ? home : null;
+
+  let headline = '';
+  if (outcome === 'DRAW') {
+    if (homeGoals === 0) {
+      headline = pickRandom([
+        `Pertahanan Baja! ${home.name} dan ${away.name} Berbagi Angka Tanpa Gol`,
+        `Buntu di Depan Gawang, Duel ${home.shortName} vs ${away.shortName} Berakhir Kacamata`,
+        `Disiplin Lini Belakang Redam Semua Peluang ${home.name} dan ${away.name}`,
+      ]);
+    } else if (homeGoals >= 3) {
+      headline = pickRandom([
+        `Hujan Gol! Drama ${homeGoals}-${awayGoals} Warnai Duel Sengit ${home.name} Kontra ${away.name}`,
+        `Adu Serang Terbuka Tanpa Henti, ${home.shortName} dan ${away.shortName} Imbang ${homeGoals}-${awayGoals}`,
+        `Laga Klasik Penuh Drama: ${home.name} dan ${away.name} Saling Balas Gol`,
+      ]);
+    } else {
+      headline = pickRandom([
+        `Sama Kuat! ${home.name} dan ${away.name} Harus Puas Bermain Imbang ${homeGoals}-${awayGoals}`,
+        `Duel Berimbang di Lapangan Tengah Berakhir ${homeGoals}-${awayGoals}`,
+        `Poin Terbagi Adil Usai Pertarungan Ketat ${home.shortName} Melawan ${away.shortName}`,
+      ]);
+    }
+  } else if (winner && loser) {
+    const winnerPoss =
+      outcome === 'HOME_WIN' ? matchStats.home.possession : matchStats.away.possession;
+
+    if (winnerPoss <= 41) {
+      headline = pickRandom([
+        `Serangan Balik Mematikan! ${winner.name} Tumbangkan ${loser.name} ${homeGoals}-${awayGoals} Meski Kalah Penguasaan Bola`,
+        `Efisiensi Tingkat Tinggi: ${winner.shortName} Curi Kemenangan ${homeGoals}-${awayGoals} dengan ${winnerPoss}% Penguasaan Bola`,
+      ]);
+    } else if (goalDiff >= 3) {
+      headline = pickRandom([
+        `Pesta Gol! ${winner.name} Tampil Digdaya Tumbangkan ${loser.name} ${homeGoals}-${awayGoals}`,
+        `Dominasi Total ${winner.name} Tak Terbendung Saat Melibas ${loser.name}`,
+        `${winner.shortName} Tunjukkan Kelasnya dengan Kemenangan Telak Atas ${loser.shortName}`,
+      ]);
+    } else if (outcome === 'AWAY_WIN') {
+      headline = pickRandom([
+        `Mencuri Poin Penuh! ${away.name} Bungkam Tuan Rumah ${home.name} ${homeGoals}-${awayGoals}`,
+        `Tampil Efektif di Kandang Lawan, ${away.name} Pulang dengan Kemenangan Penting`,
+        `Kejutan Tandang: ${away.shortName} Sukses Taklukkan Tekanan Publik ${home.shortName}`,
+      ]);
+    } else {
+      headline = pickRandom([
+        `${home.name} Amankan Tiga Poin Berharga Usai Tekuk ${away.name} ${homeGoals}-${awayGoals}`,
+        `Dukungan Kandang Bakar Semangat ${home.name} Tundukkan ${away.name}`,
+        `Kemenangan Tipis Nan Krusial Diraih ${home.shortName} Atas ${away.shortName}`,
+      ]);
+    }
+  }
+
+  const sortedZones = [...zoneDuels].sort((a, b) => Math.abs(b.delta) - Math.abs(a.delta));
+  const topZone = sortedZones[0];
+  const zoneLabelMap: Record<ZoneDuelSummary['zoneName'], string> = {
+    MIDFIELD: 'lini tengah',
+    LEFT_FLANK: 'sektor sayap kiri',
+    RIGHT_FLANK: 'sektor sayap kanan',
+    PENALTY_BOX: 'area kotak penalti',
+  };
+  const dominantTeamName = topZone.delta >= 0 ? home.name : away.name;
+  const zoneDesc = zoneLabelMap[topZone.zoneName];
+
+  const summary = pickRandom([
+    `${home.shortName} mencatatkan ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran), sementara ${away.shortName} membalas lewat ${matchStats.away.shots} percobaan peluang di laga yang dikuasai ${dominantTeamName} pada ${zoneDesc}.`,
+    `Pertandingan berlangsung intens dengan total ${matchStats.home.fouls + matchStats.away.fouls} pelanggaran dan ${matchStats.home.offsides + matchStats.away.offsides} jebakan offside, di mana ${dominantTeamName} tampil lebih efektif memanfaatkan ruang di ${zoneDesc}.`,
+    `Kunci jalannya laga terlihat jelas di ${zoneDesc}: kiper ${home.shortName} melakukan ${matchStats.home.saves} penyelamatan krusial dan kiper ${away.shortName} menggagalkan ${matchStats.away.saves} tembakan tepat sasaran.`,
+  ]);
+
+  let tacticalNote = '';
+  if (interferenceCosine > 0.25) {
+    tacticalNote = pickRandom([
+      `Pendekatan ${home.strategy.name} milik ${home.name} terbukti jitu meredam pola ${away.strategy.name} yang diterapkan ${away.name}.`,
+      `Keunggulan racikan taktik terlihat jelas: ${home.name} mampu mengeksploitasi celah dari skema ${away.strategy.name} lawan.`,
+    ]);
+  } else if (interferenceCosine < -0.25) {
+    tacticalNote = pickRandom([
+      `Skema ${away.strategy.name} dari ${away.name} berhasil mengunci pergerakan dan mematahkan alur serangan ${home.strategy.name} tuan rumah.`,
+      `${home.name} kesulitan mengembangkan permainan karena taktik mereka terbaca rapat oleh disiplin ${away.strategy.name} tim tamu.`,
+    ]);
+  } else {
+    tacticalNote = pickRandom([
+      `Adu taktik antara ${home.strategy.name} dan ${away.strategy.name} berjalan seimbang sehingga efektivitas penyelesaian akhir menjadi pembeda.`,
+      `Kedua pelatih saling mengantisipasi perubahan bentuk permainan dengan tingkat akurasi umpan ${matchStats.home.passAccuracy}% berbanding ${matchStats.away.passAccuracy}%.`,
+    ]);
+  }
+
+  const highlights: string[] = [
+    `⭐ Man of the Match: ${motmName} (Rating ${motmRating.toFixed(1)}) tampil paling menonjol di sepanjang laga.`,
+  ];
+
+  for (const g of goals) {
+    highlights.push(`⚽ ${g.narrative}`);
+  }
+
+  if (matchStats.home.saves >= 5) {
+    highlights.push(
+      `🧤 Tembok Pertahanan: Kiper ${home.name} tampil heroik dengan ${matchStats.home.saves} penyelamatan penting!`
+    );
+  }
+  if (matchStats.away.saves >= 5) {
+    highlights.push(
+      `🧤 Aksi Brilian: Kiper ${away.name} mencatatkan ${matchStats.away.saves} penyelamatan gemilang di bawah mistar!`
+    );
+  }
+
+  const goalCounts = new Map<string, { name: string; count: number }>();
+  for (const g of goals) {
+    if (g.isOwnGoal) continue;
+    const prev = goalCounts.get(g.scorerId) ?? { name: g.scorerName, count: 0 };
+    goalCounts.set(g.scorerId, { name: g.scorerName, count: prev.count + 1 });
+  }
+  for (const entry of goalCounts.values()) {
+    if (entry.count >= 3) {
+      highlights.push(`🔥 Bintang Lapangan: ${entry.name} memborong hat-trick (${entry.count} gol) dalam laga ini!`);
+    } else if (entry.count === 2) {
+      highlights.push(`🎯 Penampilan Tajam: ${entry.name} menyumbang brace (2 gol) untuk timnya.`);
+    }
+  }
+
+  const redCard = events.find((e) => e.type === 'RED_CARD');
+  if (redCard) {
+    highlights.push(`🟥 Kartu Merah: ${redCard.playerName} diusir wasit dan harus absen pada pekan berikutnya.`);
+  }
+
+  const injury = events.find((e) => e.type === 'INJURY');
+  if (injury) {
+    highlights.push(
+      `🚑 Kabar Cedera: ${injury.playerName} mengalami cedera dan diperkirakan menepi selama ${injury.injuryWeeks ?? 1} pekan.`
+    );
+  }
+
+  return {
+    headline,
+    summary,
+    tacticalNote,
+    highlights,
+  };
+}
+
+export function boltzmannSampleN<T>(
+  items: T[],
+  count: number,
+  getScore: (item: T) => number,
+  gachaTemp = 12
+): T[] {
+  const pool = [...items];
+  const selected: T[] = [];
+  const targetCount = Math.min(count, pool.length);
+
+  for (let step = 0; step < targetCount; step++) {
+    const scores = pool.map(getScore);
+    const maxScore = Math.max(...scores);
+    const weights = scores.map((s) => safeExp((s - maxScore) / Math.max(0.5, gachaTemp)));
+    const Z = weights.reduce((acc, w) => acc + w, 0);
+
+    let roll = Math.random() * Z;
+    let pickedIdx = 0;
+    for (let i = 0; i < pool.length; i++) {
+      roll -= weights[i];
+      if (roll <= 0) {
+        pickedIdx = i;
+        break;
+      }
+    }
+
+    selected.push(pool[pickedIdx]);
+    pool.splice(pickedIdx, 1);
+  }
+
+  return selected;
+}
+
+export function simulateQuantumMatch(
+  home: ClubSetup,
+  away: ClubSetup,
+  quantumMatrix: QuantumMatrix
+): MatchSimulationResult {
+  const homeEvaluatedXI = evaluateStartingXI(home.startingXI, home.formation);
+  const awayEvaluatedXI = evaluateStartingXI(away.startingXI, away.formation);
+
+  const homeTacticEval = evaluateTacticalTriangle(
+    home.coach,
+    home.formation,
+    home.strategy,
+    quantumMatrix
+  );
+  const awayTacticEval = evaluateTacticalTriangle(
+    away.coach,
+    away.formation,
+    away.strategy,
+    quantumMatrix
+  );
+
+  const h2h = computeFourZoneDuels(
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    home.formation,
+    away.formation,
+    home.strategy,
+    away.strategy,
+    homeTacticEval.coachMultiplier,
+    awayTacticEval.coachMultiplier,
+    1.05
+  );
+
+  const decoherenceFactor = computeTacticalDecoherence(
+    home.consecutiveStrategyWeeks ?? 0,
+    away.consecutiveStrategyWeeks ?? 0
+  );
+
+  const baseMatrixPhase =
+    quantumMatrix.phaseDiffMatrix[home.strategy.id]?.[away.strategy.id] ?? 1.5708;
+  const effectivePhaseRad = clamp(
+    baseMatrixPhase + (homeTacticEval.phaseShiftRad - awayTacticEval.phaseShiftRad),
+    0.1,
+    Math.PI - 0.1
+  );
+
+  const collapsed = collapseMatchOutcome(
+    h2h.homeWeightedRating,
+    h2h.awayWeightedRating,
+    effectivePhaseRad,
+    decoherenceFactor
+  );
+
+  // 1. Evaluasi insiden disiplin & cedera
+  const events: DisciplineInjuryEvent[] = [
+    ...evaluateQuantumDisciplineAndInjuries(homeEvaluatedXI, home.id, home.strategy),
+    ...evaluateQuantumDisciplineAndInjuries(awayEvaluatedXI, away.id, away.strategy),
+  ];
+
+  // 2. Hitung alur permainan awal (possession, shots, shotsOnTarget, fouls, offsides)
+  const prelimFlow = computePreliminaryMatchFlow({
+    home,
+    away,
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    homeCoachMultiplier: homeTacticEval.coachMultiplier,
+    awayCoachMultiplier: awayTacticEval.coachMultiplier,
+    interferenceCosine: collapsed.interferenceCosine,
+    h2h,
+    events,
+  });
+
+  // 3. Evaluasi Quantum Tunneling & konversi gol yang terikat pada peluang yang tercipta
+  let homeTunnelGoals = 0;
+  let awayTunnelGoals = 0;
+
+  const homeAttAvg = average(
+    homeEvaluatedXI
+      .filter((s) => s.zone.startsWith('ATT') || s.zone === 'MID_CENTER')
+      .map((s) => s.effectiveOvr)
+  );
+  const awayDefAvg = average(
+    awayEvaluatedXI
+      .filter((s) => s.zone.startsWith('DEF') || s.zone === 'GK')
+      .map((s) => s.effectiveOvr)
+  );
+  const awayAttAvg = average(
+    awayEvaluatedXI
+      .filter((s) => s.zone.startsWith('ATT') || s.zone === 'MID_CENTER')
+      .map((s) => s.effectiveOvr)
+  );
+  const homeDefAvg = average(
+    homeEvaluatedXI
+      .filter((s) => s.zone.startsWith('DEF') || s.zone === 'GK')
+      .map((s) => s.effectiveOvr)
+  );
+
+  const homeAvgStam = average(homeEvaluatedXI.map((s) => s.player.stamina));
+  const awayAvgStam = average(awayEvaluatedXI.map((s) => s.player.stamina));
+
+  if (
+    checkQuantumTunnelingGoal(
+      homeAttAvg,
+      awayDefAvg,
+      homeAvgStam,
+      home.strategy.quantumParams.tunnelKappa
+    )
+  ) {
+    homeTunnelGoals++;
+  }
+  if (
+    checkQuantumTunnelingGoal(
+      awayAttAvg,
+      homeDefAvg,
+      awayAvgStam,
+      away.strategy.quantumParams.tunnelKappa
+    )
+  ) {
+    awayTunnelGoals++;
+  }
+
+  const estimateGoalsFromChances = (flow: PreliminaryTeamFlow, tunnelG: number): number => {
+    const conversionRate = clamp(
+      0.24 + flow.boxAttackNet * 0.008 - (flow.oppGkOvr - 75) * 0.005,
+      0.14,
+      0.42
+    );
+    const organic = Math.round(flow.shotsOnTarget * conversionRate + sampleGaussian(0.45));
+    return clamp(Math.max(tunnelG, organic), 0, 5);
+  };
+
+  let homeGoals = estimateGoalsFromChances(prelimFlow.home, homeTunnelGoals);
+  let awayGoals = estimateGoalsFromChances(prelimFlow.away, awayTunnelGoals);
+
+  // Selaraskan skor akhir dengan hasil kolaps Born kuantum
+  if (collapsed.outcome === 'HOME_WIN') {
+    if (homeGoals <= awayGoals) {
+      homeGoals = Math.max(awayGoals + 1, homeTunnelGoals + 1);
+    }
+  } else if (collapsed.outcome === 'AWAY_WIN') {
+    if (awayGoals <= homeGoals) {
+      awayGoals = Math.max(homeGoals + 1, awayTunnelGoals + 1);
+    }
+  } else {
+    const tied = Math.max(homeGoals, awayGoals, homeTunnelGoals, awayTunnelGoals);
+    homeGoals = tied;
+    awayGoals = tied;
+  }
+
+  // 4. Rakit proses setiap gol secara kronologis (termasuk peluang kecil Penalti & Gol Bunuh Diri)
+  const allGoalMinutes = sampleHawkesGoalMinutes(homeGoals + awayGoals);
+  const rawGoalDescriptors: Array<{ minute: number; isHome: boolean; isTunnel: boolean }> = [];
+
+  for (let g = 0; g < homeGoals; g++) {
+    rawGoalDescriptors.push({
+      minute: allGoalMinutes.shift() ?? Math.floor(Math.random() * 90) + 1,
+      isHome: true,
+      isTunnel: g < homeTunnelGoals,
+    });
+  }
+  for (let g = 0; g < awayGoals; g++) {
+    rawGoalDescriptors.push({
+      minute: allGoalMinutes.shift() ?? Math.floor(Math.random() * 90) + 1,
+      isHome: false,
+      isTunnel: g < awayTunnelGoals,
+    });
+  }
+  rawGoalDescriptors.sort((a, b) => a.minute - b.minute);
+
+  // Probabilitas kecil penalti & gol bunuh diri yang terhubung dengan tekanan kotak penalti & agresivitas lawan
+  const homePenProb = clamp(
+    0.055 +
+      Math.max(0, h2h.homeAttackVsAwayDefDelta) * 0.004 +
+      (away.strategy.quantumParams.fermiTemp - 1.0) * 0.04,
+    0.04,
+    0.11
+  );
+  const awayPenProb = clamp(
+    0.055 +
+      Math.max(0, h2h.awayAttackVsHomeDefDelta) * 0.004 +
+      (home.strategy.quantumParams.fermiTemp - 1.0) * 0.04,
+    0.04,
+    0.11
+  );
+
+  const homeOgProb = clamp(
+    0.018 + Math.max(0, h2h.leftFlankHomeNet + h2h.rightFlankHomeNet) * 0.0012,
+    0.015,
+    0.038
+  );
+  const awayOgProb = clamp(
+    0.018 + Math.max(0, h2h.leftFlankAwayNet + h2h.rightFlankAwayNet) * 0.0012,
+    0.015,
+    0.038
+  );
+
+  const goals: GoalEvent[] = [];
+  let runningHomeGoals = 0;
+  let runningAwayGoals = 0;
+  let homeOwnGoalsFor = 0;
+  let awayOwnGoalsFor = 0;
+  let homePenalties = 0;
+  let awayPenalties = 0;
+
+  for (const desc of rawGoalDescriptors) {
+    const prevHome = runningHomeGoals;
+    const prevAway = runningAwayGoals;
+
+    if (desc.isHome) runningHomeGoals++;
+    else runningAwayGoals++;
+
+    const scoreAfterGoal = `${runningHomeGoals}-${runningAwayGoals}`;
+    const scoringClub = desc.isHome ? home : away;
+    const defendingClub = desc.isHome ? away : home;
+    const scoringXI = desc.isHome ? homeEvaluatedXI : awayEvaluatedXI;
+    const defendingXI = desc.isHome ? awayEvaluatedXI : homeEvaluatedXI;
+
+    let isPenalty = false;
+    let isOwnGoal = false;
+
+    if (!desc.isTunnel) {
+      const rollSpecial = Math.random();
+      const ogProb = desc.isHome ? homeOgProb : awayOgProb;
+      const penProb = desc.isHome ? homePenProb : awayPenProb;
+
+      if (rollSpecial < ogProb && (desc.isHome ? homeOwnGoalsFor : awayOwnGoalsFor) === 0) {
+        isOwnGoal = true;
+        if (desc.isHome) homeOwnGoalsFor++;
+        else awayOwnGoalsFor++;
+      } else if (rollSpecial < ogProb + penProb && (desc.isHome ? homePenalties : awayPenalties) === 0) {
+        isPenalty = true;
+        if (desc.isHome) homePenalties++;
+        else awayPenalties++;
+      }
+    }
+
+    let scorerSlot: EvaluatedPlayerSlot;
+    let assistSlot: EvaluatedPlayerSlot | null = null;
+
+    if (isOwnGoal) {
+      scorerSlot = selectOwnGoalUnfortunateDefender(defendingXI);
+      assistSlot = null;
+    } else if (isPenalty) {
+      scorerSlot = selectPenaltyTaker(scoringXI);
+      // 25% peluang pemain lain yang memenangkan penalti dicatat sebagai assist
+      if (Math.random() < 0.25) {
+        assistSlot = selectQuantumAssistProvider(
+          scoringXI,
+          scorerSlot.player.id,
+          scoringClub.strategy.quantumParams.fermiTemp
+        );
+      }
+    } else {
+      scorerSlot = selectQuantumGoalScorer(
+        scoringXI,
+        scoringClub.strategy.quantumParams.fermiTemp
+      );
+      assistSlot = selectQuantumAssistProvider(
+        scoringXI,
+        scorerSlot.player.id,
+        scoringClub.strategy.quantumParams.fermiTemp
+      );
+    }
+
+    const processInfo = determineGoalProcessAndNarrative({
+      minute: desc.minute,
+      scoringClub,
+      defendingClub,
+      scorerSlot,
+      assistSlot,
+      isQuantumTunneling: desc.isTunnel,
+      isPenalty,
+      isOwnGoal,
+      scoreAfterGoal,
+      prevHomeGoals: prevHome,
+      prevAwayGoals: prevAway,
+      newHomeGoals: runningHomeGoals,
+      newAwayGoals: runningAwayGoals,
+      isHomeScoring: desc.isHome,
+    });
+
+    goals.push({
+      minute: desc.minute,
+      teamId: scoringClub.id,
+      scorerId: scorerSlot.player.id,
+      scorerName: isOwnGoal
+        ? `${scorerSlot.player.name} (GBD)`
+        : scorerSlot.player.name,
+      assistId: assistSlot?.player.id,
+      assistName: assistSlot?.player.name,
+      assistType: processInfo.assistType,
+      goalType: processInfo.goalType,
+      isPenalty,
+      isOwnGoal,
+      isQuantumTunneling: desc.isTunnel,
+      scoreAfterGoal,
+      narrative: processInfo.narrative,
+    });
+  }
+
+  // 5. Finalisasi statistik pertandingan dengan hukum kekekalan (shots > shotsOnTarget >= goals)
+  const matchStats = finalizeMatchStatisticsWithConservation({
+    home,
+    away,
+    homeFlow: prelimFlow.home,
+    awayFlow: prelimFlow.away,
+    homeGoals,
+    awayGoals,
+    homeOwnGoalsFor,
+    awayOwnGoalsFor,
+    homePenalties,
+    awayPenalties,
+    homeTunnelGoals,
+    awayTunnelGoals,
+  });
+
+  const homeGkSaves = matchStats.home.saves;
+  const awayGkSaves = matchStats.away.saves;
+
+  // 6. Hitung Match Rating (5.0 - 10.0) & tentukan Man of the Match secara objektif
+  computePlayerMatchRatings({
+    evaluatedXI: homeEvaluatedXI,
+    goals,
+    events,
+    teamId: home.id,
+    teamGoalsFor: homeGoals,
+    teamGoalsAgainst: awayGoals,
+    teamGkSaves: homeGkSaves,
+    teamPossession: matchStats.home.possession,
+    teamPassAccuracy: matchStats.home.passAccuracy,
+    teamBigChances: matchStats.home.bigChances,
+    teamWon: collapsed.outcome === 'HOME_WIN',
+    teamDrew: collapsed.outcome === 'DRAW',
+  });
+
+  computePlayerMatchRatings({
+    evaluatedXI: awayEvaluatedXI,
+    goals,
+    events,
+    teamId: away.id,
+    teamGoalsFor: awayGoals,
+    teamGoalsAgainst: homeGoals,
+    teamGkSaves: awayGkSaves,
+    teamPossession: matchStats.away.possession,
+    teamPassAccuracy: matchStats.away.passAccuracy,
+    teamBigChances: matchStats.away.bigChances,
+    teamWon: collapsed.outcome === 'AWAY_WIN',
+    teamDrew: collapsed.outcome === 'DRAW',
+  });
+
+  const playerStaminaLoss: Record<string, number> = {};
+  const playerStaminaRecovery: Record<string, number> = {};
+  computeConditionalStaminaBalance(
+    homeEvaluatedXI,
+    home.strategy,
+    playerStaminaLoss,
+    playerStaminaRecovery
+  );
+  computeConditionalStaminaBalance(
+    awayEvaluatedXI,
+    away.strategy,
+    playerStaminaLoss,
+    playerStaminaRecovery
+  );
+
+  const playerNextForm: Record<string, number> = {};
+  const allSlots = [...homeEvaluatedXI, ...awayEvaluatedXI].filter(
+    (s) => s.player.originClubId !== 'academy'
+  );
+
+  // Kandidat MOTM: tidak boleh terkena kartu merah atau mencetak gol bunuh diri
+  const eligibleMotmSlots = allSlots.filter(
+    (s) =>
+      !events.some((e) => e.playerId === s.player.id && e.type === 'RED_CARD') &&
+      !goals.some((g) => g.isOwnGoal && g.scorerId === s.player.id)
+  );
+  const motmPool = eligibleMotmSlots.length > 0 ? eligibleMotmSlots : allSlots;
+  let bestMotmSlot = motmPool[0] ?? homeEvaluatedXI[0];
+
+  for (const slot of allSlots) {
+    playerNextForm[slot.player.id] = computeOrnsteinUhlenbeckNextForm(
+      slot,
+      slot.matchRating
+    );
+  }
+
+  for (const slot of motmPool) {
+    if (slot.matchRating > bestMotmSlot.matchRating) {
+      bestMotmSlot = slot;
+    }
+  }
+
+  const narrative = generateVariedMatchNarrative(
+    home,
+    away,
+    homeGoals,
+    awayGoals,
+    collapsed.outcome,
+    collapsed.interferenceCosine,
+    h2h.duels,
+    goals,
+    events,
+    bestMotmSlot.player.name,
+    bestMotmSlot.matchRating,
+    matchStats
+  );
+
+  return {
+    homeClubId: home.id,
+    awayClubId: away.id,
+    homeGoals,
+    awayGoals,
+    outcome: collapsed.outcome,
+    bornProbabilities: collapsed.probabilities,
+    interferenceCosine: collapsed.interferenceCosine,
+    effectivePhaseRad,
+    decoherenceFactor,
+    zoneDuels: h2h.duels,
+    goals,
+    events,
+    homeEvaluatedXI,
+    awayEvaluatedXI,
+    playerStaminaLoss,
+    playerStaminaRecovery,
+    playerNextForm,
+    homeGkSaves,
+    awayGkSaves,
+    matchStats,
+    motmPlayerId: bestMotmSlot.player.id,
+    motmPlayerName: bestMotmSlot.player.name,
+    motmRating: bestMotmSlot.matchRating,
+    narrative,
+    staminaDrainApplied: {
+      home: home.strategy.staminaDrain,
+      away: away.strategy.staminaDrain,
+    },
+  };
+}
+```
