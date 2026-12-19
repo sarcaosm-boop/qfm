@@ -90,6 +90,10 @@ export interface EnrichedAwardCard {
   metricValue: number | string;
   ovrBonus: number;
   secondaryStatText: string;
+  appearances?: number;
+  totalSeasonMatches?: number;
+  minutesPlayed?: number;
+  qualificationNote?: string;
 }
 
 export interface EnrichedBallonDorCandidate {
@@ -133,4 +137,5 @@ export interface GameState {
   offseasonAiRegensDistributed: boolean;
   lastAiTransferLogs: AiTransferLog[];
   leagueHistory: LeagueHistoryState;
+  committedMatchweekKeys?: string[];
 }

@@ -1,6 +1,10 @@
 // src/utils/saveStorage.ts
 
-import { Player, validateSelectedTacticalLoadout } from '../engine/quantumEngine';
+import {
+  AllTimeHeadToHeadRecord,
+  Player,
+  validateSelectedTacticalLoadout,
+} from '../engine/quantumEngine';
 import {
   ClubState,
   computeLeagueStandings,
@@ -11,6 +15,7 @@ import { GameState, SaveSlotSummary } from '../types/game';
 import { getClubAverageOvr } from './clubVisuals';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
+export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
 export const MANUAL_SLOT_KEYS = [
   'qfm_manual_slot_1',
   'qfm_manual_slot_2',
@@ -18,6 +23,51 @@ export const MANUAL_SLOT_KEYS = [
 ] as const;
 
 const META_SUFFIX = '__meta';
+
+export function readAllTimeHeadToHeadStorage(): Record<
+  string,
+  AllTimeHeadToHeadRecord
+> {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return {};
+    const raw = window.localStorage.getItem(ALL_TIME_H2H_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    return parsed as Record<string, AllTimeHeadToHeadRecord>;
+  } catch {
+    return {};
+  }
+}
+
+export function writeAllTimeHeadToHeadStorage(
+  records: Record<string, AllTimeHeadToHeadRecord>
+): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    window.localStorage.setItem(ALL_TIME_H2H_KEY, JSON.stringify(records));
+  } catch {
+    // Ignore storage quota or private-mode errors safely
+  }
+}
+
+export function mergeAllTimeHeadToHeadMaps(
+  primary?: Record<string, AllTimeHeadToHeadRecord>,
+  secondary?: Record<string, AllTimeHeadToHeadRecord>
+): Record<string, AllTimeHeadToHeadRecord> {
+  const merged: Record<string, AllTimeHeadToHeadRecord> = {
+    ...(secondary ?? {}),
+  };
+  for (const [key, rec] of Object.entries(primary ?? {})) {
+    const existing = merged[key];
+    if (!existing || (rec.totalMatches ?? 0) >= (existing.totalMatches ?? 0)) {
+      merged[key] = rec;
+    }
+  }
+  return merged;
+}
 
 interface StoredSaveEnvelope {
   summary: SaveSlotSummary;
@@ -51,13 +101,41 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       aggression: rawP.aggression ?? 65,
       seasonMinutes: rawP.seasonMinutes ?? 0,
       seasonSubsOn: rawP.seasonSubsOn ?? 0,
+      seasonApps: rawP.seasonApps ?? rawP.seasonAppearances ?? 0,
+      seasonAppearances: rawP.seasonAppearances ?? rawP.seasonApps ?? 0,
+      suspendedWeeks: rawP.suspendedWeeks ?? rawP.suspendedMatchesRemaining ?? 0,
+      suspendedMatchesRemaining:
+        rawP.suspendedMatchesRemaining ?? rawP.suspendedWeeks ?? 0,
+      activeSuspensionReason: rawP.activeSuspensionReason,
+      injuryWeeks: rawP.injuryWeeks ?? rawP.injuredMatchesRemaining ?? 0,
+      injuredMatchesRemaining:
+        rawP.injuredMatchesRemaining ?? rawP.injuryWeeks ?? 0,
+      activeInjuryDiagnosis: rawP.activeInjuryDiagnosis,
+      activeInjuryCause: rawP.activeInjuryCause,
+      activeInjurySeverity: rawP.activeInjurySeverity,
+      rhythmRecoveryMatchesRemaining: rawP.rhythmRecoveryMatchesRemaining ?? 0,
       seasonAssists: rawP.seasonAssists ?? 0,
       seasonSaves: rawP.seasonSaves ?? 0,
+      seasonInterceptions: rawP.seasonInterceptions ?? 0,
+      seasonClearances: rawP.seasonClearances ?? 0,
+      seasonShotsBlocked: rawP.seasonShotsBlocked ?? 0,
       seasonKeyDuelsWon: rawP.seasonKeyDuelsWon ?? 0,
       seasonMotmCount: rawP.seasonMotmCount ?? 0,
       seasonYellowCards: rawP.seasonYellowCards ?? rawP.yellowCards ?? 0,
       seasonRedCards: rawP.seasonRedCards ?? 0,
+      seasonBlunders: rawP.seasonBlunders ?? 0,
       seasonRatingSum: rawP.seasonRatingSum ?? (rawP.seasonApps ?? 0) * 6.0,
+      seasonAvgRating:
+        rawP.seasonAvgRating ??
+        ((rawP.seasonApps ?? rawP.seasonAppearances ?? 0) > 0
+          ? Number(
+              (
+                (rawP.seasonRatingSum ??
+                  (rawP.seasonApps ?? rawP.seasonAppearances ?? 0) * 6.5) /
+                Math.max(1, rawP.seasonApps ?? rawP.seasonAppearances ?? 1)
+              ).toFixed(2)
+            )
+          : 6.5),
       seasonOvrDelta: rawP.seasonOvrDelta ?? 0,
       careerApps: rawP.careerApps ?? rawP.seasonApps ?? 0,
       careerGoals: rawP.careerGoals ?? rawP.seasonGoals ?? 0,
@@ -120,6 +198,8 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       recentForm: Array.isArray(rawC.recentForm) ? rawC.recentForm.slice(-5) : [],
       previousRank:
         typeof rawC.previousRank === 'number' ? rawC.previousRank : undefined,
+      tacticExposureScore: rawC.tacticExposureScore ?? {},
+      reserveIds: Array.isArray(rawC.reserveIds) ? [...rawC.reserveIds] : [],
       captainId:
         rawC.captainId && normalizedPlayers[rawC.captainId]
           ? rawC.captainId
@@ -133,6 +213,11 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
 
   const baseHistory = createEmptyLeagueHistory(normalizedClubs);
   const rawHistory = parsed.leagueHistory;
+  const committedKeys = Array.isArray(parsed.committedMatchweekKeys)
+    ? parsed.committedMatchweekKeys
+    : Array.isArray(rawHistory?.committedMatchweekKeys)
+      ? rawHistory!.committedMatchweekKeys!
+      : [];
 
   return {
     ...(parsed as GameState),
@@ -141,6 +226,7 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     gachaClubCandidateIds: parsed.gachaClubCandidateIds ?? [],
     lastWeekResults: parsed.lastWeekResults ?? [],
     lastAiTransferLogs: parsed.lastAiTransferLogs ?? [],
+    committedMatchweekKeys: committedKeys,
     leagueHistory: rawHistory
       ? {
           seasonArchives: rawHistory.seasonArchives ?? [],
@@ -158,6 +244,15 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
           },
           currentSeasonBiggestWin: rawHistory.currentSeasonBiggestWin ?? null,
           currentSeasonHighestScoring: rawHistory.currentSeasonHighestScoring ?? null,
+          headToHeadHistory: Array.isArray(rawHistory.headToHeadHistory)
+            ? rawHistory.headToHeadHistory
+            : [],
+          allTimeHeadToHead:
+            rawHistory.allTimeHeadToHead &&
+            typeof rawHistory.allTimeHeadToHead === 'object'
+              ? rawHistory.allTimeHeadToHead
+              : {},
+          committedMatchweekKeys: committedKeys,
         }
       : baseHistory,
   };

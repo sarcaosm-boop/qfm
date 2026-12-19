@@ -25,6 +25,7 @@ interface TopHeaderProps {
   gamerRank?: number | null;
   avgMorale?: number;
   avgStamina?: number;
+  liveBroadcastWeek?: number | null;
   onOpenFyiModal?: () => void;
   onSaveToManualSlot: (slotIndex: number) => void;
   onLoadFromSlot: (slotKey: string, label: string) => void;
@@ -41,6 +42,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   gamerRank,
   avgMorale,
   avgStamina,
+  liveBroadcastWeek,
   onOpenFyiModal,
   onSaveToManualSlot,
   onLoadFromSlot,
@@ -78,14 +80,18 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     }
   };
 
-  const stageShort =
-    state.screen === 'INITIAL_DRAFT'
+  const isLiveBroadcastActive = typeof liveBroadcastWeek === 'number';
+
+  const stageShort = isLiveBroadcastActive
+    ? `Siaran Langsung · Pekan ${liveBroadcastWeek} / 38`
+    : state.screen === 'INITIAL_DRAFT'
       ? 'Persiapan'
       : state.screen === 'OFFSEASON'
         ? 'Akhir Musim'
         : `Matchweek ${state.currentWeek} / 38`;
 
-  const showDashboardHud = state.screen === 'DASHBOARD' && Boolean(gamerClub);
+  const showDashboardHud =
+    state.screen === 'DASHBOARD' && Boolean(gamerClub) && !isLiveBroadcastActive;
 
   return (
     <>
@@ -109,10 +115,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 <span className="truncate font-display text-sm font-bold tracking-tight text-slate-100 sm:text-base">
                   {gamerClub ? gamerClub.name : 'Football Manager'}
                 </span>
-                {showDashboardHud && typeof gamerRank === 'number' && gamerRank > 0 && (
-                  <span className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 tabular-nums">
-                    #{gamerRank}
+                {isLiveBroadcastActive ? (
+                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wide text-rose-200">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
+                    <span>SIARAN LANGSUNG • PEKAN {liveBroadcastWeek}</span>
                   </span>
+                ) : (
+                  showDashboardHud &&
+                  typeof gamerRank === 'number' &&
+                  gamerRank > 0 && (
+                    <span className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 tabular-nums">
+                      #{gamerRank}
+                    </span>
+                  )
                 )}
               </div>
               {gamerClub && (

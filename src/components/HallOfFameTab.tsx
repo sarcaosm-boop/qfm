@@ -313,27 +313,27 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                   <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
                     {[
                       {
-                        title: "Ballon d'Or Liga",
+                        title: 'Player of the Season',
                         accent: 'text-amber-300',
                         award: activeArchive.awards.ballonDor,
                       },
                       {
-                        title: 'Golden Boot (Top Skor)',
+                        title: 'Golden Boot',
                         accent: 'text-emerald-300',
                         award: activeArchive.awards.goldenBoot,
                       },
                       {
-                        title: 'Playmaker (Top Assist)',
+                        title: 'Playmaker',
                         accent: 'text-sky-300',
                         award: activeArchive.awards.playmaker,
                       },
                       {
-                        title: 'Golden Glove (Kiper)',
+                        title: 'Golden Glove',
                         accent: 'text-teal-300',
                         award: activeArchive.awards.goldenGlove,
                       },
                       {
-                        title: 'Defender of the Season',
+                        title: 'Best Defender',
                         accent: 'text-indigo-300',
                         award: activeArchive.awards.defenderOfSeason,
                       },
@@ -343,14 +343,14 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                         award: activeArchive.awards.midfielderOfSeason,
                       },
                       {
-                        title: 'Young Player (U-23)',
+                        title: 'Young Player',
                         accent: 'text-lime-300',
                         award: activeArchive.awards.youngPlayerOfSeason,
                       },
                     ].map(({ title, accent, award }) => (
                       <div
                         key={title}
-                        className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1"
+                        className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1.5"
                       >
                         <div className={`text-[10px] font-bold uppercase ${accent}`}>
                           {title}
@@ -364,6 +364,18 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                         <div className="text-[11px] text-slate-300">
                           {award.secondaryStatText}
                         </div>
+                        {typeof award.appearances === 'number' && (
+                          <div className="inline-flex items-center rounded border border-slate-800 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                            {award.appearances}/{award.totalSeasonMatches ?? 38}{' '}
+                            Laga • {award.minutesPlayed ?? award.appearances * 80}{' '}
+                            Menit
+                          </div>
+                        )}
+                        {award.qualificationNote && (
+                          <p className="text-[10px] leading-snug text-slate-400">
+                            {award.qualificationNote}
+                          </p>
+                        )}
                       </div>
                     ))}
                     <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-1">

@@ -13,6 +13,7 @@ import {
   ClubState,
   Fixture,
   computeLeagueStandings,
+  computeLiveSeasonAwardCards,
 } from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
 
@@ -50,6 +51,11 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
   const standings = useMemo(
     () => computeLeagueStandings(clubs, fixtures),
     [clubs, fixtures]
+  );
+
+  const liveAwardCards = useMemo(
+    () => computeLiveSeasonAwardCards(players, clubs, standings),
+    [players, clubs, standings]
   );
 
   const nextOpponentByClub = useMemo(() => {
@@ -447,7 +453,80 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
 
       {/* Top 5 Players Switch Card */}
       {showLeaders && (
-      <div className="lg:col-span-12">
+      <div className="lg:col-span-12 space-y-6">
+        {/* Kandidat & Proyeksi Penghargaan Musim (Transparansi Syarat Kelayakan) */}
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="flex items-center gap-2 font-display text-base font-bold text-amber-300">
+                <Award className="h-4 w-4 text-amber-400" />
+                <span>Kandidat Penghargaan Musim Ini</span>
+              </h2>
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                Dihitung dengan pembobotan konsistensi penampilan, menit bermain, dan syarat kelayakan minimum per kategori.
+              </p>
+            </div>
+            <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] text-slate-300">
+              Format 38 Laga Liga
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-3">
+            {liveAwardCards.map((card) => (
+              <div
+                key={card.awardKey}
+                className={`flex flex-col justify-between gap-2.5 rounded-xl border p-3.5 ${
+                  card.isGamerClub
+                    ? 'border-emerald-500/40 bg-emerald-950/20'
+                    : 'border-slate-800 bg-slate-950/75'
+                }`}
+              >
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className={`text-[11px] font-extrabold uppercase tracking-wide ${card.accentCls}`}>
+                      {card.title}
+                    </span>
+                    {card.hasMatchesPlayed && (
+                      <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                        {card.primaryPos}
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="flex items-center gap-2 min-w-0">
+                    <span className="truncate font-display text-sm font-bold text-slate-50">
+                      {card.playerName}
+                    </span>
+                    {card.isGamerClub && (
+                      <span className="shrink-0 rounded bg-emerald-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-emerald-300">
+                        Klub Anda
+                      </span>
+                    )}
+                  </div>
+
+                  <div className="truncate text-[11px] text-slate-400">
+                    {card.clubName}
+                  </div>
+
+                  <div className="rounded-lg border border-slate-800/80 bg-slate-900/75 px-2.5 py-1.5 text-[11px] font-semibold text-slate-200">
+                    {card.summaryStatLine}
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
+                  <div className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                    {card.appearances}/{card.totalSeasonMatches} Laga •{' '}
+                    {card.minutesPlayed} Menit
+                  </div>
+                  <p className="text-[11px] leading-snug text-slate-400">
+                    {card.qualificationNote}
+                  </p>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+
         <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-base font-bold text-slate-100">

@@ -454,6 +454,41 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
           badgeCls: 'border-rose-400/50 bg-rose-500/25 text-rose-200',
           minCls: 'bg-rose-500/25 text-rose-200',
         };
+      case 'PITCH_BRAWL':
+        return {
+          rowCls: 'border-red-500/55 bg-red-950/45 text-red-100',
+          badgeLabel: 'KERIBUTAN DERBI',
+          badgeCls: 'border-red-400/60 bg-red-500/30 text-red-100',
+          minCls: 'bg-red-500/30 text-red-100',
+        };
+      case 'BLUNDER':
+        return {
+          rowCls: 'border-rose-500/50 bg-rose-950/35 text-rose-100',
+          badgeLabel: 'BLUNDER',
+          badgeCls: 'border-rose-400/55 bg-rose-500/25 text-rose-100',
+          minCls: 'bg-rose-500/25 text-rose-100',
+        };
+      case 'GK_SWEEPER_RUSH':
+        return {
+          rowCls: 'border-cyan-500/40 bg-cyan-500/12 text-cyan-100',
+          badgeLabel: 'SWEEPER KEEPER',
+          badgeCls: 'border-cyan-400/45 bg-cyan-500/20 text-cyan-200',
+          minCls: 'bg-cyan-500/20 text-cyan-200',
+        };
+      case 'INTERCEPT':
+      case 'CLEARANCE':
+      case 'SHOT_BLOCKED':
+        return {
+          rowCls: 'border-teal-500/40 bg-teal-500/12 text-teal-100',
+          badgeLabel:
+            item.category === 'SHOT_BLOCKED'
+              ? 'BLOK KRUSIAL'
+              : item.category === 'INTERCEPT'
+                ? 'INTERSEP'
+                : 'SAPUAN',
+          badgeCls: 'border-teal-400/45 bg-teal-500/20 text-teal-200',
+          minCls: 'bg-teal-500/20 text-teal-200',
+        };
       case 'SUB':
       default:
         return {
@@ -476,13 +511,16 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
         item.category === 'BIG_CHANCE_MISSED' ||
         item.category === 'WOODWORK' ||
         item.category === 'GREAT_SAVE' ||
-        item.category === 'SAVE'
+        item.category === 'SAVE' ||
+        item.category === 'GK_SWEEPER_RUSH'
       );
     }
     return (
       item.category === 'HARD_TACKLE' ||
       item.category === 'CARD' ||
-      item.category === 'INJURY'
+      item.category === 'INJURY' ||
+      item.category === 'PITCH_BRAWL' ||
+      item.category === 'BLUNDER'
     );
   };
 
@@ -2035,6 +2073,9 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                               <th className="px-1.5 py-2 text-right">A</th>
                               <th className="px-1.5 py-2 text-right">Tmb</th>
                               <th className="px-1.5 py-2 text-right">Dl/Sv</th>
+                              <th className="px-1.5 py-2 text-center" title="Intersep / Sapuan / Blok / Sweeper">
+                                Def
+                              </th>
                               <th className="px-1.5 py-2 text-center">Krt</th>
                               <th className="px-1.5 py-2 text-right">Mrl</th>
                               <th className="px-1.5 py-2 text-right">Rtg</th>
@@ -2059,6 +2100,18 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                                     : 'text-slate-500';
                               const isMotm =
                                 line.playerId === reportModalMatch.motmPlayerId;
+                              const playerDefActions = reportModalMatch.matchEvents.reduce(
+                                (acc, ev) => {
+                                  if (ev.playerId !== line.playerId) return acc;
+                                  if (ev.type === 'INTERCEPT') acc.i += 1;
+                                  else if (ev.type === 'CLEARANCE') acc.s += 1;
+                                  else if (ev.type === 'SHOT_BLOCKED') acc.b += 1;
+                                  else if (ev.type === 'GK_SWEEPER_RUSH') acc.sw += 1;
+                                  else if (ev.type === 'BLUNDER') acc.bl = true;
+                                  return acc;
+                                },
+                                { i: 0, s: 0, b: 0, sw: 0, bl: false }
+                              );
                               return (
                                 <tr
                                   key={`${clubId}-${line.playerId}`}
@@ -2072,6 +2125,14 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                                         {isMotm ? '⭐ ' : ''}
                                         {line.playerName}
                                       </span>
+                                      {playerDefActions.bl && (
+                                        <span
+                                          title="Melakukan blunder fatal"
+                                          className="rounded bg-red-700/85 px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none text-red-50"
+                                        >
+                                          BL
+                                        </span>
+                                      )}
                                       {line.isCaptain && (
                                         <span className="rounded bg-amber-400 px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none text-slate-950">
                                           C
@@ -2139,6 +2200,38 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                                     {line.assignedPos === 'GK'
                                       ? `${line.saves} Sv`
                                       : line.keyDuelsWon}
+                                  </td>
+                                  <td className="px-1.5 py-2 text-center font-mono text-[10px] tabular-nums">
+                                    {playerDefActions.i +
+                                      playerDefActions.s +
+                                      playerDefActions.b +
+                                      playerDefActions.sw ===
+                                    0 ? (
+                                      <span className="text-slate-600">-</span>
+                                    ) : (
+                                      <span className="inline-flex items-center gap-0.5 text-emerald-300">
+                                        {playerDefActions.i > 0 && (
+                                          <span className="rounded bg-teal-500/20 px-1">
+                                            {playerDefActions.i}I
+                                          </span>
+                                        )}
+                                        {playerDefActions.s > 0 && (
+                                          <span className="rounded bg-teal-500/20 px-1">
+                                            {playerDefActions.s}S
+                                          </span>
+                                        )}
+                                        {playerDefActions.b > 0 && (
+                                          <span className="rounded bg-emerald-500/20 px-1">
+                                            {playerDefActions.b}B
+                                          </span>
+                                        )}
+                                        {playerDefActions.sw > 0 && (
+                                          <span className="rounded bg-indigo-500/25 px-1 text-indigo-200">
+                                            {playerDefActions.sw}W
+                                          </span>
+                                        )}
+                                      </span>
+                                    )}
                                   </td>
                                   <td className="px-1.5 py-2 text-center">
                                     <span className="inline-flex items-center gap-0.5">

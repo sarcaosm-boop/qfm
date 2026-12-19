@@ -6,7 +6,6 @@ import {
   ArrowLeftRight,
   Check,
   Flame,
-  HeartPulse,
   LayoutGrid,
   ShieldAlert,
   Users,
@@ -30,7 +29,13 @@ import {
   resolveClubLeadership,
   validateSelectedTacticalLoadout,
 } from '../engine/quantumEngine';
-import { ClubState } from '../engine/seasonEngine';
+import {
+  ClubState,
+  getInjuryCauseCategoryLabel,
+  getPlayerInjuredRemaining,
+  getPlayerSuspendedRemaining,
+  getShortInjuryLabel,
+} from '../engine/seasonEngine';
 import { getPositionGroupColor } from '../utils/clubVisuals';
 import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
@@ -53,6 +58,7 @@ interface TacticsSquadTabProps {
     source: { list: 'startingXI' | 'bench'; index: number },
     target: { list: 'startingXI' | 'bench'; index: number }
   ) => void;
+  onBlockedSwapWarning?: (message: string) => void;
   onAutoArrangeBestXI: () => void;
   onSetCaptain: (playerId: string) => void;
   onSetViceCaptain: (playerId: string) => void;
@@ -81,6 +87,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   onToggleSelectedFormation,
   onToggleSelectedStrategy,
   onSwapPlayers,
+  onBlockedSwapWarning,
   onAutoArrangeBestXI,
   onSetCaptain,
   onSetViceCaptain,
@@ -93,6 +100,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   const [showLoadoutEditor, setShowLoadoutEditor] = useState(false);
   const [inspected, setInspected] = useState<SquadSelection | null>(null);
   const [swapSource, setSwapSource] = useState<SquadSelection | null>(null);
+  const [blockedSwapNotice, setBlockedSwapNotice] = useState<string | null>(null);
   const selectedSwapPlayerId = swapSource?.playerId ?? null;
 
   const tacticalLoadout = useMemo(
@@ -247,9 +255,27 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
 
   const unavailableStartersCount = useMemo(
     () =>
-      xiPlayers.filter((p) => p.injuryWeeks > 0 || p.suspendedWeeks > 0).length,
+      xiPlayers.filter(
+        (p) =>
+          getPlayerInjuredRemaining(p) > 0 || getPlayerSuspendedRemaining(p) > 0
+      ).length,
     [xiPlayers]
   );
+
+  const getUnavailableReasonLabel = (p: Player): string | null => {
+    const susp = getPlayerSuspendedRemaining(p);
+    const inj = getPlayerInjuredRemaining(p);
+    if (susp > 0 && inj > 0) {
+      return `Skorsing (${susp} Laga) & Cedera (${inj} Laga)`;
+    }
+    if (susp > 0) {
+      return `Skorsing (${susp} Laga)`;
+    }
+    if (inj > 0) {
+      return `Cedera (${inj} Laga)`;
+    }
+    return null;
+  };
 
   const handleTapPlayer = (
     list: 'startingXI' | 'bench',
@@ -259,8 +285,32 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     if (swapSource) {
       if (swapSource.list === list && swapSource.index === index) {
         setSwapSource(null);
+        setBlockedSwapNotice(null);
         return;
       }
+
+      const srcPlayer = players[swapSource.playerId];
+      const tgtPlayer = players[playerId];
+      const playerEnteringXI =
+        swapSource.list === 'bench' && list === 'startingXI'
+          ? srcPlayer
+          : swapSource.list === 'startingXI' && list === 'bench'
+            ? tgtPlayer
+            : null;
+
+      if (playerEnteringXI) {
+        const reason = getUnavailableReasonLabel(playerEnteringXI);
+        if (reason) {
+          const msg = `${playerEnteringXI.name} sedang ${reason} dan tidak dapat dimasukkan ke Starting XI.`;
+          setBlockedSwapNotice(msg);
+          onBlockedSwapWarning?.(msg);
+          setSwapSource(null);
+          setInspected({ list, index, playerId });
+          return;
+        }
+      }
+
+      setBlockedSwapNotice(null);
       onSwapPlayers(
         { list: swapSource.list, index: swapSource.index },
         { list, index }
@@ -270,6 +320,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       return;
     }
 
+    setBlockedSwapNotice(null);
     // Ketukan 1: langsung aktifkan mode tukar cepat sekaligus tampilkan info pemain
     setSwapSource({ list, index, playerId });
     setInspected({ list, index, playerId });
@@ -1287,6 +1338,24 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       ) : (
         <>
 
+      {/* Blocked Swap Notice Banner */}
+      {blockedSwapNotice && (
+        <div className="flex items-center justify-between gap-3 rounded-xl border border-rose-500/50 bg-rose-950/50 px-4 py-2.5 text-xs text-rose-200">
+          <div className="flex items-center gap-2 min-w-0">
+            <ShieldAlert className="h-4 w-4 shrink-0 text-rose-400" />
+            <span className="font-semibold">{blockedSwapNotice}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setBlockedSwapNotice(null)}
+            className="rounded p-1 hover:bg-white/10"
+            aria-label="Tutup peringatan"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Active Swap Mode Banner */}
       {swapSource && selectedSwapPlayerId && players[selectedSwapPlayerId] && (
         <div className="rounded-xl border border-amber-400/60 bg-amber-500/15 px-4 py-3 text-xs text-amber-100 space-y-1.5">
@@ -1426,22 +1495,48 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               const swapPreview = getSwapPreviewDot(player, 'startingXI', idx);
               const isInspected =
                 inspected?.list === 'startingXI' && inspected.index === idx;
-              const isUnavailable =
-                player.injuryWeeks > 0 || player.suspendedWeeks > 0;
+              const suspRem = getPlayerSuspendedRemaining(player);
+              const injRem = getPlayerInjuredRemaining(player);
+              const isUnavailable = suspRem > 0 || injRem > 0;
+              const isRhythmRecovering =
+                !isUnavailable &&
+                (player.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+              const injShort = getShortInjuryLabel(
+                player.activeInjuryDiagnosis,
+                player.activeInjuryCause
+              );
+              const injTooltip = player.activeInjuryDiagnosis
+                ? `${player.activeInjuryDiagnosis} (${getInjuryCauseCategoryLabel(player.activeInjuryCause)} • Sisa ${injRem} laga)`
+                : `Cedera • Sisa ${injRem} laga`;
+              const suspTooltip = player.activeSuspensionReason
+                ? `Skorsing ${suspRem} Laga (${player.activeSuspensionReason})`
+                : `Skorsing • Sisa ${suspRem} laga`;
               const lastName =
                 player.name.split(' ').slice(-1)[0] || player.name;
 
-              const fitBorder =
-                evalSlot.positionMultiplier >= 1.0
-                  ? 'border-emerald-400/70'
-                  : evalSlot.positionMultiplier >= 0.9
-                    ? 'border-amber-400/70'
-                    : 'border-rose-400/80';
+              const fitBorder = isUnavailable
+                ? 'border-rose-500/85 ring-1 ring-rose-500/40'
+                : isRhythmRecovering
+                  ? 'border-amber-400/80 ring-1 ring-amber-400/35'
+                  : evalSlot.positionMultiplier >= 1.0
+                    ? 'border-emerald-400/70'
+                    : evalSlot.positionMultiplier >= 0.9
+                      ? 'border-amber-400/70'
+                      : 'border-rose-400/80';
 
               return (
                 <button
                   key={`${slot.slotIndex}-${player.id}`}
                   type="button"
+                  title={
+                    suspRem > 0
+                      ? suspTooltip
+                      : injRem > 0
+                        ? injTooltip
+                        : isRhythmRecovering
+                          ? `⚡ Pemulihan Ritme — Baru pulih dari cedera berat (${player.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`
+                          : undefined
+                  }
                   onClick={() => handleTapPlayer('startingXI', idx, playerId)}
                   style={{
                     left: `${slot.x}%`,
@@ -1457,15 +1552,29 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 >
                   {isUnavailable && (
                     <span
-                      title="Cedera atau skorsing"
-                      className="absolute -top-1 -right-1 h-2.5 w-2.5 rounded-full bg-rose-500 ring-2 ring-slate-950"
-                    />
+                      title={suspRem > 0 ? suspTooltip : injTooltip}
+                      className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-rose-300/70 bg-rose-600 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-white shadow"
+                    >
+                      {suspRem > 0
+                        ? `🟥 Skorsing • ${suspRem}L`
+                        : `🏥 ${injShort} • ${injRem}L`}
+                    </span>
+                  )}
+
+                  {isRhythmRecovering && (
+                    <span
+                      title={`⚡ Pemulihan Ritme — Baru pulih dari cedera berat (${player.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`}
+                      className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-amber-300/75 bg-amber-500 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-slate-950 shadow"
+                    >
+                      <span className="sm:hidden">⚡ Ritme</span>
+                      <span className="hidden sm:inline">⚡ Pemulihan Ritme</span>
+                    </span>
                   )}
 
                   {(evalSlot.isCaptain || evalSlot.isViceCaptain) && (
                     <span
                       title={evalSlot.isCaptain ? 'Kapten Tim' : 'Wakil Kapten'}
-                      className={`absolute -top-2 ${isUnavailable ? 'right-2.5' : '-right-1'} rounded px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none shadow ring-1 ${
+                      className={`absolute -top-2 -right-1 rounded px-1 py-0.5 font-mono text-[9px] font-extrabold leading-none shadow ring-1 ${
                         evalSlot.isCaptain
                           ? 'bg-amber-400 text-slate-950 ring-amber-200'
                           : 'bg-sky-400 text-slate-950 ring-sky-200'
@@ -1590,20 +1699,65 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
 
                 <div>
                   <div className="text-slate-500">Kondisi &amp; Status</div>
-                  <div className="mt-0.5 font-semibold text-slate-100">
-                    {inspectedDetails.player.injuryWeeks > 0 ? (
-                      <span className="inline-flex items-center gap-1 text-rose-300">
-                        <HeartPulse className="h-3.5 w-3.5" />
-                        Cedera {inspectedDetails.player.injuryWeeks} pkn
-                      </span>
-                    ) : inspectedDetails.player.suspendedWeeks > 0 ? (
-                      <span className="inline-flex items-center gap-1 text-amber-300">
-                        <ShieldAlert className="h-3.5 w-3.5" />
-                        Skors {inspectedDetails.player.suspendedWeeks} pkn
-                      </span>
-                    ) : (
-                      <span className="text-emerald-300">Siap Main</span>
-                    )}
+                  <div className="mt-0.5 flex flex-wrap gap-1 font-semibold text-slate-100">
+                    {(() => {
+                      const ip = inspectedDetails.player;
+                      const injRem = getPlayerInjuredRemaining(ip);
+                      const suspRem = getPlayerSuspendedRemaining(ip);
+                      const isRhythmRecovering =
+                        injRem === 0 &&
+                        suspRem === 0 &&
+                        (ip.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+                      const injShort = getShortInjuryLabel(
+                        ip.activeInjuryDiagnosis,
+                        ip.activeInjuryCause
+                      );
+
+                      if (injRem === 0 && suspRem === 0) {
+                        return (
+                          <>
+                            <span className="text-emerald-300">Siap Main</span>
+                            {isRhythmRecovering && (
+                              <span
+                                title={`Baru pulih dari cedera berat (${ip.rhythmRecoveryMatchesRemaining} laga pemulihan ritme tersisa)`}
+                                className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200"
+                              >
+                                ⚡ Pemulihan Ritme
+                              </span>
+                            )}
+                          </>
+                        );
+                      }
+                      return (
+                        <>
+                          {suspRem > 0 && (
+                            <span
+                              title={
+                                ip.activeSuspensionReason ??
+                                `Skorsing ${suspRem} laga`
+                              }
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/45 bg-rose-500/15 px-1.5 py-0.5 text-[11px] text-rose-200"
+                            >
+                              🟥 Skorsing • {suspRem} Laga
+                              {ip.activeSuspensionReason
+                                ? ` (${ip.activeSuspensionReason})`
+                                : ''}
+                            </span>
+                          )}
+                          {injRem > 0 && (
+                            <span
+                              title={`${ip.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(ip.activeInjuryCause)})`}
+                              className="inline-flex items-center gap-1 rounded-md border border-orange-500/45 bg-orange-500/15 px-1.5 py-0.5 text-[11px] text-orange-200"
+                            >
+                              🏥 {injShort} • {injRem} Laga
+                              {ip.activeInjuryDiagnosis
+                                ? ` (${ip.activeInjuryDiagnosis})`
+                                : ''}
+                            </span>
+                          )}
+                        </>
+                      );
+                    })()}
                   </div>
                 </div>
 
@@ -1724,15 +1878,29 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const p = slot.player;
                 const isCap = gamerClub.captainId === p.id;
                 const isVice = gamerClub.viceCaptainId === p.id;
+                const suspRem = getPlayerSuspendedRemaining(p);
+                const injRem = getPlayerInjuredRemaining(p);
+                const injShort = getShortInjuryLabel(
+                  p.activeInjuryDiagnosis,
+                  p.activeInjuryCause
+                );
+                const isRhythmRecovering =
+                  suspRem === 0 &&
+                  injRem === 0 &&
+                  (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
                 return (
                   <div
                     key={`xi-cap-${p.id}-${idx}`}
-                    className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-xs"
+                    className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
+                      suspRem > 0 || injRem > 0
+                        ? 'border-rose-500/50 bg-rose-950/25'
+                        : 'border-slate-800/80 bg-slate-950/60'
+                    }`}
                   >
                     <button
                       type="button"
                       onClick={() => handleTapPlayer('startingXI', idx, p.id)}
-                      className="flex min-w-0 flex-1 items-center gap-2 text-left"
+                      className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-left"
                     >
                       <span className="w-8 shrink-0 font-mono text-[10px] font-bold text-slate-400">
                         {slot.assignedPos}
@@ -1740,6 +1908,32 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       <span className="truncate font-medium text-slate-100">
                         {p.name}
                       </span>
+                      {suspRem > 0 && (
+                        <span
+                          title={
+                            p.activeSuspensionReason ?? `Skorsing ${suspRem} Laga`
+                          }
+                          className="shrink-0 rounded border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rose-200"
+                        >
+                          🟥 Skorsing • {suspRem} Laga
+                        </span>
+                      )}
+                      {injRem > 0 && (
+                        <span
+                          title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
+                          className="shrink-0 rounded border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-orange-200"
+                        >
+                          🏥 {injShort} • {injRem} Laga
+                        </span>
+                      )}
+                      {isRhythmRecovering && (
+                        <span
+                          title={`Baru pulih dari cedera berat (${p.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`}
+                          className="shrink-0 rounded border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[9px] font-bold text-amber-200"
+                        >
+                          ⚡ Pemulihan Ritme
+                        </span>
+                      )}
                     </button>
                     <div className="flex shrink-0 items-center gap-1">
                       <button
@@ -1794,8 +1988,17 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const swapPreview = getSwapPreviewDot(p, 'bench', idx);
                 const isInspected =
                   inspected?.list === 'bench' && inspected.index === idx;
-                const isUnavailable =
-                  p.injuryWeeks > 0 || p.suspendedWeeks > 0;
+                const suspRem = getPlayerSuspendedRemaining(p);
+                const injRem = getPlayerInjuredRemaining(p);
+                const isUnavailable = suspRem > 0 || injRem > 0;
+                const isRhythmRecovering =
+                  !isUnavailable && (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+                const injShort = getShortInjuryLabel(
+                  p.activeInjuryDiagnosis,
+                  p.activeInjuryCause
+                );
+                const swapBlockedIntoXI =
+                  isUnavailable && swapSource?.list === 'startingXI';
                 const isCap = gamerClub.captainId === p.id;
                 const isVice = gamerClub.viceCaptainId === p.id;
 
@@ -1816,7 +2019,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         ? 'scale-[1.01] bg-amber-500/20 ring-2 ring-amber-400'
                         : isInspected
                           ? 'bg-emerald-500/15 ring-1 ring-emerald-400/50'
-                          : 'hover:bg-slate-800/60'
+                          : isUnavailable
+                            ? 'bg-rose-950/15 hover:bg-rose-950/30'
+                            : 'hover:bg-slate-800/60'
                     }`}
                   >
                     <div className="flex min-w-0 items-center gap-3">
@@ -1828,16 +2033,46 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         {p.primaryPos}
                       </span>
                       <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate text-sm font-semibold text-slate-100">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`truncate text-sm font-semibold ${
+                              isUnavailable ? 'text-slate-300' : 'text-slate-100'
+                            }`}
+                          >
                             {p.name}
                           </span>
                           {renderFormTrend(p.form)}
-                          {isUnavailable && (
+                          {suspRem > 0 && (
                             <span
-                              title="Cedera atau skorsing"
-                              className="h-2 w-2 shrink-0 rounded-full bg-rose-500"
-                            />
+                              title={
+                                p.activeSuspensionReason ??
+                                `Skorsing ${suspRem} Laga`
+                              }
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200"
+                            >
+                              🟥 Skorsing • {suspRem} Laga
+                            </span>
+                          )}
+                          {injRem > 0 && (
+                            <span
+                              title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200"
+                            >
+                              🏥 {injShort} • {injRem} Laga
+                            </span>
+                          )}
+                          {isRhythmRecovering && (
+                            <span
+                              title={`Baru pulih dari cedera berat (${p.rhythmRecoveryMatchesRemaining} laga pemulihan ritme tersisa)`}
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200"
+                            >
+                              ⚡ Pemulihan Ritme
+                            </span>
+                          )}
+                          {swapBlockedIntoXI && (
+                            <span className="shrink-0 text-[10px] font-semibold text-rose-300">
+                              (Tak bisa masuk XI)
+                            </span>
                           )}
                         </div>
                         <div className="mt-1 flex items-center gap-2">
@@ -1861,7 +2096,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     </div>
 
                     <div className="flex shrink-0 items-center gap-1.5">
-                      {isOtherSwapTarget && (
+                      {isOtherSwapTarget && !swapBlockedIntoXI && (
                         <span
                           title={swapPreview?.label ?? 'Ketuk untuk bertukar posisi'}
                           className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs font-bold text-amber-300"

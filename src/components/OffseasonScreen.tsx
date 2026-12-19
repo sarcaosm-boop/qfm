@@ -203,7 +203,9 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
     return {
       goldenBoot: {
         ...fallbackBoot,
-        secondaryStatText: `${fallbackBoot.metricValue} ${fallbackBoot.metricLabel}`,
+        secondaryStatText:
+          fallbackBoot.secondaryStatText ??
+          `${fallbackBoot.metricValue} ${fallbackBoot.metricLabel}`,
       },
       playmaker: {
         ...fallbackPlaymaker,
@@ -213,11 +215,15 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
       },
       goldenGlove: {
         ...fallbackGlove,
-        secondaryStatText: `${fallbackGlove.metricValue} ${fallbackGlove.metricLabel}`,
+        secondaryStatText:
+          fallbackGlove.secondaryStatText ??
+          `${fallbackGlove.metricValue} ${fallbackGlove.metricLabel}`,
       },
       ballonDor: {
         ...fallbackBallon,
-        secondaryStatText: `${fallbackBallon.metricValue} Poin Terbaik`,
+        secondaryStatText:
+          fallbackBallon.secondaryStatText ??
+          `${fallbackBallon.metricValue} Poin Terbaik`,
       },
       ballonDorTop5: offseasonState.awards.ballonDorTop5.map((cand) => ({
         playerId: cand.playerId,
@@ -230,14 +236,41 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
     };
   }, [awardsDisplay, offseasonState.awards, players]);
 
+  const getAwardAppearanceMeta = (award?: {
+    playerId?: string;
+    appearances?: number;
+    totalSeasonMatches?: number;
+    minutesPlayed?: number;
+    qualificationNote?: string;
+  }) => {
+    const p = award?.playerId ? players[award.playerId] : undefined;
+    const apps =
+      award?.appearances ?? p?.seasonApps ?? p?.seasonAppearances ?? 0;
+    const total = award?.totalSeasonMatches ?? 38;
+    const mins = award?.minutesPlayed ?? p?.seasonMinutes ?? apps * 80;
+    return {
+      apps,
+      total,
+      mins,
+      note:
+        award?.qualificationNote ??
+        'Syarat minimum penampilan & pembobotan konsistensi sepanjang 38 laga musim.',
+    };
+  };
+
   const awardCards = [
+    {
+      title: 'Player of the Season',
+      award: resolvedAwards.ballonDor,
+      color: 'text-violet-300',
+    },
     {
       title: 'Golden Boot',
       award: resolvedAwards.goldenBoot,
       color: 'text-amber-300',
     },
     {
-      title: 'Playmaker Terbaik',
+      title: 'Playmaker',
       award: resolvedAwards.playmaker,
       color: 'text-sky-300',
     },
@@ -245,11 +278,6 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
       title: 'Golden Glove',
       award: resolvedAwards.goldenGlove,
       color: 'text-emerald-300',
-    },
-    {
-      title: "Ballon d'Or",
-      award: resolvedAwards.ballonDor,
-      color: 'text-violet-300',
     },
   ];
 
@@ -326,28 +354,41 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
         <div className="space-y-5">
           {/* 4 Award Winner Cards */}
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {awardCards.map(({ title, award, color }) => (
-              <div
-                key={title}
-                className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2"
-              >
-                <div className="flex items-center justify-between text-xs">
-                  <span className={`font-bold ${color}`}>{title}</span>
-                  <span className="font-mono font-semibold text-emerald-300">
-                    +{award.ovrBonus} OVR
-                  </span>
+            {awardCards.map(({ title, award, color }) => {
+              const meta = getAwardAppearanceMeta(award);
+              return (
+                <div
+                  key={title}
+                  className="flex flex-col justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-4"
+                >
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className={`font-bold ${color}`}>{title}</span>
+                      <span className="font-mono font-semibold text-emerald-300">
+                        +{award.ovrBonus} OVR
+                      </span>
+                    </div>
+                    <div className="font-display text-base font-bold text-slate-50 truncate">
+                      {award.playerName}
+                    </div>
+                    <div className="text-xs text-slate-400 truncate">
+                      {award.clubName} · {award.primaryPos}
+                    </div>
+                    <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px] font-medium text-slate-200">
+                      {award.secondaryStatText}
+                    </div>
+                  </div>
+                  <div className="space-y-1 border-t border-slate-800/80 pt-2">
+                    <div className="inline-flex items-center rounded border border-slate-700/80 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                      {meta.apps}/{meta.total} Laga • {meta.mins} Menit
+                    </div>
+                    <p className="text-[10px] leading-snug text-slate-400">
+                      {meta.note}
+                    </p>
+                  </div>
                 </div>
-                <div className="font-display text-base font-bold text-slate-50 truncate">
-                  {award.playerName}
-                </div>
-                <div className="text-xs text-slate-400 truncate">
-                  {award.clubName} · {award.primaryPos}
-                </div>
-                <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px] font-medium text-slate-200">
-                  {award.secondaryStatText}
-                </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
 
           {/* Penghargaan Posisi, U-23 & Manajer Terbaik */}
@@ -355,11 +396,12 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
               {[
                 {
-                  title: 'Defender of the Season',
+                  title: 'Best Defender',
                   name: offseasonState.awards.defenderOfSeason.playerName,
                   sub: `${offseasonState.awards.defenderOfSeason.clubName} · ${offseasonState.awards.defenderOfSeason.primaryPos}`,
                   stat: offseasonState.awards.defenderOfSeason.secondaryStatText,
                   cls: 'text-emerald-300',
+                  meta: getAwardAppearanceMeta(offseasonState.awards.defenderOfSeason),
                 },
                 {
                   title: 'Midfielder of the Season',
@@ -367,13 +409,15 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                   sub: `${offseasonState.awards.midfielderOfSeason.clubName} · ${offseasonState.awards.midfielderOfSeason.primaryPos}`,
                   stat: offseasonState.awards.midfielderOfSeason.secondaryStatText,
                   cls: 'text-sky-300',
+                  meta: getAwardAppearanceMeta(offseasonState.awards.midfielderOfSeason),
                 },
                 {
-                  title: 'Young Player (U-23)',
+                  title: 'Young Player',
                   name: offseasonState.awards.youngPlayerOfSeason.playerName,
                   sub: `${offseasonState.awards.youngPlayerOfSeason.clubName} · ${offseasonState.awards.youngPlayerOfSeason.primaryPos}`,
                   stat: offseasonState.awards.youngPlayerOfSeason.secondaryStatText,
                   cls: 'text-amber-300',
+                  meta: getAwardAppearanceMeta(offseasonState.awards.youngPlayerOfSeason),
                 },
                 {
                   title: 'Manager of the Season',
@@ -381,24 +425,37 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                   sub: `${offseasonState.awards.managerOfSeason.clubName} · Rating ${offseasonState.awards.managerOfSeason.rating}`,
                   stat: offseasonState.awards.managerOfSeason.detail,
                   cls: 'text-violet-300',
+                  meta: null,
                 },
               ].map((item) => (
                 <div
                   key={item.title}
-                  className="rounded-xl border border-slate-800 bg-slate-900/80 p-3.5 space-y-1.5"
+                  className="flex flex-col justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
                 >
-                  <div className={`text-[11px] font-bold ${item.cls}`}>
-                    {item.title}
+                  <div className="space-y-1.5">
+                    <div className={`text-[11px] font-bold ${item.cls}`}>
+                      {item.title}
+                    </div>
+                    <div className="truncate font-display text-sm font-bold text-slate-50">
+                      {item.name}
+                    </div>
+                    <div className="truncate text-[11px] text-slate-400">
+                      {item.sub}
+                    </div>
+                    <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200">
+                      {item.stat}
+                    </div>
                   </div>
-                  <div className="truncate font-display text-sm font-bold text-slate-50">
-                    {item.name}
-                  </div>
-                  <div className="truncate text-[11px] text-slate-400">
-                    {item.sub}
-                  </div>
-                  <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200">
-                    {item.stat}
-                  </div>
+                  {item.meta && (
+                    <div className="space-y-1 border-t border-slate-800/80 pt-2">
+                      <div className="inline-flex items-center rounded border border-slate-700/80 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                        {item.meta.apps}/{item.meta.total} Laga • {item.meta.mins} Menit
+                      </div>
+                      <p className="text-[10px] leading-snug text-slate-400">
+                        {item.meta.note}
+                      </p>
+                    </div>
+                  )}
                 </div>
               ))}
             </div>

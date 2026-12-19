@@ -3,14 +3,18 @@
 import React, { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
-  HeartPulse,
-  ShieldAlert,
   Sparkles,
   Users,
   X,
 } from 'lucide-react';
 import { Formation, Player } from '../engine/quantumEngine';
-import { ClubState } from '../engine/seasonEngine';
+import {
+  ClubState,
+  getInjuryCauseCategoryLabel,
+  getPlayerInjuredRemaining,
+  getPlayerSuspendedRemaining,
+  getShortInjuryLabel,
+} from '../engine/seasonEngine';
 import { getPositionGroupColor, getPositionLine } from '../utils/clubVisuals';
 
 interface SquadRotationTabProps {
@@ -101,7 +105,9 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
       rows.reduce((s, r) => s + (r.p.morale ?? 68), 0) / rows.length
     );
     const unavailable = rows.filter(
-      (r) => r.p.injuryWeeks > 0 || r.p.suspendedWeeks > 0
+      (r) =>
+        getPlayerInjuredRemaining(r.p) > 0 ||
+        getPlayerSuspendedRemaining(r.p) > 0
     ).length;
     return { avgStamina, avgMorale, unavailable };
   }, [rows]);
@@ -384,21 +390,59 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                       </span>
                     </td>
                     <td className="px-2 py-2.5">
-                      {p.injuryWeeks > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[10px] font-semibold text-rose-300">
-                          <HeartPulse className="h-3 w-3" />
-                          Cedera {p.injuryWeeks} pkn
-                        </span>
-                      ) : p.suspendedWeeks > 0 ? (
-                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-300">
-                          <ShieldAlert className="h-3 w-3" />
-                          Skors {p.suspendedWeeks} pkn
-                        </span>
-                      ) : (
-                        <span className="text-[11px] font-semibold text-emerald-300">
-                          Siap Main
-                        </span>
-                      )}
+                      {(() => {
+                        const injRem = getPlayerInjuredRemaining(p);
+                        const suspRem = getPlayerSuspendedRemaining(p);
+                        const isRhythmRecovering =
+                          injRem === 0 &&
+                          suspRem === 0 &&
+                          (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+                        const injShort = getShortInjuryLabel(
+                          p.activeInjuryDiagnosis,
+                          p.activeInjuryCause
+                        );
+
+                        if (injRem === 0 && suspRem === 0) {
+                          return (
+                            <div className="flex flex-wrap items-center gap-1">
+                              <span className="text-[11px] font-semibold text-emerald-300">
+                                Siap Main
+                              </span>
+                              {isRhythmRecovering && (
+                                <span
+                                  title={`Baru pulih dari cedera berat (${p.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`}
+                                  className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200"
+                                >
+                                  ⚡ Pemulihan Ritme
+                                </span>
+                              )}
+                            </div>
+                          );
+                        }
+                        return (
+                          <div className="flex flex-wrap gap-1">
+                            {suspRem > 0 && (
+                              <span
+                                title={
+                                  p.activeSuspensionReason ??
+                                  `Skorsing ${suspRem} Laga`
+                                }
+                                className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200"
+                              >
+                                🟥 Skorsing • {suspRem} Laga
+                              </span>
+                            )}
+                            {injRem > 0 && (
+                              <span
+                                title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
+                                className="inline-flex items-center gap-1 rounded-full border border-orange-500/45 bg-orange-500/15 px-2 py-0.5 text-[10px] font-bold text-orange-200"
+                              >
+                                🏥 {injShort} • {injRem} Laga
+                              </span>
+                            )}
+                          </div>
+                        );
+                      })()}
                     </td>
                     <td className="px-2 py-2.5 text-center">
                       <div className="inline-flex items-center gap-1">

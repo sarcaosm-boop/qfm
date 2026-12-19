@@ -14,6 +14,7 @@ import {
 } from 'lucide-react';
 import { createInitialGameDatabase } from './data/database';
 import {
+  AllTimeHeadToHeadRecord,
   Coach,
   Formation,
   FormationSlot,
@@ -25,6 +26,8 @@ import {
   computeSquadPositionNeeds,
   evaluateClubPhilosophyAlignment,
   evaluateClubRivalry,
+  evaluateSeasonHeadToHead,
+  getCanonicalPairKey,
   getClubPhilosophyProfile,
   simulateQuantumMatch,
   validateSelectedTacticalLoadout,
@@ -32,25 +35,28 @@ import {
 import {
   ClubState,
   TRANSFER_CP_COSTS,
-  applyCoachMasteryEvolutionForMatch,
-  applyMatchResultToPlayers,
-  applyRestedBenchStaminaRecovery,
   arrangeBestSymmetricClubSquad,
   attemptPlayerBarterWithProbability,
+  autoSanitizeAiMatchdaySquad,
   boltzmannSampleN,
   buildClubSetupForMatch,
+  buildPlayerSeasonContextMap,
+  commitMatchweekResultsToSeason,
   computeLeagueStandings,
   createEmptyLeagueHistory,
   drawRookieDraftCandidates,
   executeDirectCoachBarter,
+  extractSeasonHeadToHeadFromFixtures,
   finalizeRegenDistributionToAI,
   generate38WeekSchedule,
+  getMatchweekCommitKey,
   getPlayerBarterCPCost,
+  getPlayerInjuredRemaining,
+  getPlayerSuspendedRemaining,
   pickDefaultClubCaptains,
   prepareOffseasonTransition,
-  recordMatchRecentFormForClubs,
-  recordMatchdayIntoLeagueHistory,
   runAiOffseasonBarters,
+  validateMatchdaySquadEligibility,
 } from './engine/seasonEngine';
 import {
   DashboardTab,
@@ -65,9 +71,12 @@ import {
   AUTOSAVE_KEY,
   MANUAL_SLOT_KEYS,
   deleteSaveSlot,
+  mergeAllTimeHeadToHeadMaps,
   normalizeLoadedGameState,
   readAllSaveSlotSummaries,
+  readAllTimeHeadToHeadStorage,
   readSaveSlotState,
+  writeAllTimeHeadToHeadStorage,
   writeSaveSlot,
 } from './utils/saveStorage';
 import { TopHeader } from './components/TopHeader';
@@ -112,7 +121,12 @@ function createInitialState(): GameState {
     offseasonRookieCandidates: [],
     offseasonAiRegensDistributed: false,
     lastAiTransferLogs: [],
-    leagueHistory: createEmptyLeagueHistory(db.clubs),
+    committedMatchweekKeys: [],
+    leagueHistory: {
+      ...createEmptyLeagueHistory(db.clubs),
+      allTimeHeadToHead: readAllTimeHeadToHeadStorage(),
+      committedMatchweekKeys: [],
+    },
   };
 }
 
@@ -229,6 +243,20 @@ function drawTwoClubsFromAll20(
   return [first.id, second.id];
 }
 
+type ActiveMatchdayBroadcast = {
+  matchweek: number;
+  season: number;
+  gamerClubId: string;
+  gamerResult: MatchSimulationResult;
+  weekResults: MatchSimulationResult[];
+  preCommitClubs: Record<string, ClubState>;
+  preMatchPlayers: Record<string, Player>;
+  mergedAllTimeHeadToHead: Record<string, AllTimeHeadToHeadRecord>;
+  allFormationIds: string[];
+  allStrategyIds: string[];
+  committed: boolean;
+};
+
 export function App() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [activeTab, setActiveTab] = useState<DashboardTab>('LINEUP');
@@ -236,11 +264,8 @@ export function App() {
   const [isTipPopupVisible, setIsTipPopupVisible] = useState(false);
   const [fyiModalOpen, setFyiModalOpen] = useState(false);
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
-  const [activeMatchdayBroadcast, setActiveMatchdayBroadcast] = useState<{
-    matchweek: number;
-    gamerResult: MatchSimulationResult;
-    pendingNextState: GameState;
-  } | null>(null);
+  const [activeMatchdayBroadcast, setActiveMatchdayBroadcast] =
+    useState<ActiveMatchdayBroadcast | null>(null);
   const [saveSummaries, setSaveSummaries] = useState(() =>
     readAllSaveSlotSummaries()
   );
@@ -308,6 +333,23 @@ export function App() {
     });
     return { fixture: fix, home, away, rivalry, supporterImpact };
   }, [gamerClub, state.fixtures, state.currentWeek, state.clubs]);
+
+  const gamerSquadEligibility = useMemo(() => {
+    if (!gamerClub) return null;
+    return validateMatchdaySquadEligibility({
+      club: gamerClub,
+      players: state.players,
+      coaches: state.coaches,
+      formations: state.formations,
+      strategies: state.strategies,
+    });
+  }, [
+    gamerClub,
+    state.players,
+    state.coaches,
+    state.formations,
+    state.strategies,
+  ]);
 
   const dashboardHudMetrics = useMemo(() => {
     if (!gamerClub) {
@@ -389,6 +431,17 @@ export function App() {
     setSaveSummaries(readAllSaveSlotSummaries());
   }, [state, gamerClub]);
 
+  // Sinkronkan rekor pertemuan lintas musim (All-Time H2H) ke key khusus localStorage
+  useEffect(() => {
+    const currentMap = state.leagueHistory.allTimeHeadToHead;
+    if (!currentMap || Object.keys(currentMap).length === 0) return;
+    const merged = mergeAllTimeHeadToHeadMaps(
+      currentMap,
+      readAllTimeHeadToHeadStorage()
+    );
+    writeAllTimeHeadToHeadStorage(merged);
+  }, [state.leagueHistory.allTimeHeadToHead]);
+
   // ============================================================================
   // SAVE / LOAD (LOCALSTORAGE SLOTS & JSON) + RESET
   // ============================================================================
@@ -414,7 +467,18 @@ export function App() {
       notify('error', `Data pada ${label} tidak ditemukan atau rusak.`);
       return;
     }
-    setState(loaded);
+    const mergedAllTime = mergeAllTimeHeadToHeadMaps(
+      readAllTimeHeadToHeadStorage(),
+      loaded.leagueHistory.allTimeHeadToHead
+    );
+    writeAllTimeHeadToHeadStorage(mergedAllTime);
+    setState({
+      ...loaded,
+      leagueHistory: {
+        ...loaded.leagueHistory,
+        allTimeHeadToHead: mergedAllTime,
+      },
+    });
     setActiveTab('LINEUP');
     notify(
       'success',
@@ -465,7 +529,18 @@ export function App() {
         notify('error', 'Format file save (.json) tidak valid atau rusak.');
         return;
       }
-      setState(normalized);
+      const mergedAllTime = mergeAllTimeHeadToHeadMaps(
+        readAllTimeHeadToHeadStorage(),
+        normalized.leagueHistory.allTimeHeadToHead
+      );
+      writeAllTimeHeadToHeadStorage(mergedAllTime);
+      setState({
+        ...normalized,
+        leagueHistory: {
+          ...normalized.leagueHistory,
+          allTimeHeadToHead: mergedAllTime,
+        },
+      });
       setActiveTab('LINEUP');
       notify(
         'success',
@@ -1519,6 +1594,31 @@ export function App() {
     const tgtId = tgtList[target.index];
     if (!srcId || !tgtId || srcId === tgtId) return;
 
+    const playerEnteringXI =
+      source.list === 'bench' && target.list === 'startingXI'
+        ? state.players[srcId]
+        : source.list === 'startingXI' && target.list === 'bench'
+          ? state.players[tgtId]
+          : null;
+
+    if (playerEnteringXI) {
+      const susp = getPlayerSuspendedRemaining(playerEnteringXI);
+      const inj = getPlayerInjuredRemaining(playerEnteringXI);
+      if (susp > 0 || inj > 0) {
+        const reason =
+          susp > 0 && inj > 0
+            ? `Skorsing (${susp} Laga) & Cedera (${inj} Laga)`
+            : susp > 0
+              ? `Skorsing (${susp} Laga)`
+              : `Cedera (${inj} Laga)`;
+        notify(
+          'error',
+          `${playerEnteringXI.name} sedang ${reason} dan tidak dapat dipindahkan ke Starting XI.`
+        );
+        return;
+      }
+    }
+
     const srcName = state.players[srcId]?.name ?? 'Pemain A';
     const tgtName = state.players[tgtId]?.name ?? 'Pemain B';
 
@@ -1560,6 +1660,96 @@ export function App() {
     });
 
     notify('success', `Ditukar: ${srcName} ⇄ ${tgtName}`);
+  };
+
+  const handleAutoReplaceUnavailableStarters = () => {
+    if (!gamerClub) return;
+    const formation =
+      state.formations[gamerClub.formationId] ??
+      Object.values(state.formations)[0];
+
+    const nextXI = [...gamerClub.startingXI];
+    const nextBench = [...gamerClub.bench];
+    const replacements: string[] = [];
+
+    for (let xiIdx = 0; xiIdx < nextXI.length; xiIdx++) {
+      const starterId = nextXI[xiIdx];
+      const starter = state.players[starterId];
+      if (!starter) continue;
+
+      const susp = getPlayerSuspendedRemaining(starter);
+      const inj = getPlayerInjuredRemaining(starter);
+      if (susp === 0 && inj === 0) continue;
+
+      const targetPos = formation?.slots[xiIdx]?.pos ?? starter.primaryPos;
+      const targetLine = getPositionLine(targetPos);
+
+      let bestBenchIdx = -1;
+      let bestScore = -Infinity;
+
+      for (let bIdx = 0; bIdx < nextBench.length; bIdx++) {
+        const candId = nextBench[bIdx];
+        const cand = state.players[candId];
+        if (!cand) continue;
+        if (
+          getPlayerSuspendedRemaining(cand) > 0 ||
+          getPlayerInjuredRemaining(cand) > 0
+        ) {
+          continue;
+        }
+
+        const posFitScore =
+          cand.primaryPos === targetPos
+            ? 40
+            : cand.secondaryPos === targetPos
+              ? 26
+              : getPositionLine(cand.primaryPos) === targetLine
+                ? 12
+                : 0;
+        const score = posFitScore + cand.baseOvr * 0.6 + cand.stamina * 0.28;
+        if (score > bestScore) {
+          bestScore = score;
+          bestBenchIdx = bIdx;
+        }
+      }
+
+      if (bestBenchIdx !== -1) {
+        const readyId = nextBench[bestBenchIdx];
+        const readyName = state.players[readyId]?.name ?? readyId;
+        nextXI[xiIdx] = readyId;
+        nextBench[bestBenchIdx] = starterId;
+        replacements.push(`${starter.name} → ${readyName}`);
+      }
+    }
+
+    if (replacements.length === 0) {
+      notify(
+        'error',
+        'Tidak ditemukan pemain cadangan yang siap untuk menggantikan starter absen.'
+      );
+      return;
+    }
+
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [club.id]: {
+            ...club,
+            startingXI: nextXI,
+            bench: nextBench,
+          },
+        },
+      };
+    });
+
+    notify(
+      'success',
+      `Starter absen diganti otomatis: ${replacements.join(', ')}.`
+    );
   };
 
   const handleAutoArrangeBestXI = () => {
@@ -1612,60 +1802,98 @@ export function App() {
     );
     if (weekFixtures.length === 0) return;
 
-    const nextPlayers: Record<string, Player> = {};
-    const canPlayThisWeek: Record<string, boolean> = {};
+    const weekKey = getMatchweekCommitKey(prev.season, prev.currentWeek);
+    const existingCommitted =
+      prev.committedMatchweekKeys ??
+      prev.leagueHistory.committedMatchweekKeys ??
+      [];
+    if (existingCommitted.includes(weekKey)) {
+      return;
+    }
 
-    // 1. Catat kelayakan bermain pekan ini & kurangi 1 pekan absen sebelum laga
+    const gamerClubEntry = Object.values(prev.clubs).find((c) => c.isGamer);
+    if (gamerClubEntry) {
+      const eligibility = validateMatchdaySquadEligibility({
+        club: gamerClubEntry,
+        players: prev.players,
+        coaches: prev.coaches,
+        formations: prev.formations,
+        strategies: prev.strategies,
+      });
+      if (!eligibility.isEligible) {
+        const errorWarning = eligibility.warnings.find(
+          (w) => w.severity === 'error'
+        );
+        notify(
+          'error',
+          errorWarning?.message ??
+            'Starting XI masih memiliki pemain yang terkena skors atau cedera. Ganti terlebih dahulu sebelum bertanding.'
+        );
+        setActiveTab('LINEUP');
+        return;
+      }
+    }
+
+    const canPlayThisWeek: Record<string, boolean> = {};
     for (const [id, p] of Object.entries(prev.players)) {
-      const available = p.injuryWeeks === 0 && p.suspendedWeeks === 0;
-      canPlayThisWeek[id] = available;
-      nextPlayers[id] = {
-        ...p,
-        injuryWeeks: p.injuryWeeks > 0 ? p.injuryWeeks - 1 : 0,
-        suspendedWeeks: p.suspendedWeeks > 0 ? p.suspendedWeeks - 1 : 0,
-        careerAwards: { ...p.careerAwards },
-      };
+      canPlayThisWeek[id] =
+        getPlayerInjuredRemaining(p) === 0 &&
+        getPlayerSuspendedRemaining(p) === 0;
     }
 
     const nextClubs: Record<string, ClubState> = {};
     for (const c of Object.values(prev.clubs)) {
-      nextClubs[c.id] = {
+      const cloned: ClubState = {
         ...c,
         startingXI: [...c.startingXI],
         bench: [...c.bench],
+        reserveIds: c.reserveIds ? [...c.reserveIds] : [],
+        tacticExposureScore: { ...(c.tacticExposureScore ?? {}) },
         stats: { ...c.stats },
         recentForm: c.recentForm ? [...c.recentForm] : [],
       };
-    }
-
-    // Snapshot peringkat klasemen sebelum pekan ini dimainkan (untuk indikator ▲/▼)
-    const preMatchStandings = computeLeagueStandings(nextClubs, prev.fixtures);
-    for (const row of preMatchStandings) {
-      if (nextClubs[row.clubId]) {
-        nextClubs[row.clubId].previousRank = row.rank;
+      if (!cloned.isGamer) {
+        const sanitized = autoSanitizeAiMatchdaySquad({
+          club: cloned,
+          players: prev.players,
+          coaches: prev.coaches,
+          formations: prev.formations,
+          strategies: prev.strategies,
+        });
+        nextClubs[c.id] = sanitized.club;
+      } else {
+        nextClubs[c.id] = cloned;
       }
     }
 
-    const nextCoaches: Record<string, Coach> = { ...prev.coaches };
     const allFormationIds = Object.keys(prev.formations);
     const allStrategyIds = Object.keys(prev.strategies);
 
     const buildClubSetup = (club: ClubState) =>
       buildClubSetupForMatch({
         club,
-        players: nextPlayers,
-        coaches: nextCoaches,
+        players: prev.players,
+        coaches: prev.coaches,
         formations: prev.formations,
         strategies: prev.strategies,
         canPlayThisWeek,
+        preserveClubTactics: !club.isGamer,
       });
 
     const weekResults: MatchSimulationResult[] = [];
-    const participatingPlayerIds = new Set<string>();
-    const fixtureResultMap = new Map<
-      string,
-      { homeGoals: number; awayGoals: number }
-    >();
+    const seasonHeadToHead =
+      prev.leagueHistory.headToHeadHistory &&
+      prev.leagueHistory.headToHeadHistory.length > 0
+        ? prev.leagueHistory.headToHeadHistory
+        : extractSeasonHeadToHeadFromFixtures(prev.fixtures, prev.clubs);
+    const mergedAllTimeHeadToHead = mergeAllTimeHeadToHeadMaps(
+      readAllTimeHeadToHeadStorage(),
+      prev.leagueHistory.allTimeHeadToHead
+    );
+    const playerSeasonContexts = buildPlayerSeasonContextMap(
+      nextClubs,
+      prev.players
+    );
 
     for (const fix of weekFixtures) {
       const homeClub = nextClubs[fix.homeClubId];
@@ -1675,146 +1903,73 @@ export function App() {
       const homeSetup = buildClubSetup(homeClub);
       const awaySetup = buildClubSetup(awayClub);
 
-      // Sinkronkan susunan simetris AI agar penguasaan pelatih & detail klub akurat
-      if (!homeClub.isGamer) {
-        const allHomeIds = Array.from(
-          new Set([...homeClub.startingXI, ...homeClub.bench])
-        );
-        const nextHomeXI = homeSetup.startingXI.map((p) => p.id);
-        const homeXiSet = new Set(nextHomeXI);
-        homeClub.formationId = homeSetup.formation.id;
-        homeClub.tacticId = homeSetup.strategy.id;
-        homeClub.startingXI = nextHomeXI;
-        homeClub.bench = allHomeIds.filter((id) => !homeXiSet.has(id));
-        homeClub.captainId = homeSetup.captainId;
-        homeClub.viceCaptainId = homeSetup.viceCaptainId;
-      }
-      if (!awayClub.isGamer) {
-        const allAwayIds = Array.from(
-          new Set([...awayClub.startingXI, ...awayClub.bench])
-        );
-        const nextAwayXI = awaySetup.startingXI.map((p) => p.id);
-        const awayXiSet = new Set(nextAwayXI);
-        awayClub.formationId = awaySetup.formation.id;
-        awayClub.tacticId = awaySetup.strategy.id;
-        awayClub.startingXI = nextAwayXI;
-        awayClub.bench = allAwayIds.filter((id) => !awayXiSet.has(id));
-        awayClub.captainId = awaySetup.captainId;
-        awayClub.viceCaptainId = awaySetup.viceCaptainId;
-      }
-
+      const allTimeRecord =
+        mergedAllTimeHeadToHead[getCanonicalPairKey(homeClub.id, awayClub.id)];
+      const headToHeadEval = evaluateSeasonHeadToHead(
+        homeClub.id,
+        homeClub.name,
+        awayClub.id,
+        awayClub.name,
+        seasonHeadToHead,
+        allTimeRecord
+      );
       const res = simulateQuantumMatch(
         homeSetup,
         awaySetup,
-        prev.quantumMatrix
+        prev.quantumMatrix,
+        seasonHeadToHead,
+        allTimeRecord,
+        playerSeasonContexts
       );
-      weekResults.push(res);
-      fixtureResultMap.set(fix.id, {
-        homeGoals: res.homeGoals,
-        awayGoals: res.awayGoals,
-      });
-
-      homeClub.consecutiveStrategyWeeks =
-        homeClub.lastStrategyId === homeClub.tacticId
-          ? (homeClub.consecutiveStrategyWeeks ?? 0) + 1
-          : 0;
-      homeClub.lastStrategyId = homeClub.tacticId;
-
-      awayClub.consecutiveStrategyWeeks =
-        awayClub.lastStrategyId === awayClub.tacticId
-          ? (awayClub.consecutiveStrategyWeeks ?? 0) + 1
-          : 0;
-      awayClub.lastStrategyId = awayClub.tacticId;
-
-      // Evolusi penguasaan formasi & taktik pelatih untuk kedua klub (Gamer & AI)
-      applyCoachMasteryEvolutionForMatch({
-        coaches: nextCoaches,
-        homeClub,
-        awayClub,
-        outcome: res.outcome,
-        allFormationIds,
-        allStrategyIds,
-      });
-
-      // Update club stats
-      homeClub.stats.played += 1;
-      homeClub.stats.gf += res.homeGoals;
-      homeClub.stats.ga += res.awayGoals;
-      awayClub.stats.played += 1;
-      awayClub.stats.gf += res.awayGoals;
-      awayClub.stats.ga += res.homeGoals;
-
-      if (res.outcome === 'HOME_WIN') {
-        homeClub.stats.won += 1;
-        homeClub.stats.pts += 3;
-        awayClub.stats.lost += 1;
-      } else if (res.outcome === 'AWAY_WIN') {
-        awayClub.stats.won += 1;
-        awayClub.stats.pts += 3;
-        homeClub.stats.lost += 1;
-      } else {
-        homeClub.stats.drawn += 1;
-        awayClub.stats.drawn += 1;
-        homeClub.stats.pts += 1;
-        awayClub.stats.pts += 1;
+      if (headToHeadEval.allTimeRecord && !res.headToHead.allTimeRecord) {
+        res.headToHead.allTimeRecord = headToHeadEval.allTimeRecord;
       }
-
-      // Catat 5 hasil terakhir kedua klub (simetri Gamer & AI)
-      recordMatchRecentFormForClubs({
-        homeClub,
-        awayClub,
-        homeGoals: res.homeGoals,
-        awayGoals: res.awayGoals,
-        outcome: res.outcome,
-      });
-
-      // Akumulasi penuh statistik pemain (homePlayerStats & awayPlayerStats),
-      // evolusi OVR anti-inflasi, stamina, form, dan disiplin untuk Gamer & AI
-      applyMatchResultToPlayers({
-        players: nextPlayers,
-        result: res,
-        participatingPlayerIds,
-      });
+      weekResults.push(res);
     }
 
-    // Pemulihan pemain cadangan yang tidak bermain sama sekali (+20 s.d. +25 stamina, maks 100)
-    applyRestedBenchStaminaRecovery(
-      nextPlayers,
-      nextClubs,
-      participatingPlayerIds
-    );
+    const commitBundle = (
+      bundle: ActiveMatchdayBroadcast,
+      baseState: GameState
+    ): GameState => {
+      const commitResult = commitMatchweekResultsToSeason({
+        season: bundle.season,
+        matchweek: bundle.matchweek,
+        clubs: bundle.preCommitClubs,
+        players: baseState.players,
+        coaches: baseState.coaches,
+        fixtures: baseState.fixtures,
+        weekResults: bundle.weekResults,
+        leagueHistory: {
+          ...baseState.leagueHistory,
+          allTimeHeadToHead: bundle.mergedAllTimeHeadToHead,
+        },
+        allFormationIds: bundle.allFormationIds,
+        allStrategyIds: bundle.allStrategyIds,
+        committedMatchweekKeys: baseState.committedMatchweekKeys,
+      });
 
-    const updatedLeagueHistory = recordMatchdayIntoLeagueHistory({
-      history: prev.leagueHistory,
-      season: prev.season,
-      week: prev.currentWeek,
-      weekResults,
-      clubs: nextClubs,
-      players: nextPlayers,
-    });
+      writeAllTimeHeadToHeadStorage(
+        commitResult.leagueHistory.allTimeHeadToHead ??
+          bundle.mergedAllTimeHeadToHead
+      );
 
-    const nextFixtures = prev.fixtures.map((f) => {
-      const res = fixtureResultMap.get(f.id);
-      if (!res) return f;
-      return {
-        ...f,
-        played: true,
-        homeGoals: res.homeGoals,
-        awayGoals: res.awayGoals,
+      const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
+
+      const nextState: GameState = {
+        ...baseState,
+        currentWeek: nextWeek,
+        clubs: commitResult.clubs,
+        coaches: commitResult.coaches,
+        players: commitResult.players,
+        fixtures: commitResult.fixtures,
+        lastWeekResults: bundle.weekResults,
+        leagueHistory: commitResult.leagueHistory,
+        committedMatchweekKeys: commitResult.committedMatchweekKeys,
       };
-    });
 
-    const nextWeek = prev.currentWeek < 38 ? prev.currentWeek + 1 : 38;
-
-    const pendingNextState: GameState = {
-      ...prev,
-      currentWeek: nextWeek,
-      clubs: nextClubs,
-      coaches: nextCoaches,
-      players: nextPlayers,
-      fixtures: nextFixtures,
-      lastWeekResults: weekResults,
-      leagueHistory: updatedLeagueHistory,
+      writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+      setSaveSummaries(readAllSaveSlotSummaries());
+      return nextState;
     };
 
     const gClub = Object.values(prev.clubs).find((c) => c.isGamer);
@@ -1825,22 +1980,89 @@ export function App() {
           )
         : undefined) ?? weekResults[0];
 
+    const draftBroadcast = {
+      matchweek: prev.currentWeek,
+      season: prev.season,
+      gamerClubId: gClub?.id ?? '',
+      gamerResult,
+      weekResults,
+      preCommitClubs: nextClubs,
+      preMatchPlayers: prev.players,
+      mergedAllTimeHeadToHead,
+      allFormationIds,
+      allStrategyIds,
+      committed: false,
+    };
+
     if (gamerResult) {
       setIsTipPopupVisible(false);
-      setActiveMatchdayBroadcast({
-        matchweek: prev.currentWeek,
-        gamerResult,
-        pendingNextState,
-      });
+      // Anti-spoiler: jangan ubah state papan skor / klasemen selama Fase 1 & 2 berlangsung
+      setActiveMatchdayBroadcast(draftBroadcast);
     } else {
-      setState(pendingNextState);
+      const committedState = commitBundle(draftBroadcast, prev);
+      setState(committedState);
     }
+  };
+
+  const commitActiveBroadcastAtomic = () => {
+    if (!activeMatchdayBroadcast || activeMatchdayBroadcast.committed) return;
+    const bundle = activeMatchdayBroadcast;
+
+    const commitResult = commitMatchweekResultsToSeason({
+      season: bundle.season,
+      matchweek: bundle.matchweek,
+      clubs: bundle.preCommitClubs,
+      players: state.players,
+      coaches: state.coaches,
+      fixtures: state.fixtures,
+      weekResults: bundle.weekResults,
+      leagueHistory: {
+        ...state.leagueHistory,
+        allTimeHeadToHead: bundle.mergedAllTimeHeadToHead,
+      },
+      allFormationIds: bundle.allFormationIds,
+      allStrategyIds: bundle.allStrategyIds,
+      committedMatchweekKeys: state.committedMatchweekKeys,
+    });
+
+    writeAllTimeHeadToHeadStorage(
+      commitResult.leagueHistory.allTimeHeadToHead ??
+        bundle.mergedAllTimeHeadToHead
+    );
+
+    const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
+    const nextState: GameState = {
+      ...state,
+      currentWeek: nextWeek,
+      clubs: commitResult.clubs,
+      coaches: commitResult.coaches,
+      players: commitResult.players,
+      fixtures: commitResult.fixtures,
+      lastWeekResults: bundle.weekResults,
+      leagueHistory: commitResult.leagueHistory,
+      committedMatchweekKeys: commitResult.committedMatchweekKeys,
+    };
+
+    setState(nextState);
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    setSaveSummaries(readAllSaveSlotSummaries());
+    setActiveMatchdayBroadcast((curr) =>
+      curr && curr.matchweek === bundle.matchweek
+        ? { ...curr, committed: true }
+        : curr
+    );
+  };
+
+  const handleEnterBroadcastPostMatch = () => {
+    commitActiveBroadcastAtomic();
   };
 
   const handleCompleteMatchdayBroadcast = () => {
     if (!activeMatchdayBroadcast) return;
-    const { pendingNextState, matchweek } = activeMatchdayBroadcast;
-    setState(pendingNextState);
+    const { matchweek, committed } = activeMatchdayBroadcast;
+    if (!committed) {
+      commitActiveBroadcastAtomic();
+    }
     setActiveMatchdayBroadcast(null);
     notify(
       'success',
@@ -2214,6 +2436,9 @@ export function App() {
           gamerRank={dashboardHudMetrics.gamerRank}
           avgMorale={dashboardHudMetrics.avgMorale}
           avgStamina={dashboardHudMetrics.avgStamina}
+          liveBroadcastWeek={
+            activeMatchdayBroadcast ? activeMatchdayBroadcast.matchweek : null
+          }
           onOpenFyiModal={() => setFyiModalOpen(true)}
           onSaveToManualSlot={handleSaveToManualSlot}
           onLoadFromSlot={handleLoadFromSlot}
@@ -2225,70 +2450,185 @@ export function App() {
 
         {state.screen === 'DASHBOARD' && gamerClub && (
           <div className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur-md">
-            <div className="mx-auto flex max-w-[1200px] flex-col gap-2 px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-              <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                <span className="shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300 tabular-nums">
-                  Pekan {state.currentWeek} / 38
-                </span>
-                {dashboardHudMetrics.isSeasonFinished ? (
-                  <span className="truncate font-semibold text-amber-300">
-                    Seluruh 38 pekan musim reguler telah selesai
-                  </span>
-                ) : nextMatchPreview ? (
-                  <>
-                    <span className="truncate font-bold text-slate-100">
-                      {nextMatchPreview.home.name} vs{' '}
-                      {nextMatchPreview.away.name}
-                    </span>
-                    {nextMatchPreview.rivalry.isRivalry && (
-                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
-                        <Swords className="h-3 w-3" />
-                        {nextMatchPreview.rivalry.rivalryName}
+            <div className="mx-auto flex max-w-[1200px] flex-col gap-2 px-4 py-2 sm:px-6">
+              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
+                  {activeMatchdayBroadcast ? (
+                    <>
+                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
+                        SIARAN LANGSUNG • PEKAN {activeMatchdayBroadcast.matchweek}
                       </span>
-                    )}
-                  </>
-                ) : null}
+                      <span className="truncate font-semibold text-slate-300">
+                        Menyiarkan pertandingan secara langsung — skor &amp; klasemen diperbarui pada Fase 3
+                      </span>
+                    </>
+                  ) : (
+                    <>
+                      <span className="shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300 tabular-nums">
+                        Pekan {state.currentWeek} / 38
+                      </span>
+                      {dashboardHudMetrics.isSeasonFinished ? (
+                        <span className="truncate font-semibold text-amber-300">
+                          Seluruh 38 pekan musim reguler telah selesai
+                        </span>
+                      ) : nextMatchPreview ? (
+                        <>
+                          <span className="truncate font-bold text-slate-100">
+                            {nextMatchPreview.home.name} vs{' '}
+                            {nextMatchPreview.away.name}
+                          </span>
+                          {nextMatchPreview.rivalry.isRivalry && (
+                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
+                              <Swords className="h-3 w-3" />
+                              {nextMatchPreview.rivalry.rivalryName}
+                            </span>
+                          )}
+                          {gamerSquadEligibility &&
+                            gamerSquadEligibility.isEligible &&
+                            (() => {
+                              const lowCount =
+                                gamerSquadEligibility.lowStaminaStarterIds.length;
+                              const philTier =
+                                gamerSquadEligibility.philosophyEvaluation?.tier;
+                              const philLabel =
+                                philTier === 'BENTURAN_FILOSOFI'
+                                  ? 'Benturan Filosofi'
+                                  : philTier === 'KURANG_COCOK'
+                                    ? 'Filosofi Kompromi'
+                                    : null;
+                              if (lowCount === 0 && !philLabel) return null;
+                              const parts: string[] = [];
+                              if (lowCount > 0) {
+                                parts.push(`${lowCount} Starter Lelah (<65%)`);
+                              }
+                              if (philLabel) {
+                                parts.push(philLabel);
+                              }
+                              return (
+                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200">
+                                  <AlertTriangle className="h-3 w-3 shrink-0 text-amber-300" />
+                                  <span>⚠️ {parts.join(' • ')}</span>
+                                </span>
+                              );
+                            })()}
+                        </>
+                      ) : null}
+                    </>
+                  )}
+                </div>
+
+                <div className="shrink-0">
+                  {activeMatchdayBroadcast ? (
+                    <button
+                      type="button"
+                      disabled
+                      className="inline-flex min-h-[40px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 text-xs font-extrabold text-rose-200 sm:w-auto"
+                    >
+                      <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
+                      <span>
+                        SIARAN LANGSUNG • PEKAN {activeMatchdayBroadcast.matchweek}
+                      </span>
+                    </button>
+                  ) : dashboardHudMetrics.isSeasonFinished ? (
+                    <button
+                      type="button"
+                      onClick={handleEnterOffseason}
+                      className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 sm:w-auto"
+                    >
+                      <Trophy className="h-4 w-4 shrink-0" />
+                      <span>Akhir Musim — Masuk Evaluasi &amp; Bursa</span>
+                    </button>
+                  ) : nextMatchPreview ? (
+                    (() => {
+                      const opponent =
+                        nextMatchPreview.home.id === gamerClub.id
+                          ? nextMatchPreview.away
+                          : nextMatchPreview.home;
+                      const isBlocked = Boolean(
+                        gamerSquadEligibility && !gamerSquadEligibility.isEligible
+                      );
+                      return (
+                        <button
+                          type="button"
+                          disabled={isBlocked}
+                          onClick={handleSimulateCurrentWeek}
+                          title={
+                            isBlocked
+                              ? 'Ganti starter yang terkena skorsing atau cedera terlebih dahulu'
+                              : undefined
+                          }
+                          className={`inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold transition-colors sm:w-auto ${
+                            isBlocked
+                              ? 'cursor-not-allowed border border-rose-500/40 bg-slate-800 text-slate-400 opacity-70'
+                              : 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-950/50 hover:bg-emerald-400'
+                          }`}
+                        >
+                          <span className="truncate">
+                            ⚽ Mainkan Laga — Pekan {state.currentWeek}:{' '}
+                            {gamerClub.shortName} vs {opponent.shortName}
+                          </span>
+                        </button>
+                      );
+                    })()
+                  ) : null}
+                </div>
               </div>
 
-              <div className="shrink-0">
-                {activeMatchdayBroadcast ? (
-                  <button
-                    type="button"
-                    disabled
-                    className="inline-flex min-h-[40px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-extrabold text-slate-300 sm:w-auto"
-                  >
-                    <span>Sedang Berlangsung...</span>
-                  </button>
-                ) : dashboardHudMetrics.isSeasonFinished ? (
-                  <button
-                    type="button"
-                    onClick={handleEnterOffseason}
-                    className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 sm:w-auto"
-                  >
-                    <Trophy className="h-4 w-4 shrink-0" />
-                    <span>Akhir Musim — Masuk Evaluasi &amp; Bursa</span>
-                  </button>
-                ) : nextMatchPreview ? (
-                  (() => {
-                    const opponent =
-                      nextMatchPreview.home.id === gamerClub.id
-                        ? nextMatchPreview.away
-                        : nextMatchPreview.home;
-                    return (
+              {/* Peringatan Merah Pemblokir Kick-Off saat Starter Skorsing / Cedera */}
+              {!activeMatchdayBroadcast &&
+                !dashboardHudMetrics.isSeasonFinished &&
+                gamerSquadEligibility &&
+                !gamerSquadEligibility.isEligible && (
+                  <div className="flex flex-col gap-2 rounded-xl border border-rose-500/55 bg-rose-950/55 px-3 py-2 text-xs text-rose-100 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex min-w-0 items-start gap-2 sm:items-center">
+                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400 sm:mt-0" />
+                      <div className="min-w-0">
+                        <span className="font-bold text-rose-200">
+                          Kick-off diblokir:
+                        </span>{' '}
+                        <span className="text-rose-100">
+                          {gamerSquadEligibility.ineligibleStarterIds
+                            .map((pid) => {
+                              const p = state.players[pid];
+                              if (!p) return pid;
+                              const susp = getPlayerSuspendedRemaining(p);
+                              const inj = getPlayerInjuredRemaining(p);
+                              const tags: string[] = [];
+                              if (susp > 0) {
+                                tags.push(
+                                  `Skorsing ${susp} Laga${p.activeSuspensionReason ? ` • ${p.activeSuspensionReason}` : ''}`
+                                );
+                              }
+                              if (inj > 0) {
+                                tags.push(
+                                  `Cedera ${inj} Laga${p.activeInjuryDiagnosis ? ` • ${p.activeInjuryDiagnosis}` : ''}`
+                                );
+                              }
+                              return `${p.name} (${tags.join(', ')})`;
+                            })
+                            .join(' · ')}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
                       <button
                         type="button"
-                        onClick={handleSimulateCurrentWeek}
-                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 shadow-md shadow-emerald-950/50 transition-colors hover:bg-emerald-400 sm:w-auto"
+                        onClick={handleAutoReplaceUnavailableStarters}
+                        className="inline-flex min-h-[32px] items-center justify-center rounded-lg bg-rose-500 px-3 text-[11px] font-extrabold text-white transition-colors hover:bg-rose-400"
                       >
-                        <span className="truncate">
-                          ⚽ Mainkan Laga — Pekan {state.currentWeek}:{' '}
-                          {gamerClub.shortName} vs {opponent.shortName}
-                        </span>
+                        Ganti Otomatis dengan Pemain Siap
                       </button>
-                    );
-                  })()
-                ) : null}
-              </div>
+                      <button
+                        type="button"
+                        onClick={() => handleSelectTab('LINEUP')}
+                        className="inline-flex min-h-[32px] items-center justify-center rounded-lg border border-rose-400/50 bg-slate-950/80 px-3 text-[11px] font-bold text-rose-200 transition-colors hover:bg-slate-900"
+                      >
+                        Buka Lineup
+                      </button>
+                    </div>
+                  </div>
+                )}
             </div>
           </div>
         )}
@@ -2563,6 +2903,7 @@ export function App() {
                 onSetCaptain={handleSetCaptain}
                 onSetViceCaptain={handleSetViceCaptain}
                 onSwapPlayers={handleSwapPlayers}
+                onBlockedSwapWarning={(msg) => notify('error', msg)}
                 onAutoArrangeBestXI={handleAutoArrangeBestXI}
                 onOpenAllFyiModal={() => setFyiModalOpen(true)}
               />
@@ -2718,6 +3059,10 @@ export function App() {
           matchResult={activeMatchdayBroadcast.gamerResult}
           matchweek={activeMatchdayBroadcast.matchweek}
           clubs={state.clubs}
+          players={state.players}
+          preMatchPlayers={activeMatchdayBroadcast.preMatchPlayers}
+          gamerClubId={activeMatchdayBroadcast.gamerClubId}
+          onEnterPostMatch={handleEnterBroadcastPostMatch}
           onComplete={handleCompleteMatchdayBroadcast}
         />
       )}
