@@ -90,6 +90,8 @@ import {
   offlineSaveStorage,
   registerAndroidAppStateListener,
   registerAndroidBackButton,
+  stadiumAudioEngine,
+  stopAllMatchAudio,
 } from './utils/androidBridge';
 import { TopHeader } from './components/TopHeader';
 import { ClubSelectionScreen } from './components/ClubSelectionScreen';
@@ -526,7 +528,8 @@ export function App() {
 
     const cleanupAppState = registerAndroidAppStateListener((isActive) => {
       if (!isActive) {
-        // Jeda simulasi live dan pastikan progres tersimpan saat pindah aplikasi
+        // Jeda simulasi live, hentikan suara komentator & stadion, dan pastikan progres tersimpan saat pindah aplikasi
+        stopAllMatchAudio();
         setBroadcastPauseSignal((n) => n + 1);
         const snap = latestStateRef.current;
         if (snap.screen !== 'SETUP' && latestGamerClubRef.current) {
@@ -1895,6 +1898,7 @@ export function App() {
   // ============================================================================
 
   const handleSimulateCurrentWeek = () => {
+    stadiumAudioEngine.unlockAudioContext();
     if (activeMatchdayBroadcast) return;
     const prev = state;
     const weekFixtures = prev.fixtures.filter(

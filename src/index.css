@@ -88,3 +88,67 @@
     transition-duration: 0.01ms !important;
   }
 }
+
+@keyframes flashNewsMarquee {
+  0% {
+    transform: translateX(0%);
+  }
+  100% {
+    transform: translateX(-100%);
+  }
+}
+
+.animate-flash-marquee {
+  display: inline-block;
+  white-space: nowrap;
+  padding-left: 100%;
+  animation-name: flashNewsMarquee;
+  animation-timing-function: linear;
+  animation-iteration-count: 1;
+  will-change: transform;
+}
+
+@keyframes goalNetShake {
+  0%, 100% {
+    transform: translateX(0px);
+  }
+  20% {
+    transform: translateX(2.4px) scaleX(1.06);
+  }
+  40% {
+    transform: translateX(-1.8px) scaleX(0.96);
+  }
+  60% {
+    transform: translateX(1.6px) scaleX(1.04);
+  }
+  80% {
+    transform: translateX(-1px) scaleX(0.98);
+  }
+}
+
+.animate-net-shake-right {
+  transform-box: fill-box;
+  transform-origin: left center;
+  animation: goalNetShake 0.45s ease-in-out 2;
+}
+
+.animate-net-shake-left {
+  transform-box: fill-box;
+  transform-origin: right center;
+  animation: goalNetShake 0.45s ease-in-out 2;
+}
+
+@keyframes tacticalShiftBlink {
+  0%, 100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.42;
+  }
+}
+
+.animate-tactical-blink {
+  animation: tacticalShiftBlink 0.55s ease-in-out 3;
+}
+
+

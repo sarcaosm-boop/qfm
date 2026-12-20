@@ -7,6 +7,8 @@ import {
   ArrowRight,
   BarChart3,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   CloudDrizzle,
   CloudRain,
   FastForward,
@@ -57,6 +59,32 @@ import {
 } from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
 import { getPhilosophyTierStyle } from './ClubPhilosophyCard';
+import {
+  ClassicMatchPitch2D,
+  MatchTimelineEvent,
+  MatchTimelineEventKind,
+} from './ClassicMatchPitch2D';
+import {
+  offlineSaveStorage,
+  playMatchStadiumSfx,
+  playStadiumTensionEffect,
+  speakEnglishCommentaryVoice,
+  stadiumAudioEngine,
+  stopAllMatchAudio,
+  testMatchAudioSuite,
+} from '../utils/androidBridge';
+
+const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
+const KEY_EVENTS_FOR_2X = new Set<MatchTimelineEventKind>([
+  'GOAL_OPEN_PLAY',
+  'GOAL_SET_PIECE',
+  'BIG_CHANCE_SAVED',
+  'RED_CARD',
+  'TACTICAL_SHIFT',
+  'KICKOFF',
+  'HALFTIME',
+  'FULLTIME',
+]);
 
 type BroadcastPhase = 'PRE_MATCH' | 'LIVE_MATCH' | 'POST_MATCH' | 'MEDIA_SOCIAL';
 type PlaybackSpeed = 1 | 2;
@@ -399,6 +427,16 @@ function getLiveEntryVisual(entry: LiveCommentaryEntry) {
         headlineCls: 'text-emerald-200',
         icon: entry.eventType === 'SHOT_BLOCKED' ? '🛡️' : '🧱',
       };
+    case 'TACTICAL_SHIFT':
+      return {
+        cardCls:
+          'border-violet-400/50 border-l-4 border-l-violet-400 bg-violet-950/35 p-3',
+        badgeCls:
+          'border-violet-300/60 bg-violet-500/25 text-violet-100 font-extrabold',
+        minCls: 'bg-violet-500/35 text-violet-100',
+        headlineCls: 'text-violet-100',
+        icon: '📋',
+      };
     case 'TACTICAL_NOTE':
     case 'ATMOSPHERE':
       return {
@@ -537,11 +575,17 @@ export const MatchdayBroadcastOverlay: React.FC<
   const [postStatsModalOpen, setPostStatsModalOpen] = useState<boolean>(false);
   const [postRatingsModalOpen, setPostRatingsModalOpen] = useState<boolean>(false);
   const [ratingsTeamTab, setRatingsTeamTab] = useState<'HOME' | 'AWAY'>('HOME');
+  const [showLiveDetails, setShowLiveDetails] = useState<boolean>(false);
+  const [showPitch2D, setShowPitch2D] = useState<boolean>(true);
+  const [isCommentaryAudioOn, setIsCommentaryAudioOn] = useState<boolean>(() =>
+    offlineSaveStorage.loadSync<boolean>(COMMENTARY_AUDIO_STORAGE_KEY, true)
+  );
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const commentaryScrollRef = useRef<HTMLDivElement | null>(null);
   const isUserScrolledUpRef = useRef<boolean>(false);
   const postMatchTriggeredRef = useRef<boolean>(false);
+  const lastSpokenEntryKeyRef = useRef<string | null>(null);
 
   const broadcast = matchResult.threePhaseBroadcast;
   const liveEntries = broadcast.phase2LiveMatch.entries;
@@ -570,8 +614,12 @@ export const MatchdayBroadcastOverlay: React.FC<
     setPostStatsModalOpen(false);
     setPostRatingsModalOpen(false);
     setRatingsTeamTab('HOME');
+    setShowLiveDetails(false);
+    setShowPitch2D(true);
     isUserScrolledUpRef.current = false;
     postMatchTriggeredRef.current = false;
+    lastSpokenEntryKeyRef.current = null;
+    stopAllMatchAudio();
   }, [matchResult]);
 
   // Atomically commit Matchweek N results as soon as Phase 3 (POST_MATCH) or Phase 4 opens
@@ -585,13 +633,27 @@ export const MatchdayBroadcastOverlay: React.FC<
     }
   }, [phase, onEnterPostMatch]);
 
-  // Auto-pause live commentary when Android app moves to background
+  // Auto-pause live commentary & stop all match audio when Android app moves to background
   useEffect(() => {
     if (!pauseSignal) return;
+    stopAllMatchAudio();
     if (phase === 'LIVE_MATCH') {
       setIsPaused(true);
     }
   }, [pauseSignal, phase]);
+
+  // Stop voice and stadium ambience automatically when unmounting or leaving LIVE_MATCH phase
+  useEffect(() => {
+    if (phase !== 'LIVE_MATCH') {
+      stopAllMatchAudio();
+    }
+  }, [phase]);
+
+  useEffect(() => {
+    return () => {
+      stopAllMatchAudio();
+    };
+  }, []);
 
   // Register Android hardware Back button handler for overlay modals & live match
   useEffect(() => {
@@ -609,6 +671,10 @@ export const MatchdayBroadcastOverlay: React.FC<
         setPostRatingsModalOpen(false);
         return true;
       }
+      if (phase === 'LIVE_MATCH' && showLiveDetails) {
+        setShowLiveDetails(false);
+        return true;
+      }
       if (phase === 'LIVE_MATCH' && !isLiveComplete && !isPaused) {
         setIsPaused(true);
         return true;
@@ -624,6 +690,7 @@ export const MatchdayBroadcastOverlay: React.FC<
     postStatsModalOpen,
     postRatingsModalOpen,
     phase,
+    showLiveDetails,
     isLiveComplete,
     isPaused,
   ]);
@@ -674,6 +741,239 @@ export const MatchdayBroadcastOverlay: React.FC<
 
   const latestEntry =
     visibleEntries[visibleEntries.length - 1] ?? liveEntries[0];
+
+  // Derive live red card count, initial philosophies, & full visibleEvents array for ClassicMatchPitch2D
+  const {
+    latestPitchEvent,
+    visiblePitchEvents,
+    liveRedCards,
+    homeInitialPhilosophy,
+    awayInitialPhilosophy,
+    homePitchLineup,
+    awayPitchLineup,
+  } = useMemo(() => {
+    const tacticToPhilLabel = (tacticId?: string): string => {
+      switch ((tacticId ?? '').toLowerCase()) {
+        case 'gegenpressing':
+          return 'Gegenpressing';
+        case 'tiki_taka':
+          return 'Tiki-Taka';
+        case 'counter_attack':
+          return 'Counter-Attack';
+        case 'wing_play':
+          return 'Wing Play';
+        case 'park_the_bus':
+          return 'Park the Bus';
+        case 'total_football':
+          return 'Total Football';
+        case 'long_ball':
+          return 'Direct Long Ball';
+        case 'catenaccio':
+          return 'Catenaccio';
+        case 'overload_midfield':
+          return 'Overload Midfield';
+        case 'high_line_offside':
+          return 'High Line & Offside Trap';
+        default:
+          return 'Balanced';
+      }
+    };
+
+    const hNameL = homeName.toLowerCase();
+    const aNameL = awayName.toLowerCase();
+    const hShortL = homeShort.toLowerCase();
+    const aShortL = awayShort.toLowerCase();
+    const homeFirstWord = hNameL.split(/\s+/)[0] ?? '';
+    const awayFirstWord = aNameL.split(/\s+/)[0] ?? '';
+
+    const detectSide = (
+      entry: LiveCommentaryEntry,
+      prevEntry?: LiveCommentaryEntry
+    ): 'HOME' | 'AWAY' | 'NEUTRAL' => {
+      if (entry.teamSide && entry.teamSide !== 'NEUTRAL') {
+        return entry.teamSide;
+      }
+      if (entry.eventType === 'GOAL') {
+        if (prevEntry) {
+          if (entry.runningHomeGoals > prevEntry.runningHomeGoals) return 'HOME';
+          if (entry.runningAwayGoals > prevEntry.runningAwayGoals) return 'AWAY';
+        }
+        const matchedGoal = matchResult.goals.find(
+          (g) => Math.abs(g.minute - entry.minute) <= 1
+        );
+        if (matchedGoal) {
+          return matchedGoal.teamId === matchResult.homeClubId ? 'HOME' : 'AWAY';
+        }
+      }
+
+      const text = `${entry.headline} ${entry.commentary}`.toLowerCase();
+      const homeHit =
+        (hNameL.length > 2 && text.includes(hNameL)) ||
+        (homeFirstWord.length > 3 && text.includes(homeFirstWord)) ||
+        (hShortL.length >= 3 &&
+          new RegExp(
+            `\\b${hShortL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`
+          ).test(text));
+      const awayHit =
+        (aNameL.length > 2 && text.includes(aNameL)) ||
+        (awayFirstWord.length > 3 && text.includes(awayFirstWord)) ||
+        (aShortL.length >= 3 &&
+          new RegExp(
+            `\\b${aShortL.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\b`
+          ).test(text));
+
+      if (homeHit && !awayHit) return 'HOME';
+      if (awayHit && !homeHit) return 'AWAY';
+      if (homeHit && awayHit) {
+        return text.indexOf(homeFirstWord) < text.indexOf(awayFirstWord)
+          ? 'HOME'
+          : 'AWAY';
+      }
+      return 'NEUTRAL';
+    };
+
+    const mapEntryToPitchEvent = (
+      raw: LiveCommentaryEntry,
+      idx: number
+    ): MatchTimelineEvent => {
+      const combinedText = `${raw.headline} ${raw.commentary}`.toLowerCase();
+      let kind: MatchTimelineEventKind = 'FLOW';
+      if (raw.eventType === 'GOAL') {
+        const isSetPiece =
+          combinedText.includes('pojok') ||
+          combinedText.includes('sudut') ||
+          combinedText.includes('corner') ||
+          combinedText.includes('tendangan bebas') ||
+          combinedText.includes('bola mati') ||
+          combinedText.includes('penalti');
+        kind = isSetPiece ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY';
+      } else if (raw.eventType === 'TACTICAL_SHIFT') {
+        kind = 'TACTICAL_SHIFT';
+      } else if (raw.eventType === 'GREAT_SAVE') {
+        kind = 'BIG_CHANCE_SAVED';
+      } else if (raw.eventType === 'WOODWORK') {
+        kind = 'WOODWORK';
+      } else if (raw.eventType === 'BIG_CHANCE_MISSED') {
+        kind = 'BIG_CHANCE_MISSED';
+      } else if (raw.eventType === 'CARD') {
+        const isRed =
+          (raw.badge ?? '').toUpperCase().includes('MERAH') ||
+          combinedText.includes('kartu merah');
+        kind = isRed ? 'RED_CARD' : 'YELLOW_CARD';
+      } else if (raw.eventType === 'SUBSTITUTION') {
+        kind =
+          combinedText.includes('cedera') || combinedText.includes('terpincang')
+            ? 'INJURY_SUB'
+            : 'TACTICAL_SUB';
+      } else if (raw.eventType === 'INJURY') {
+        kind = 'INJURY_SUB';
+      } else if (raw.eventType === 'KICKOFF') {
+        kind = 'KICKOFF';
+      } else if (raw.eventType === 'HALFTIME') {
+        kind = 'HALFTIME';
+      } else if (raw.eventType === 'FULLTIME') {
+        kind = 'FULLTIME';
+      } else if (
+        combinedText.includes('sepak pojok') ||
+        combinedText.includes('tendangan sudut') ||
+        combinedText.includes('corner')
+      ) {
+        kind = 'CORNER';
+      }
+
+      const rawSide = detectSide(raw, visibleEntries[idx - 1]);
+      const side: 'HOME' | 'AWAY' | 'NEUTRAL' =
+        kind === 'BIG_CHANCE_SAVED' &&
+        (combinedText.includes('kiper') || combinedText.includes('penjaga gawang'))
+          ? rawSide === 'HOME'
+            ? 'AWAY'
+            : rawSide === 'AWAY'
+              ? 'HOME'
+              : rawSide
+          : rawSide;
+
+      return {
+        id: `${idx}-${raw.minute}-${raw.eventType}`,
+        minute: raw.minute,
+        type: kind,
+        kind,
+        side,
+        label: raw.badge,
+        key: `${idx}-${raw.eventType}`,
+        commentaryText: raw.commentary,
+        ...(raw.newFormation ? { newFormation: raw.newFormation } : {}),
+        ...(raw.newPhilosophy ? { newPhilosophy: raw.newPhilosophy } : {}),
+        ...(raw.animationCue
+          ? {
+              animationCue: raw.animationCue,
+              ...(kind === 'TACTICAL_SUB' || kind === 'INJURY_SUB'
+                ? {
+                    playerOutId: raw.animationCue.actorPlayerId,
+                    playerInId: raw.animationCue.partnerPlayerId,
+                    playerInName: raw.animationCue.partnerPlayerName,
+                  }
+                : {}),
+            }
+          : {}),
+      };
+    };
+
+    let homeReds = 0;
+    let awayReds = 0;
+    const mappedEvents: MatchTimelineEvent[] = [];
+
+    for (let i = 0; i < visibleEntries.length; i++) {
+      const e = visibleEntries[i];
+      const pitchEv = mapEntryToPitchEvent(e, i);
+      mappedEvents.push(pitchEv);
+      if (pitchEv.kind === 'RED_CARD') {
+        if (pitchEv.side === 'HOME') homeReds++;
+        else if (pitchEv.side === 'AWAY') awayReds++;
+      }
+    }
+
+    if (isLiveComplete) {
+      homeReds = Math.max(homeReds, homeRedTotal);
+      awayReds = Math.max(awayReds, awayRedTotal);
+    }
+
+    const mapLineup = (club?: ClubState) => {
+      const roster = preMatchPlayers ?? players ?? {};
+      return (club?.startingXI ?? []).slice(0, 11).map((pid, idx) => {
+        const p = roster[pid];
+        return {
+          id: p?.id ?? pid,
+          name: p?.name ?? `Pemain ${idx + 1}`,
+          position: p?.primaryPos ?? 'CM',
+          stamina: p?.stamina ?? 90,
+        };
+      });
+    };
+
+    return {
+      latestPitchEvent:
+        mappedEvents.length > 0 ? mappedEvents[mappedEvents.length - 1] : null,
+      visiblePitchEvents: mappedEvents,
+      liveRedCards: { home: homeReds, away: awayReds },
+      homeInitialPhilosophy: tacticToPhilLabel(homeClub?.tacticId),
+      awayInitialPhilosophy: tacticToPhilLabel(awayClub?.tacticId),
+      homePitchLineup: mapLineup(homeClub),
+      awayPitchLineup: mapLineup(awayClub),
+    };
+  }, [
+    visibleEntries,
+    homeName,
+    awayName,
+    homeShort,
+    awayShort,
+    homeClub?.tacticId,
+    awayClub?.tacticId,
+    matchResult.goals,
+    matchResult.homeClubId,
+    isLiveComplete,
+    homeRedTotal,
+    awayRedTotal,
+  ]);
 
   // Compute estimated xG and Open-Play vs Set-Piece breakdown from real match stats & goal types
   const xgBreakdown = useMemo(() => {
@@ -995,10 +1295,20 @@ export const MatchdayBroadcastOverlay: React.FC<
     scrollContainerRef.current?.scrollTo({ top: 0, behavior: 'smooth' });
   }, [phase]);
 
+  const matchFanaticism =
+    matchResult.supporterImpact?.effectiveMatchdayAtmosphere ?? 75;
+  const isDerbyFixture = Boolean(matchResult.rivalry?.isRivalry);
+
   const handleStartLive = () => {
+    stadiumAudioEngine.unlockAudioContext();
+    if (isCommentaryAudioOn) {
+      stadiumAudioEngine.startStadiumAmbience(matchFanaticism, isDerbyFixture);
+    }
+    lastSpokenEntryKeyRef.current = null;
     setCurrentEntryIndex(0);
     setTypedCharCount(0);
     setIsPaused(false);
+    setShowLiveDetails(false);
     isUserScrolledUpRef.current = false;
     setIsScrolledUp(false);
     setPhase('LIVE_MATCH');
@@ -1010,14 +1320,114 @@ export const MatchdayBroadcastOverlay: React.FC<
   };
 
   const handleSkipToFulltime = () => {
+    stopAllMatchAudio();
     const lastIdx = Math.max(0, totalEntries - 1);
     const lastTextLen = liveEntries[lastIdx]?.commentary.length ?? 0;
+    lastSpokenEntryKeyRef.current = `${lastIdx}-${liveEntries[lastIdx]?.minute ?? ''}-${liveEntries[lastIdx]?.eventType ?? ''}`;
     setCurrentEntryIndex(lastIdx);
     setTypedCharCount(lastTextLen);
     setIsPaused(false);
+    setShowLiveDetails(false);
     isUserScrolledUpRef.current = false;
     setIsScrolledUp(false);
   };
+
+  const handleToggleCommentaryAudio = () => {
+    const next = !isCommentaryAudioOn;
+    offlineSaveStorage.save(COMMENTARY_AUDIO_STORAGE_KEY, next);
+    if (next) {
+      stadiumAudioEngine.unlockAudioContext();
+      if (phase === 'LIVE_MATCH' && !isPaused && !isLiveComplete) {
+        stadiumAudioEngine.startStadiumAmbience(
+          matchFanaticism,
+          isDerbyFixture
+        );
+      }
+    } else {
+      stopAllMatchAudio();
+    }
+    setIsCommentaryAudioOn(next);
+  };
+
+  // Start/stop continuous stadium ambience & male chants synced to live match state
+  useEffect(() => {
+    if (
+      phase === 'LIVE_MATCH' &&
+      !isPaused &&
+      isCommentaryAudioOn &&
+      !isLiveComplete
+    ) {
+      stadiumAudioEngine.startStadiumAmbience(matchFanaticism, isDerbyFixture);
+    } else {
+      stadiumAudioEngine.stopAmbience();
+    }
+  }, [
+    phase,
+    isPaused,
+    isCommentaryAudioOn,
+    isLiveComplete,
+    matchFanaticism,
+    isDerbyFixture,
+  ]);
+
+  // Trigger synchronized English commentator voice + stadium SFX on every newly revealed live entry
+  useEffect(() => {
+    if (phase !== 'LIVE_MATCH' || isPaused || !isCommentaryAudioOn) {
+      return;
+    }
+    const idx = visibleEntries.length - 1;
+    if (idx < 0) return;
+    const entry = visibleEntries[idx];
+    const pitchEv = latestPitchEvent;
+    const entryKey = `${idx}-${entry.minute}-${entry.eventType}`;
+    if (lastSpokenEntryKeyRef.current === entryKey) return;
+    lastSpokenEntryKeyRef.current = entryKey;
+
+    const kind = pitchEv?.kind ?? 'FLOW';
+    if (speed === 2 && !KEY_EVENTS_FOR_2X.has(kind)) {
+      return;
+    }
+
+    const isTenseLateMoment =
+      entry.minute >= 80 &&
+      Math.abs(entry.runningHomeGoals - entry.runningAwayGoals) <= 1;
+
+    if (kind === 'GOAL_OPEN_PLAY' || kind === 'GOAL_SET_PIECE') {
+      playMatchStadiumSfx('GOAL_ROAR');
+    } else if (
+      kind === 'BIG_CHANCE_SAVED' ||
+      kind === 'BIG_CHANCE_MISSED' ||
+      kind === 'WOODWORK'
+    ) {
+      playMatchStadiumSfx('NEAR_MISS_GASP');
+      if (isTenseLateMoment) {
+        playStadiumTensionEffect('HEARTBEAT');
+      }
+    } else if (kind === 'YELLOW_CARD' || kind === 'RED_CARD' || kind === 'KICKOFF') {
+      playMatchStadiumSfx('WHISTLE_SHORT');
+      if (isTenseLateMoment && kind === 'RED_CARD') {
+        playStadiumTensionEffect('HEARTBEAT');
+      }
+    } else if (kind === 'HALFTIME' || kind === 'FULLTIME') {
+      playMatchStadiumSfx('WHISTLE_LONG');
+    } else if (isTenseLateMoment) {
+      playStadiumTensionEffect('HEARTBEAT');
+    }
+
+    if (entry.voiceCueEn) {
+      void speakEnglishCommentaryVoice(
+        entry.voiceCueEn,
+        entry.voiceEmotion ?? 'CALM_FLOW'
+      );
+    }
+  }, [
+    phase,
+    isPaused,
+    isCommentaryAudioOn,
+    speed,
+    visibleEntries,
+    latestPitchEvent,
+  ]);
 
   const steps: Array<{ id: BroadcastPhase; num: number; label: string }> = [
     { id: 'PRE_MATCH', num: 1, label: 'Pra-Pertandingan' },
@@ -1488,6 +1898,544 @@ export const MatchdayBroadcastOverlay: React.FC<
     );
   };
 
+  if (phase === 'LIVE_MATCH') {
+    const formatSlug = (raw?: string) =>
+      raw
+        ? raw
+            .replace(/-/g, ' ')
+            .replace(/_/g, ' ')
+            .replace(/\b\w/g, (ch) => ch.toUpperCase())
+        : '—';
+
+    return (
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Siaran Langsung Pertandingan"
+        className="fixed inset-0 z-50 flex h-[100dvh] flex-col overflow-hidden bg-slate-950"
+      >
+        {/* 1. Header Skor Ringkas (flex-none, tanpa sticky/fixed menumpuk komentar) */}
+        <header className="safe-top flex-none border-b border-slate-800 bg-slate-900 px-3 py-2">
+          {/* Baris 1: Nama Klub Kandang, Skor Besar, Menit Berjalan (pill hijau), Nama Klub Tandang */}
+          <div className="mx-auto flex max-w-4xl items-center justify-between gap-2">
+            <div className="flex min-w-0 flex-1 items-center justify-end gap-1.5 text-right">
+              <span className="truncate font-display text-xs font-bold text-slate-100 sm:text-base">
+                {homeName}
+              </span>
+              <ClubBadge
+                clubId={matchResult.homeClubId}
+                shortName={homeShort}
+                size="sm"
+              />
+            </div>
+
+            <div className="flex shrink-0 flex-col items-center gap-0.5">
+              <div
+                className={`rounded-lg border px-2.5 py-0.5 font-mono text-2xl font-extrabold leading-none tabular-nums transition-colors ${
+                  latestEntry?.eventType === 'GOAL'
+                    ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
+                    : 'border-slate-700 bg-slate-950 text-white'
+                }`}
+              >
+                {latestEntry?.runningHomeGoals ?? 0}-{latestEntry?.runningAwayGoals ?? 0}
+              </div>
+              <span
+                className={`inline-flex items-center gap-1 rounded-full px-2 py-0.5 font-mono text-[10px] font-extrabold leading-none tabular-nums ${
+                  isLiveComplete
+                    ? 'bg-emerald-500 text-slate-950'
+                    : isPaused
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-emerald-500/20 text-emerald-300 ring-1 ring-emerald-400/50'
+                }`}
+              >
+                {!isLiveComplete && !isPaused && (
+                  <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
+                )}
+                {isLiveComplete
+                  ? `FT ${latestEntry?.minute ?? 90}'`
+                  : isPaused
+                    ? `JEDA ${latestEntry?.minute ?? 0}'`
+                    : `${latestEntry?.minute ?? 0}'`}
+              </span>
+            </div>
+
+            <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
+              <ClubBadge
+                clubId={matchResult.awayClubId}
+                shortName={awayShort}
+                size="sm"
+              />
+              <span className="truncate font-display text-xs font-bold text-slate-100 sm:text-base">
+                {awayName}
+              </span>
+            </div>
+          </div>
+
+          {/* Baris 2: 3 Statistik Utama Ringkas + tombol lipat Detail Laga */}
+          <div className="mx-auto mt-1.5 flex max-w-4xl items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
+            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-0.5 text-slate-300">
+              <span>
+                Bola{' '}
+                <strong className="text-emerald-300">{liveCoreStats.homePoss}%</strong>
+                <span className="text-slate-500">-</span>
+                <strong className="text-sky-300">{liveCoreStats.awayPoss}%</strong>
+              </span>
+              <span className="text-slate-700">|</span>
+              <span>
+                Tembakan{' '}
+                <strong className="text-emerald-300">{liveCoreStats.homeShots}</strong>
+                <span className="text-slate-500">-</span>
+                <strong className="text-sky-300">{liveCoreStats.awayShots}</strong>
+              </span>
+              <span className="text-slate-700">|</span>
+              <span>
+                Peluang{' '}
+                <strong className="text-emerald-300">{liveCoreStats.homeXg.toFixed(2)}</strong>
+                <span className="text-slate-500">-</span>
+                <strong className="text-sky-300">{liveCoreStats.awayXg.toFixed(2)}</strong>
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              <button
+                type="button"
+                onClick={handleToggleCommentaryAudio}
+                aria-pressed={isCommentaryAudioOn}
+                title={
+                  isCommentaryAudioOn
+                    ? 'Matikan suara komentator Inggris'
+                    : 'Aktifkan suara komentator Inggris'
+                }
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-sans text-[11px] font-bold transition-colors ${
+                  isCommentaryAudioOn
+                    ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
+                    : 'border-slate-700 bg-slate-950 text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                }`}
+              >
+                <span className="hidden sm:inline">
+                  {isCommentaryAudioOn ? '🔊 Suara EN: Aktif' : '🔇 Suara EN: Mati'}
+                </span>
+                <span className="sm:hidden">
+                  {isCommentaryAudioOn ? '🔊 EN' : '🔇 EN'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (!isCommentaryAudioOn) {
+                    setIsCommentaryAudioOn(true);
+                    offlineSaveStorage.save(COMMENTARY_AUDIO_STORAGE_KEY, true);
+                  }
+                  testMatchAudioSuite();
+                }}
+                title="Tes suara komentator pria, peluit, dan koor suporter stadion"
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-sans text-[11px] font-bold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-200"
+              >
+                <span className="hidden sm:inline">🔊 Tes Audio</span>
+                <span className="sm:hidden">Tes</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowPitch2D((open) => !open)}
+                aria-pressed={showPitch2D}
+                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-sans text-[11px] font-bold transition-colors ${
+                  showPitch2D
+                    ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                    : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500 hover:text-white'
+                }`}
+              >
+                <span className="hidden sm:inline">
+                  2D Pitch: {showPitch2D ? 'Aktif' : 'Sembunyi'}
+                </span>
+                <span className="sm:hidden">
+                  2D: {showPitch2D ? 'Aktif' : 'Mati'}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setShowLiveDetails((open) => !open)}
+                aria-expanded={showLiveDetails}
+                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-sans text-[11px] font-bold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-white"
+              >
+                <span className="hidden sm:inline">Detail Laga</span>
+                <span className="sm:hidden">Detail</span>
+                {showLiveDetails ? (
+                  <ChevronUp className="h-3.5 w-3.5 text-emerald-400" />
+                ) : (
+                  <ChevronDown className="h-3.5 w-3.5 text-slate-400" />
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* Progress Bar Tipis */}
+          <div className="mx-auto mt-1.5 h-1 max-w-4xl overflow-hidden rounded-full bg-slate-800">
+            <div
+              className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all duration-150"
+              style={{ width: `${liveProgressPct}%` }}
+            />
+          </div>
+
+          {/* Panel Lipat Detail Laga (Tersembunyi secara default, tertutup otomatis saat siaran dilanjutkan) */}
+          {showLiveDetails && (
+            <div className="mx-auto mt-2 max-w-4xl space-y-2 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 text-xs">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {renderPitchWeatherBadge('text-[10px]')}
+                  {renderRivalryAtmosphereBadge()}
+                </div>
+                <span className="text-[11px] text-slate-400">
+                  {matchResult.supporterImpact.homeProfile.stadiumName}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-2 border-t border-slate-800/80 pt-2">
+                <div className="space-y-0.5 rounded-lg border border-slate-800 bg-slate-900/75 px-2.5 py-1.5">
+                  <div className="truncate font-bold text-emerald-300">
+                    {homeShort}
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    {formatSlug(homeClub?.formationId)} · {formatSlug(homeClub?.tacticId)}
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    Kecocokan Taktik: {matchResult.homePhilosophy.alignmentScore}%
+                  </div>
+                </div>
+
+                <div className="space-y-0.5 rounded-lg border border-slate-800 bg-slate-900/75 px-2.5 py-1.5 text-right">
+                  <div className="truncate font-bold text-sky-300">
+                    {awayShort}
+                  </div>
+                  <div className="text-[11px] text-slate-300">
+                    {formatSlug(awayClub?.formationId)} · {formatSlug(awayClub?.tacticId)}
+                  </div>
+                  <div className="font-mono text-[10px] text-slate-400">
+                    Kecocokan Taktik: {matchResult.awayPhilosophy.alignmentScore}%
+                  </div>
+                </div>
+              </div>
+
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span className="font-mono tabular-nums">
+                  Momen {Math.min(safeCurrentIdx + 1, totalEntries)} / {totalEntries}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowLiveDetails(false)}
+                  className="font-semibold text-emerald-300 hover:underline"
+                >
+                  Tutup Detail
+                </button>
+              </div>
+            </div>
+          )}
+        </header>
+
+        {/* 1b. Animasi Lapangan 2D Klasik (Tinggi terkunci agar area komentar tetap luas) */}
+        {showPitch2D && (
+          <div className="flex-none px-3 pt-2">
+            <div className="mx-auto max-w-3xl">
+              <ClassicMatchPitch2D
+                homeClubName={homeName}
+                awayClubName={awayName}
+                homeFormation={homeClub?.formationId ?? '4-3-3'}
+                awayFormation={awayClub?.formationId ?? '4-4-2'}
+                homePhilosophy={homeInitialPhilosophy}
+                awayPhilosophy={awayInitialPhilosophy}
+                homePossession={liveCoreStats.homePoss}
+                homeRedCards={liveRedCards.home}
+                awayRedCards={liveRedCards.away}
+                homeLineup={homePitchLineup}
+                awayLineup={awayPitchLineup}
+                latestEvent={latestPitchEvent}
+                visibleEvents={visiblePitchEvents}
+                currentMinute={latestEntry?.minute ?? 1}
+                isPaused={isPaused}
+                playbackSpeed={speed}
+              />
+            </div>
+          </div>
+        )}
+
+        {/* 2. Area Komentar Utama (flex-1 min-h-0, minimal 65% tinggi layar HP) */}
+        <div className="relative flex min-h-0 flex-1 flex-col bg-slate-950">
+          <div
+            ref={commentaryScrollRef}
+            onScroll={handleCommentaryScroll}
+            data-selectable="true"
+            className="select-text flex-1 min-h-0 overflow-y-auto px-3 py-3 pb-8 space-y-2.5"
+          >
+            <div className="mx-auto max-w-3xl space-y-2.5">
+              {visibleEntries.map((entry, idx) => {
+                const vis = getLiveEntryVisual(entry);
+                const isActiveTypingCard =
+                  idx === safeCurrentIdx && !isCurrentEntryTyped;
+                const displayedCommentary = isActiveTypingCard
+                  ? entry.commentary.slice(0, typedCharCount)
+                  : entry.commentary;
+
+                if (entry.eventType === 'HALFTIME') {
+                  return (
+                    <div
+                      key={`live-ht-${idx}`}
+                      onClick={
+                        isActiveTypingCard ? handleFinishCurrentEntry : undefined
+                      }
+                      className={`my-2 space-y-1.5 rounded-xl border border-amber-400/50 bg-slate-900/95 p-3.5 text-center ${
+                        isActiveTypingCard
+                          ? 'cursor-pointer ring-1 ring-amber-400/40'
+                          : ''
+                      }`}
+                    >
+                      <div className="flex items-center justify-center gap-2">
+                        <span className="h-px flex-1 bg-amber-500/35" />
+                        <span className="rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-0.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
+                          Turun Minum · 45&apos; · Skor {entry.runningHomeGoals}-
+                          {entry.runningAwayGoals}
+                        </span>
+                        <span className="h-px flex-1 bg-amber-500/35" />
+                      </div>
+                      <div className="font-display text-sm font-extrabold text-white">
+                        {entry.headline}
+                      </div>
+                      <p className="text-[15px] leading-relaxed text-slate-100">
+                        {displayedCommentary}
+                        {isActiveTypingCard && (
+                          <span
+                            className="ml-0.5 inline-block animate-pulse font-mono font-bold text-amber-300"
+                            aria-hidden="true"
+                          >
+                            ▍
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  );
+                }
+
+                const grounded = isGroundedFlowEntry(entry);
+                const displayBadge = getCommentaryDisplayBadge(entry);
+                const isGoal = entry.eventType === 'GOAL';
+                const isCard = entry.eventType === 'CARD';
+                const isRedCard = isCard && entry.badge === 'KARTU MERAH';
+                const isSkyAccent =
+                  entry.eventType === 'SUBSTITUTION' ||
+                  entry.eventType === 'INJURY' ||
+                  entry.eventType === 'GREAT_SAVE';
+
+                const cardShellCls = isGoal
+                  ? 'border border-emerald-400/40 border-l-4 border-l-emerald-400 bg-emerald-950/50 p-3'
+                  : isCard
+                    ? isRedCard
+                      ? 'border border-rose-500/45 border-l-4 border-l-rose-500 bg-rose-950/35 p-3'
+                      : 'border border-amber-400/45 border-l-4 border-l-amber-400 bg-amber-950/25 p-3'
+                    : isSkyAccent
+                      ? 'border border-sky-400/40 border-l-4 border-l-sky-400 bg-sky-950/30 p-3'
+                      : grounded
+                        ? 'border border-slate-800/80 bg-slate-900/55 px-3 py-2.5'
+                        : `border p-3 ${vis.cardCls}`;
+
+                const badgeStyleCls = isGoal
+                  ? 'border-emerald-300/60 bg-emerald-400 text-slate-950 font-extrabold'
+                  : isCard
+                    ? isRedCard
+                      ? 'border-rose-300/70 bg-rose-600 text-white font-extrabold'
+                      : 'border-amber-300/70 bg-amber-400 text-slate-950 font-extrabold'
+                    : isSkyAccent
+                      ? 'border-sky-300/60 bg-sky-500/25 text-sky-100 font-extrabold'
+                      : `${vis.badgeCls} ${grounded ? 'font-semibold' : 'font-extrabold'}`;
+
+                const minBadgeCls = isGoal
+                  ? 'bg-emerald-400 text-slate-950'
+                  : isCard
+                    ? isRedCard
+                      ? 'bg-rose-500 text-white'
+                      : 'bg-amber-400 text-slate-950'
+                    : isSkyAccent
+                      ? 'bg-sky-500/30 text-sky-100'
+                      : vis.minCls;
+
+                return (
+                  <div
+                    key={`live-${entry.minute}-${entry.eventType}-${idx}`}
+                    onClick={
+                      isActiveTypingCard ? handleFinishCurrentEntry : undefined
+                    }
+                    className={`flex items-start gap-2.5 rounded-xl transition-all ${cardShellCls} ${
+                      isActiveTypingCard
+                        ? 'cursor-pointer ring-1 ring-emerald-400/40'
+                        : ''
+                    }`}
+                  >
+                    <span
+                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold tabular-nums ${minBadgeCls}`}
+                    >
+                      {entry.minute}&apos;
+                    </span>
+
+                    <div className="min-w-0 flex-1 space-y-1">
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span
+                            className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] tracking-wide ${badgeStyleCls}`}
+                          >
+                            {displayBadge}
+                          </span>
+                          <span
+                            className={`${
+                              grounded
+                                ? 'text-xs font-semibold text-slate-200'
+                                : 'text-sm font-extrabold'
+                            } ${grounded ? '' : vis.headlineCls}`}
+                          >
+                            {entry.headline}
+                          </span>
+                        </div>
+                        {isGoal && (
+                          <span className="shrink-0 rounded-md border border-emerald-300/60 bg-slate-950 px-2 py-0.5 font-mono text-xs font-extrabold text-amber-300 tabular-nums">
+                            {homeShort} {entry.runningHomeGoals}-
+                            {entry.runningAwayGoals} {awayShort}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[15px] leading-relaxed text-slate-100">
+                        {renderCommentaryText(entry, displayedCommentary)}
+                        {isActiveTypingCard && (
+                          <span
+                            className="ml-0.5 inline-block animate-pulse font-mono font-bold text-emerald-300"
+                            aria-hidden="true"
+                          >
+                            ▍
+                          </span>
+                        )}
+                      </p>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          {isScrolledUp && !isLiveComplete && (
+            <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
+              <button
+                type="button"
+                onClick={handleJumpToLatest}
+                className="pointer-events-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-400/70 bg-slate-900/95 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg shadow-black/60 hover:bg-slate-800"
+              >
+                <ArrowDown className="h-3.5 w-3.5 animate-bounce" />
+                <span>Ke Menit Terbaru</span>
+              </button>
+            </div>
+          )}
+        </div>
+
+        {/* 3. Bilah Kontrol Bawah (flex-none, rapi di bawah komentar) */}
+        <footer className="flex-none border-t border-slate-800 bg-slate-900 px-3 py-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))]">
+          {isLiveComplete ? (
+            <div className="mx-auto flex max-w-4xl items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setPhase('POST_MATCH')}
+                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+              >
+                <span>Peluit Panjang — Baca Pasca-Pertandingan</span>
+                <ArrowRight className="h-4 w-4 shrink-0" />
+              </button>
+            </div>
+          ) : (
+            <div className="mx-auto flex max-w-4xl items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = !isPaused;
+                    if (next) {
+                      stopAllMatchAudio();
+                    } else {
+                      stadiumAudioEngine.unlockAudioContext();
+                      if (isCommentaryAudioOn && !isLiveComplete) {
+                        stadiumAudioEngine.startStadiumAmbience(
+                          matchFanaticism,
+                          isDerbyFixture
+                        );
+                      }
+                      setShowLiveDetails(false);
+                    }
+                    setIsPaused(next);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-bold text-slate-100 hover:border-emerald-400/50"
+                >
+                  {isPaused ? (
+                    <>
+                      <Play className="h-4 w-4 text-emerald-400" />
+                      <span>Lanjut</span>
+                    </>
+                  ) : (
+                    <>
+                      <Pause className="h-4 w-4 text-amber-300" />
+                      <span>Jeda</span>
+                    </>
+                  )}
+                </button>
+
+                <div
+                  className="inline-flex overflow-hidden rounded-xl border border-slate-700 bg-slate-950"
+                  role="group"
+                  aria-label="Kecepatan komentar"
+                >
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpeed(1);
+                      setIsPaused(false);
+                      setShowLiveDetails(false);
+                    }}
+                    className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-3 text-xs font-bold transition-colors ${
+                      speed === 1
+                        ? 'bg-emerald-500 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    1x
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSpeed(2);
+                      setIsPaused(false);
+                      setShowLiveDetails(false);
+                    }}
+                    className={`inline-flex min-h-[44px] min-w-[44px] items-center justify-center px-3 text-xs font-bold transition-colors ${
+                      speed === 2
+                        ? 'bg-amber-400 text-slate-950'
+                        : 'text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    2x
+                  </button>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleSkipToFulltime}
+                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+              >
+                <SkipForward className="h-4 w-4 shrink-0" />
+                <span className="hidden sm:inline">Langsung Hasil Akhir</span>
+                <span className="sm:hidden">Hasil Akhir</span>
+              </button>
+            </div>
+          )}
+        </footer>
+      </div>
+    );
+  }
+
   return (
     <div
       role="dialog"
@@ -1499,13 +2447,7 @@ export const MatchdayBroadcastOverlay: React.FC<
       <div className="safe-top shrink-0 border-b border-slate-800 bg-slate-950/95 px-3 py-3 sm:px-6">
         <div className="mx-auto flex max-w-6xl flex-col gap-2.5 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tracking-wide text-slate-200">
-            <Radio
-              className={`h-4 w-4 shrink-0 ${
-                phase === 'LIVE_MATCH' && !isLiveComplete
-                  ? 'animate-pulse text-rose-400'
-                  : 'text-emerald-400'
-              }`}
-            />
+            <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
             <span>Siaran Hari Pertandingan · Pekan {matchweek}</span>
             {matchResult.rivalry.isRivalry && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
@@ -2056,445 +2998,7 @@ export const MatchdayBroadcastOverlay: React.FC<
             </div>
           )}
 
-          {/* ============================================================= */}
-          {/* FASE 2: JALANNYA PERTANDINGAN (LIVE TYPEWRITER COMMENTARY)    */}
-          {/* ============================================================= */}
-          {phase === 'LIVE_MATCH' && (
-            <div className="space-y-4">
-              {/* Sticky Compact Scoreboard + 3 Core Live Indicators */}
-              <div className="sticky top-0 z-10 space-y-3 rounded-2xl border border-slate-700/90 bg-slate-900/95 p-3.5 shadow-xl shadow-black/40 backdrop-blur-md sm:p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px]">
-                  <div className="flex min-w-0 flex-wrap items-center gap-2">
-                    <span className="truncate font-bold uppercase tracking-wide text-slate-300">
-                      {broadcast.phase2LiveMatch.broadcastTitle}
-                    </span>
-                    {renderRivalryAtmosphereBadge()}
-                    {renderPitchWeatherBadge('text-[9px] sm:text-[10px]')}
-                  </div>
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-0.5 font-mono text-[10px] font-extrabold ${
-                      isLiveComplete
-                        ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
-                        : latestEntry.eventType === 'HALFTIME'
-                          ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
-                          : isPaused
-                            ? 'border-amber-400/50 bg-amber-500/15 text-amber-200'
-                            : 'border-rose-400/50 bg-rose-500/20 text-rose-200'
-                    }`}
-                  >
-                    {!isLiveComplete && !isPaused && (
-                      <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
-                    )}
-                    {isLiveComplete
-                      ? 'SELESAI'
-                      : isPaused
-                        ? 'DIJEDA'
-                        : latestEntry.periodLabel}{' '}
-                    · {latestEntry.minute}&apos;
-                  </span>
-                </div>
-
-                {/* Score Row */}
-                <div className="flex items-center justify-between gap-2 sm:gap-3">
-                  <div className="flex min-w-0 flex-1 items-center justify-end gap-2 text-right sm:gap-2.5">
-                    <span className="truncate font-display text-sm font-bold text-slate-100 sm:text-lg">
-                      {homeName}
-                    </span>
-                    <ClubBadge
-                      clubId={matchResult.homeClubId}
-                      shortName={homeShort}
-                      size="md"
-                    />
-                  </div>
-
-                  <div
-                    className={`shrink-0 rounded-xl border px-4 py-1.5 font-mono text-3xl font-bold tabular-nums transition-colors sm:px-5 ${
-                      latestEntry.eventType === 'GOAL'
-                        ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200'
-                        : 'border-slate-700 bg-slate-950 text-white'
-                    }`}
-                  >
-                    {latestEntry.runningHomeGoals} -{' '}
-                    {latestEntry.runningAwayGoals}
-                  </div>
-
-                  <div className="flex min-w-0 flex-1 items-center gap-2 text-left sm:gap-2.5">
-                    <ClubBadge
-                      clubId={matchResult.awayClubId}
-                      shortName={awayShort}
-                      size="md"
-                    />
-                    <span className="truncate font-display text-sm font-bold text-slate-100 sm:text-lg">
-                      {awayName}
-                    </span>
-                  </div>
-                </div>
-
-                {/* 3 Core Live Indicators Only: Penguasaan Bola %, Tembakan, Peluang Gol (xG) */}
-                <div className="grid grid-cols-3 gap-2 rounded-xl border border-slate-800/90 bg-slate-950/80 px-2.5 py-2 text-center font-mono text-[11px]">
-                  <div className="space-y-0.5">
-                    <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                      Penguasaan Bola
-                    </div>
-                    <div className="font-bold tabular-nums">
-                      <span className="text-emerald-300">
-                        {liveCoreStats.homePoss}%
-                      </span>
-                      <span className="mx-1.5 text-slate-600">-</span>
-                      <span className="text-sky-300">
-                        {liveCoreStats.awayPoss}%
-                      </span>
-                    </div>
-                  </div>
-                  <div className="space-y-0.5 border-x border-slate-800/90 px-1">
-                    <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                      Tembakan
-                    </div>
-                    <div className="font-bold tabular-nums">
-                      <span className="text-emerald-300">
-                        {liveCoreStats.homeShots}
-                      </span>
-                      <span className="mx-1.5 text-slate-600">-</span>
-                      <span className="text-sky-300">
-                        {liveCoreStats.awayShots}
-                      </span>
-                    </div>
-                  </div>
-                  <div className="space-y-0.5">
-                    <div className="text-[9px] font-bold uppercase tracking-wider text-slate-400">
-                      Peluang Gol (xG)
-                    </div>
-                    <div className="font-bold tabular-nums">
-                      <span className="text-emerald-300">
-                        {liveCoreStats.homeXg.toFixed(2)}
-                      </span>
-                      <span className="mx-1.5 text-slate-600">-</span>
-                      <span className="text-sky-300">
-                        {liveCoreStats.awayXg.toFixed(2)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Progress bar */}
-                <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-emerald-500 to-amber-400 transition-all duration-150"
-                    style={{ width: `${liveProgressPct}%` }}
-                  />
-                </div>
-
-                {/* Playback Controls */}
-                <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    {!isLiveComplete && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setIsPaused((p) => !p)}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-bold text-slate-100 hover:border-emerald-400/50"
-                        >
-                          {isPaused ? (
-                            <>
-                              <Play className="h-4 w-4 text-emerald-400" />
-                              <span>Lanjut</span>
-                            </>
-                          ) : (
-                            <>
-                              <Pause className="h-4 w-4 text-amber-300" />
-                              <span>Jeda</span>
-                            </>
-                          )}
-                        </button>
-
-                        <div
-                          className="inline-flex gap-1 rounded-xl border border-slate-700 bg-slate-950 p-1"
-                          role="group"
-                          aria-label="Kecepatan ketik komentar"
-                        >
-                          <button
-                            type="button"
-                            onClick={() => setSpeed(1)}
-                            className={`inline-flex min-h-[38px] min-w-[44px] items-center justify-center rounded-lg px-3 text-xs font-bold transition-colors ${
-                              speed === 1
-                                ? 'bg-emerald-500 text-slate-950'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            1x
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => setSpeed(2)}
-                            className={`inline-flex min-h-[38px] min-w-[44px] items-center justify-center gap-1 rounded-lg px-3 text-xs font-bold transition-colors ${
-                              speed === 2
-                                ? 'bg-amber-400 text-slate-950'
-                                : 'text-slate-300 hover:text-white'
-                            }`}
-                          >
-                            <FastForward className="h-3.5 w-3.5" />
-                            <span>2x</span>
-                          </button>
-                        </div>
-
-                        {!isCurrentEntryTyped && (
-                          <button
-                            type="button"
-                            onClick={handleFinishCurrentEntry}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-200 hover:bg-sky-500/25"
-                          >
-                            <Zap className="h-4 w-4" />
-                            <span>Selesaikan Ketikan</span>
-                          </button>
-                        )}
-                      </>
-                    )}
-
-                    <span className="ml-0.5 font-mono text-[10px] text-slate-400 tabular-nums">
-                      {Math.min(safeCurrentIdx + 1, totalEntries)} / {totalEntries} momen
-                      {!isLiveComplete && (
-                        <span className="ml-1.5 text-slate-500">
-                          ·{' '}
-                          {isPaused
-                            ? 'jeda'
-                            : isCurrentEntryTyped
-                              ? 'membaca...'
-                              : 'mengetik...'}
-                        </span>
-                      )}
-                    </span>
-                  </div>
-
-                  {!isLiveComplete && (
-                    <button
-                      type="button"
-                      onClick={handleSkipToFulltime}
-                      className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
-                    >
-                      <SkipForward className="h-4 w-4" />
-                      <span>Langsung ke Hasil Akhir</span>
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Dedicated Inner Scrollable High-Contrast Commentary Feed */}
-              <div className="relative">
-                <div
-                  ref={commentaryScrollRef}
-                  onScroll={handleCommentaryScroll}
-                  data-selectable="true"
-                  className="select-text min-h-[380px] max-h-[58vh] overflow-y-auto px-4 py-3 space-y-3 bg-slate-950/90 rounded-xl border border-slate-800"
-                >
-                  {visibleEntries.map((entry, idx) => {
-                    const vis = getLiveEntryVisual(entry);
-                    const isActiveTypingCard =
-                      idx === safeCurrentIdx && !isCurrentEntryTyped;
-                    const displayedCommentary = isActiveTypingCard
-                      ? entry.commentary.slice(0, typedCharCount)
-                      : entry.commentary;
-
-                    if (entry.eventType === 'HALFTIME') {
-                      return (
-                        <div
-                          key={`live-ht-${idx}`}
-                          onClick={
-                            isActiveTypingCard
-                              ? handleFinishCurrentEntry
-                              : undefined
-                          }
-                          className={`my-3 space-y-2 rounded-xl border border-amber-400/50 bg-slate-900/95 p-4 text-center shadow-md ${
-                            isActiveTypingCard
-                              ? 'cursor-pointer ring-1 ring-amber-400/40'
-                              : ''
-                          }`}
-                        >
-                          <div className="flex items-center justify-center gap-2">
-                            <span className="h-px flex-1 bg-amber-500/35" />
-                            <span className="rounded-full border border-amber-400/60 bg-amber-500/20 px-3 py-0.5 font-mono text-[11px] font-extrabold uppercase tracking-wider text-amber-200">
-                              Turun Minum · 45&apos; · Skor{' '}
-                              {entry.runningHomeGoals}-{entry.runningAwayGoals}
-                            </span>
-                            <span className="h-px flex-1 bg-amber-500/35" />
-                          </div>
-                          <div className="font-display text-sm font-extrabold text-white">
-                            {entry.headline}
-                          </div>
-                          <p className="mx-auto max-w-2xl text-[15px] leading-relaxed text-slate-100 sm:text-base">
-                            {displayedCommentary}
-                            {isActiveTypingCard && (
-                              <span
-                                className="ml-0.5 inline-block animate-pulse font-mono font-bold text-amber-300"
-                                aria-hidden="true"
-                              >
-                                ▍
-                              </span>
-                            )}
-                          </p>
-                        </div>
-                      );
-                    }
-
-                    const grounded = isGroundedFlowEntry(entry);
-                    const displayBadge = getCommentaryDisplayBadge(entry);
-                    const isGoal = entry.eventType === 'GOAL';
-                    const isCard = entry.eventType === 'CARD';
-                    const isRedCard = isCard && entry.badge === 'KARTU MERAH';
-                    const isSkyAccent =
-                      entry.eventType === 'SUBSTITUTION' ||
-                      entry.eventType === 'INJURY' ||
-                      entry.eventType === 'GREAT_SAVE';
-
-                    const cardShellCls = isGoal
-                      ? 'border border-emerald-400/35 border-l-4 border-l-emerald-400 bg-gradient-to-r from-emerald-950/60 via-amber-950/25 to-slate-900/90 p-3.5 shadow-md shadow-emerald-950/30'
-                      : isCard
-                        ? isRedCard
-                          ? 'border border-rose-500/40 border-l-4 border-l-rose-500 bg-rose-950/30 p-3.5'
-                          : 'border border-amber-400/40 border-l-4 border-l-amber-400 bg-amber-950/20 p-3.5'
-                        : isSkyAccent
-                          ? 'border border-sky-400/35 border-l-4 border-l-sky-400 bg-sky-950/25 p-3.5'
-                          : grounded
-                            ? 'border border-slate-800/80 bg-slate-900/55 px-3.5 py-2.5'
-                            : `border p-3.5 ${vis.cardCls}`;
-
-                    const badgeStyleCls = isGoal
-                      ? 'border-emerald-300/60 bg-emerald-400 text-slate-950 font-extrabold'
-                      : isCard
-                        ? isRedCard
-                          ? 'border-rose-300/70 bg-rose-600 text-white font-extrabold'
-                          : 'border-amber-300/70 bg-amber-400 text-slate-950 font-extrabold'
-                        : isSkyAccent
-                          ? 'border-sky-300/60 bg-sky-500/25 text-sky-100 font-extrabold'
-                          : `${vis.badgeCls} ${grounded ? 'font-semibold' : 'font-extrabold'}`;
-
-                    const minBadgeCls = isGoal
-                      ? 'bg-emerald-400 text-slate-950'
-                      : isCard
-                        ? isRedCard
-                          ? 'bg-rose-500 text-white'
-                          : 'bg-amber-400 text-slate-950'
-                        : isSkyAccent
-                          ? 'bg-sky-500/30 text-sky-100'
-                          : vis.minCls;
-
-                    return (
-                      <div
-                        key={`live-${entry.minute}-${entry.eventType}-${idx}`}
-                        onClick={
-                          isActiveTypingCard
-                            ? handleFinishCurrentEntry
-                            : undefined
-                        }
-                        title={
-                          isActiveTypingCard
-                            ? 'Klik untuk langsung menyelesaikan ketikan momen ini'
-                            : undefined
-                        }
-                        className={`flex items-start gap-3 rounded-xl transition-all ${cardShellCls} ${
-                          isActiveTypingCard
-                            ? 'cursor-pointer ring-1 ring-emerald-400/40'
-                            : ''
-                        }`}
-                      >
-                        <div className="flex shrink-0 flex-col items-center gap-1 pt-0.5">
-                          <span
-                            className={`flex h-9 w-9 items-center justify-center rounded-full font-mono text-[11px] font-extrabold tabular-nums ${minBadgeCls}`}
-                          >
-                            {entry.minute}&apos;
-                          </span>
-                          <span
-                            className={`${
-                              grounded ? 'text-xs opacity-80' : 'text-sm'
-                            } leading-none`}
-                            aria-hidden="true"
-                          >
-                            {vis.icon}
-                          </span>
-                        </div>
-
-                        <div className="min-w-0 flex-1 space-y-1.5">
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span
-                                className={`rounded-md border px-2 py-0.5 font-mono text-[10px] tracking-wide ${badgeStyleCls}`}
-                              >
-                                {displayBadge}
-                              </span>
-                              <span
-                                className={`${
-                                  grounded
-                                    ? 'text-xs font-semibold text-slate-200 sm:text-[13px]'
-                                    : 'text-sm font-extrabold sm:text-[15px]'
-                                } ${grounded ? '' : vis.headlineCls}`}
-                              >
-                                {entry.headline}
-                              </span>
-                            </div>
-                            {isGoal && (
-                              <span className="shrink-0 rounded-lg border border-emerald-300/60 bg-slate-950 px-2.5 py-0.5 font-mono text-xs font-extrabold text-amber-300 tabular-nums">
-                                {homeShort} {entry.runningHomeGoals}-
-                                {entry.runningAwayGoals} {awayShort}
-                              </span>
-                            )}
-                          </div>
-                          <p
-                            className={`min-h-[1.5rem] text-[15px] leading-relaxed sm:text-base ${
-                              grounded ? 'text-slate-200' : 'text-slate-100'
-                            }`}
-                          >
-                            {renderCommentaryText(entry, displayedCommentary)}
-                            {isActiveTypingCard && (
-                              <span
-                                className="ml-0.5 inline-block animate-pulse font-mono font-bold text-emerald-300"
-                                aria-hidden="true"
-                              >
-                                ▍
-                              </span>
-                            )}
-                          </p>
-                          {isActiveTypingCard && (
-                            <div className="text-[10px] text-slate-400">
-                              Ketuk kartu untuk selesaikan ketikan
-                            </div>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Jump-to-latest pill shown when scrolled up inside commentary feed */}
-                {isScrolledUp && !isLiveComplete && (
-                  <div className="pointer-events-none absolute inset-x-0 bottom-3 flex justify-center">
-                    <button
-                      type="button"
-                      onClick={handleJumpToLatest}
-                      className="pointer-events-auto inline-flex items-center gap-1.5 rounded-full border border-emerald-400/70 bg-slate-900/95 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg shadow-black/60 hover:bg-slate-800"
-                    >
-                      <ArrowDown className="h-3.5 w-3.5 animate-bounce" />
-                      <span>↓ Ke Menit Terbaru</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-
-              {/* Phase 2 Completion Action */}
-              {isLiveComplete && (
-                <div className="flex justify-center pt-1">
-                  <button
-                    type="button"
-                    onClick={() => setPhase('POST_MATCH')}
-                    className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-amber-400 px-6 text-sm font-extrabold text-slate-950 shadow-lg shadow-amber-950/50 transition-colors hover:bg-amber-300 sm:w-auto"
-                  >
-                    <span>
-                      Peluit Panjang — Baca Berita Pasca-Pertandingan
-                    </span>
-                    <ArrowRight className="h-4 w-4 shrink-0" />
-                  </button>
-                </div>
-              )}
-            </div>
-          )}
+          {/* FASE 2 dirender melalui layout khusus 100dvh flexbox di atas */}
 
           {/* ============================================================= */}
           {/* FASE 3: PASCA-PERTANDINGAN (RINGKAS + 2 MODAL DETAIL)         */}

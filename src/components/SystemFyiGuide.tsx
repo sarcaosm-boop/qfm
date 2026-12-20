@@ -1,12 +1,9 @@
 // src/components/SystemFyiGuide.tsx
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
-  ChevronDown,
-  ChevronLeft,
   ChevronRight,
-  ChevronUp,
   Newspaper,
   Search,
   X,
@@ -68,148 +65,122 @@ function getTipNumber(tip: ManagerAutoTip): number {
 }
 
 interface FlashNewsTickerProps {
-  onOpenAllTipsModal: () => void;
+  onOpenAllTipsModal?: () => void;
 }
 
 export const FlashNewsTicker: React.FC<FlashNewsTickerProps> = ({
   onOpenAllTipsModal,
 }) => {
-  const [tipIndex, setTipIndex] = useState(0);
-  const [isPaused, setIsPaused] = useState(false);
-  const [isMinimized, setIsMinimized] = useState(false);
-  const [isTransitioning, setIsTransitioning] = useState(false);
+  const [currentIndex, setCurrentIndex] = useState<number>(() =>
+    Math.floor(Math.random() * MANAGER_AUTO_TIPS_100.length)
+  );
+  const [cycleKey, setCycleKey] = useState<number>(0);
+  const [isPaused, setIsPaused] = useState<boolean>(false);
+  const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
 
-  const totalTips = MANAGER_AUTO_TIPS_100.length;
+  const activeTip =
+    MANAGER_AUTO_TIPS_100[currentIndex] ?? MANAGER_AUTO_TIPS_100[0];
 
-  useEffect(() => {
-    if (totalTips <= 1 || isPaused || isMinimized) return;
-    const interval = window.setInterval(() => {
-      setIsTransitioning(true);
-      window.setTimeout(() => {
-        setTipIndex((prev) => (prev + 1) % totalTips);
-        setIsTransitioning(false);
-      }, 180);
-    }, 9000);
-    return () => window.clearInterval(interval);
-  }, [totalTips, isPaused, isMinimized]);
+  // Durasi proporsional dengan panjang karakter agar kecepatan baca konsisten di HP & Desktop
+  const scrollDurationSec = useMemo(() => {
+    return Math.max(11, Math.round(activeTip.text.length * 0.15));
+  }, [activeTip.text]);
 
-  if (totalTips === 0) return null;
-
-  const safeIndex = ((tipIndex % totalTips) + totalTips) % totalTips;
-  const activeTip = MANAGER_AUTO_TIPS_100[safeIndex];
-  const accent = CATEGORY_ACCENT[activeTip.category];
-
-  const handleStep = (delta: number) => {
-    setIsTransitioning(true);
-    window.setTimeout(() => {
-      setTipIndex((prev) => (prev + delta + totalTips) % totalTips);
-      setIsTransitioning(false);
-    }, 120);
+  const handleAdvanceTip = () => {
+    setCurrentIndex((prev) => (prev + 1) % MANAGER_AUTO_TIPS_100.length);
+    setCycleKey((k) => k + 1);
   };
 
+  const handleAnimationEnd = () => {
+    if (
+      typeof window !== 'undefined' &&
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    ) {
+      return;
+    }
+    handleAdvanceTip();
+  };
+
+  if (isCollapsed) {
+    return (
+      <div className="relative w-full bg-slate-900/90 border-b border-slate-800 px-3 py-1 flex items-center justify-between text-[11px] text-slate-400">
+        <span className="truncate">Flash Info Manajer disembunyikan</span>
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(false)}
+          className="text-emerald-400 font-semibold whitespace-nowrap ml-2 px-1.5 py-0.5 rounded hover:bg-slate-800"
+        >
+          Tampilkan
+        </button>
+      </div>
+    );
+  }
+
   return (
-    <section
-      aria-label="Flash News Auto-Tips Manajer"
+    <div
+      className="relative w-full h-8 bg-slate-900/95 border-b border-slate-800 flex items-center overflow-hidden select-none"
       onMouseEnter={() => setIsPaused(true)}
       onMouseLeave={() => setIsPaused(false)}
       onTouchStart={() => setIsPaused(true)}
       onTouchEnd={() => setIsPaused(false)}
-      className="border-b border-slate-800/80 bg-slate-900/85"
     >
-      <div className="mx-auto max-w-[1200px] px-4 py-1.5 sm:px-6">
-        {isMinimized ? (
-          <div className="flex items-center justify-between gap-2 py-0.5 text-xs">
-            <div className="flex min-w-0 items-center gap-2">
-              <span className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/35 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-300">
-                FLASH NEWS
-              </span>
-              <span className="truncate text-slate-400">
-                {totalTips} Tips Taktik &amp; Manajemen Skuad tersedia
-              </span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={onOpenAllTipsModal}
-                className="rounded-md px-2 py-1 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-slate-800 hover:text-amber-200"
-              >
-                Lihat Semua ({totalTips})
-              </button>
-              <button
-                type="button"
-                onClick={() => setIsMinimized(false)}
-                aria-label="Bentangkan Flash News"
-                className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-slate-500"
-              >
-                <ChevronDown className="h-3.5 w-3.5" />
-                <span>Tampilkan</span>
-              </button>
-            </div>
-          </div>
+      {/* Badge Kategori Terkunci di Kiri (1 Baris) */}
+      <div className="flex-none h-full flex items-center pl-2.5 pr-2 bg-slate-900 border-r border-slate-800 z-10">
+        {onOpenAllTipsModal ? (
+          <button
+            type="button"
+            onClick={onOpenAllTipsModal}
+            title="Lihat semua 100 tips manajer"
+            className="inline-flex items-center gap-1.5 whitespace-nowrap text-[10px] font-bold tracking-wider uppercase text-amber-400 hover:text-amber-300"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            {activeTip.badge}
+          </button>
         ) : (
-          <div className="flex flex-col gap-1.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3">
-            <div
-              className={`flex min-w-0 flex-1 items-start gap-2 transition-all duration-200 sm:items-center ${
-                isTransitioning
-                  ? 'translate-y-0.5 opacity-0'
-                  : 'translate-y-0 opacity-100'
-              }`}
-            >
-              <span
-                className={`mt-0.5 inline-flex shrink-0 items-center rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold tracking-wide sm:mt-0 ${accent.badge}`}
-              >
-                {activeTip.badge}
-              </span>
-              <p className="min-w-0 flex-1 text-xs leading-snug text-slate-200 sm:text-[13px]">
-                {activeTip.text}
-              </p>
-            </div>
-
-            <div className="flex shrink-0 items-center justify-between gap-1.5 sm:justify-end">
-              <span className="font-mono text-[10px] text-slate-500 tabular-nums">
-                {safeIndex + 1}/{totalTips}
-                {isPaused ? ' · dijeda' : ''}
-              </span>
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() => handleStep(-1)}
-                  aria-label="Tips sebelumnya"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-950 text-slate-300 transition-colors hover:border-amber-400/50 hover:text-amber-300"
-                >
-                  <ChevronLeft className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={() => handleStep(1)}
-                  aria-label="Tips berikutnya"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-700/80 bg-slate-950 text-slate-300 transition-colors hover:border-amber-400/50 hover:text-amber-300"
-                >
-                  <ChevronRight className="h-3.5 w-3.5" />
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenAllTipsModal}
-                  className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-amber-500/35 bg-amber-500/10 px-2 text-[11px] font-semibold text-amber-300 transition-colors hover:bg-amber-500/20"
-                >
-                  <BookOpen className="h-3 w-3 shrink-0" />
-                  <span>100 Tips</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setIsMinimized(true)}
-                  aria-label="Kecilkan Flash News"
-                  title="Kecilkan Flash News"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md border border-slate-800 bg-slate-950 text-slate-400 transition-colors hover:border-slate-600 hover:text-slate-200"
-                >
-                  <ChevronUp className="h-3.5 w-3.5" />
-                </button>
-              </div>
-            </div>
-          </div>
+          <span className="inline-flex items-center gap-1.5 whitespace-nowrap text-[10px] font-bold tracking-wider uppercase text-amber-400">
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+            {activeTip.badge}
+          </span>
         )}
       </div>
-    </section>
+
+      {/* Jalur Teks Berjalan 1 Baris Penuh */}
+      <div className="flex-1 min-w-0 h-full overflow-hidden flex items-center relative">
+        <span
+          key={`${activeTip.id}-${cycleKey}`}
+          onAnimationEnd={handleAnimationEnd}
+          style={{
+            animationDuration: `${scrollDurationSec}s`,
+            animationPlayState: isPaused ? 'paused' : 'running',
+          }}
+          className="animate-flash-marquee text-xs font-medium text-slate-200"
+        >
+          {activeTip.text}
+        </span>
+      </div>
+
+      {/* Tombol Kontrol Mini di Kanan (1 Baris) */}
+      <div className="flex-none h-full flex items-center gap-0.5 px-1.5 bg-slate-900 border-l border-slate-800 z-10">
+        <button
+          type="button"
+          onClick={handleAdvanceTip}
+          title="Tips Berikutnya"
+          aria-label="Tips Berikutnya"
+          className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-white hover:bg-slate-800 text-xs font-bold"
+        >
+          ›
+        </button>
+        <button
+          type="button"
+          onClick={() => setIsCollapsed(true)}
+          title="Sembunyikan Flash Info"
+          aria-label="Sembunyikan Flash Info"
+          className="w-6 h-6 flex items-center justify-center rounded text-slate-400 hover:text-rose-400 hover:bg-slate-800 text-xs"
+        >
+          ×
+        </button>
+      </div>
+    </div>
   );
 };
 

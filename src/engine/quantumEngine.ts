@@ -1,5 +1,7 @@
 // src/engine/quantumEngine.ts
 
+import type { CommentaryVoiceEmotion } from '../utils/androidBridge';
+
 export type PositionCode =
   | 'GK'
   | 'CB'
@@ -3180,6 +3182,7 @@ export interface LiveCommentaryEntry {
     | 'GK_SWEEPER_RUSH'
     | 'PITCH_BRAWL'
     | 'TACTICAL_NOTE'
+    | 'TACTICAL_SHIFT'
     | 'ATMOSPHERE';
   badge: string;
   headline: string;
@@ -3187,6 +3190,455 @@ export interface LiveCommentaryEntry {
   runningHomeGoals: number;
   runningAwayGoals: number;
   isHighlight: boolean;
+  teamSide?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  newFormation?: FormationId;
+  newPhilosophy?: PlayingPhilosophyId;
+  voiceCueEn?: string;
+  voiceEmotion?: CommentaryVoiceEmotion;
+  animationCue?: MatchAnimationCue;
+}
+
+export type MatchMotionPattern =
+  | 'DRIBBLE_SOLO_RUN'
+  | 'WING_CROSS_HEADER'
+  | 'THROUGH_BALL_1V1'
+  | 'LONG_SHOT_THUNDERBOLT'
+  | 'TIKI_TAKA_ONE_TWO'
+  | 'COUNTER_SPRINT'
+  | 'SET_PIECE_AERIAL'
+  | 'GK_PARRY_DIVE'
+  | 'SLIDE_TACKLE_FOUL'
+  | 'SUB_WALK_OFF_ON'
+  | 'TACTICAL_REORG'
+  | 'MIDFIELD_BUILDUP';
+
+export type PitchAttackZone =
+  | 'LEFT_FLANK'
+  | 'CENTER_BOX'
+  | 'RIGHT_FLANK'
+  | 'EDGE_OF_BOX'
+  | 'MIDFIELD_CIRCLE';
+
+export interface MatchAnimationCue {
+  pattern: MatchMotionPattern;
+  actorPlayerId?: string;
+  actorPlayerName?: string;
+  partnerPlayerId?: string;
+  partnerPlayerName?: string;
+  goalkeeperId?: string;
+  goalkeeperName?: string;
+  zone: PitchAttackZone;
+  isLoftedBall?: boolean;
+}
+
+export type FormationId =
+  | '4-3-3-attack'
+  | '4-3-3-holding'
+  | '4-3-3'
+  | '4-2-3-1'
+  | '4-4-2-flat'
+  | '4-4-2'
+  | '4-4-2-diamond'
+  | '3-5-2'
+  | '3-4-3'
+  | '3-4-2-1'
+  | '3-4-1-2'
+  | '5-3-2'
+  | '5-4-1'
+  | '4-1-4-1'
+  | '4-3-2-1'
+  | '4-2-2-2'
+  | '4-5-1'
+  | string;
+
+export type PlayingPhilosophyId =
+  | 'Gegenpressing'
+  | 'Tiki-Taka'
+  | 'Counter-Attack'
+  | 'Wing Play'
+  | 'Park the Bus'
+  | 'Total Football'
+  | 'Direct Long Ball'
+  | 'Catenaccio'
+  | 'Overload Midfield'
+  | 'High Line & Offside Trap'
+  | string;
+
+export interface MatchTimelineEvent {
+  minute: number;
+  type:
+    | 'GOAL'
+    | 'BIG_CHANCE_SAVED'
+    | 'BIG_CHANCE_MISSED'
+    | 'WOODWORK'
+    | 'YELLOW_CARD'
+    | 'RED_CARD'
+    | 'SUBSTITUTION'
+    | 'INJURY'
+    | 'TACTICAL_SHIFT';
+  teamId?: string;
+  side?: 'HOME' | 'AWAY' | 'NEUTRAL';
+  playerId?: string;
+  playerName?: string;
+  detailBadge?: string;
+  headline?: string;
+  narrative?: string;
+  newFormation?: FormationId;
+  newPhilosophy?: PlayingPhilosophyId;
+  executionMultiplier?: number;
+  voiceCueEn?: string;
+  voiceEmotion?: CommentaryVoiceEmotion;
+  animationCue?: MatchAnimationCue;
+}
+
+export interface IntervalSimulationTrace {
+  interval: '1-45' | '46-70' | '71-90+';
+  homeActiveFormation: FormationId;
+  awayActiveFormation: FormationId;
+  homeActivePhilosophy: PlayingPhilosophyId;
+  awayActivePhilosophy: PlayingPhilosophyId;
+  homeGoals: number;
+  awayGoals: number;
+  homeEffectiveStrength: number;
+  awayEffectiveStrength: number;
+  events: MatchTimelineEvent[];
+}
+
+export interface RichActorRef {
+  id?: string;
+  name: string;
+  primaryPos?: PositionCode;
+  secondaryPos?: PositionCode | null;
+  baseOvr?: number;
+  age?: number;
+  heading?: number;
+  vision?: number;
+  pace?: number;
+  finishing?: number;
+}
+
+function deriveRichPlayerAttr(
+  actor: RichActorRef | undefined,
+  stat: 'heading' | 'vision' | 'pace' | 'finishing'
+): number {
+  if (!actor) return 68;
+  const explicit = actor[stat];
+  if (typeof explicit === 'number') return explicit;
+  const ovr = actor.baseOvr ?? 72;
+  const pos = actor.primaryPos ?? 'CM';
+  const age = actor.age ?? 25;
+  switch (stat) {
+    case 'heading':
+      if (pos === 'ST' || pos === 'CB') return ovr + 6;
+      if (pos === 'CF') return ovr + 3;
+      return ovr - 4;
+    case 'vision':
+      if (pos === 'CAM' || pos === 'CM') return ovr + 7;
+      if (pos === 'CDM' || pos === 'LW' || pos === 'RW') return ovr + 3;
+      return ovr - 5;
+    case 'pace': {
+      const ageMod = age <= 24 ? 5 : age >= 31 ? -6 : 1;
+      if (pos === 'LW' || pos === 'RW' || pos === 'LB' || pos === 'RB') {
+        return ovr + 7 + ageMod;
+      }
+      if (pos === 'ST' || pos === 'CF') return ovr + 4 + ageMod;
+      return ovr - 3 + ageMod;
+    }
+    case 'finishing':
+      if (pos === 'ST' || pos === 'CF') return ovr + 7;
+      if (pos === 'LW' || pos === 'RW' || pos === 'CAM') return ovr + 2;
+      return ovr - 7;
+  }
+}
+
+function isWideOrFullbackRole(actor?: RichActorRef): boolean {
+  if (!actor) return false;
+  const check = (p?: PositionCode | null) =>
+    p === 'LW' || p === 'RW' || p === 'LB' || p === 'RB';
+  return check(actor.primaryPos) || check(actor.secondaryPos);
+}
+
+export function buildRichGoalAndActionCommentary(params: {
+  kind:
+    | 'GOAL_OPEN_PLAY'
+    | 'GOAL_SET_PIECE'
+    | 'BIG_CHANCE_SAVED'
+    | 'YELLOW_CARD'
+    | 'RED_CARD'
+    | 'TACTICAL_SUB'
+    | 'INJURY_SUB'
+    | 'TACTICAL_SHIFT'
+    | 'FLOW';
+  scorer?: RichActorRef;
+  assister?: RichActorRef;
+  shooter?: RichActorRef;
+  opponentGk?: RichActorRef;
+  offender?: RichActorRef;
+  victim?: RichActorRef;
+  inPlayer?: RichActorRef;
+  outPlayer?: RichActorRef;
+  philosophy?: string;
+  goalType?: GoalEvent['goalType'];
+  activeTeamPlayers?: RichActorRef[];
+  rng?: () => number;
+}): {
+  animationCue: MatchAnimationCue;
+  commentaryText?: string;
+} {
+  const rng = params.rng ?? Math.random;
+  const philLower = (params.philosophy ?? '').toLowerCase();
+
+  if (params.kind === 'GOAL_SET_PIECE') {
+    const scorer = params.scorer ?? { name: 'Penyerang' };
+    const assister = params.assister;
+    const animationCue: MatchAnimationCue = {
+      pattern: 'SET_PIECE_AERIAL',
+      actorPlayerId: scorer.id,
+      actorPlayerName: scorer.name,
+      ...(assister?.id ? { partnerPlayerId: assister.id } : {}),
+      ...(assister?.name ? { partnerPlayerName: assister.name } : {}),
+      zone: 'LEFT_FLANK',
+      isLoftedBall: true,
+    };
+    const commentaryText = assister
+      ? `Skema bola mati dieksekusi melengkung oleh ${assister.name} ke jantung kotak penalti, disambut tandukan keras ${scorer.name} yang merobek jala gawang!`
+      : `Dari situasi bola mati, ${scorer.name} melompat paling tinggi di kotak penalti dan menghunjamkan bola ke dalam gawang!`;
+    return { animationCue, commentaryText };
+  }
+
+  if (params.kind === 'GOAL_OPEN_PLAY') {
+    const scorer = params.scorer ?? { name: 'Penyerang' };
+    const assister = params.assister;
+    const scorerHeading = deriveRichPlayerAttr(scorer, 'heading');
+    const scorerPace = deriveRichPlayerAttr(scorer, 'pace');
+    const scorerFinishing = deriveRichPlayerAttr(scorer, 'finishing');
+    const assisterVision = deriveRichPlayerAttr(assister, 'vision');
+    const isTikiTakaPhil =
+      philLower.includes('tiki') ||
+      philLower.includes('total') ||
+      philLower.includes('possession');
+
+    let pattern: MatchMotionPattern = 'MIDFIELD_BUILDUP';
+    if (
+      params.goalType === 'LONG_RANGE_SCREAMER' ||
+      (!params.goalType && scorerFinishing >= 80 && rng() < 0.24)
+    ) {
+      pattern = 'LONG_SHOT_THUNDERBOLT';
+    } else if (
+      params.goalType === 'HEADER' ||
+      (assister && (isWideOrFullbackRole(assister) || scorerHeading >= 78) && rng() < 0.65)
+    ) {
+      pattern = 'WING_CROSS_HEADER';
+    } else if (assister && isTikiTakaPhil && rng() < 0.7) {
+      pattern = 'TIKI_TAKA_ONE_TWO';
+    } else if (
+      assister &&
+      (assisterVision >= 78 || scorerPace >= 80 || params.goalType === 'COUNTER_ATTACK')
+    ) {
+      pattern = 'THROUGH_BALL_1V1';
+    } else if (!assister || scorerPace >= 82) {
+      pattern = 'DRIBBLE_SOLO_RUN';
+    } else {
+      const pool: MatchMotionPattern[] = [
+        'WING_CROSS_HEADER',
+        'THROUGH_BALL_1V1',
+        'DRIBBLE_SOLO_RUN',
+        'LONG_SHOT_THUNDERBOLT',
+        'TIKI_TAKA_ONE_TWO',
+      ];
+      pattern = pool[Math.floor(rng() * pool.length)];
+    }
+
+    switch (pattern) {
+      case 'WING_CROSS_HEADER': {
+        const flank: PitchAttackZone = rng() > 0.5 ? 'LEFT_FLANK' : 'RIGHT_FLANK';
+        const flankLabel = flank === 'LEFT_FLANK' ? 'kiri' : 'kanan';
+        const creator = assister?.name ?? 'rekan setimnya';
+        return {
+          animationCue: {
+            pattern: 'WING_CROSS_HEADER',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            ...(assister?.id ? { partnerPlayerId: assister.id } : {}),
+            ...(assister?.name ? { partnerPlayerName: assister.name } : {}),
+            zone: flank,
+            isLoftedBall: true,
+          },
+          commentaryText: `${creator} menyisir sisi sayap ${flankLabel} dengan cepat lalu melepas umpan silang melengkung yang disundul masuk dengan sempurna oleh ${scorer.name}!`,
+        };
+      }
+      case 'THROUGH_BALL_1V1': {
+        const creator = assister?.name ?? 'lini tengah';
+        return {
+          animationCue: {
+            pattern: 'THROUGH_BALL_1V1',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            ...(assister?.id ? { partnerPlayerId: assister.id } : {}),
+            ...(assister?.name ? { partnerPlayerName: assister.name } : {}),
+            zone: 'CENTER_BOX',
+            isLoftedBall: false,
+          },
+          commentaryText: `${creator} mengirim umpan terobosan membelah dua bek tengah yang diselesaikan dingin oleh ${scorer.name} dalam duel satu lawan satu!`,
+        };
+      }
+      case 'DRIBBLE_SOLO_RUN':
+        return {
+          animationCue: {
+            pattern: 'DRIBBLE_SOLO_RUN',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            zone: 'CENTER_BOX',
+            isLoftedBall: false,
+          },
+          commentaryText: `Aksi individu memukau! ${scorer.name} meliuk-liuk melewati kawalan bek lawan sebelum menaklukkan kiper dengan tembakan terukur!`,
+        };
+      case 'LONG_SHOT_THUNDERBOLT':
+        return {
+          animationCue: {
+            pattern: 'LONG_SHOT_THUNDERBOLT',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            ...(assister?.id ? { partnerPlayerId: assister.id } : {}),
+            ...(assister?.name ? { partnerPlayerName: assister.name } : {}),
+            zone: 'EDGE_OF_BOX',
+            isLoftedBall: false,
+          },
+          commentaryText: `${scorer.name} melepas tembakan keras jarak jauh dari depan kotak penalti yang meluncur deras menghujam pojok gawang!`,
+        };
+      case 'TIKI_TAKA_ONE_TWO': {
+        const creator = assister?.name ?? 'rekan setimnya';
+        return {
+          animationCue: {
+            pattern: 'TIKI_TAKA_ONE_TWO',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            ...(assister?.id ? { partnerPlayerId: assister.id } : {}),
+            ...(assister?.name ? { partnerPlayerName: assister.name } : {}),
+            zone: 'CENTER_BOX',
+            isLoftedBall: false,
+          },
+          commentaryText: `Kombinasi umpan satu-dua cepat antara ${creator} dan ${scorer.name} di kotak penalti membongkar pertahanan lawan sebelum bola bersarang di gawang!`,
+        };
+      }
+      default:
+        return {
+          animationCue: {
+            pattern: 'MIDFIELD_BUILDUP',
+            actorPlayerId: scorer.id,
+            actorPlayerName: scorer.name,
+            zone: 'CENTER_BOX',
+            isLoftedBall: false,
+          },
+        };
+    }
+  }
+
+  if (params.kind === 'BIG_CHANCE_SAVED') {
+    const shooter = params.shooter ?? { name: 'penyerang' };
+    const gk = params.opponentGk ?? { name: 'kiper' };
+    return {
+      animationCue: {
+        pattern: 'GK_PARRY_DIVE',
+        actorPlayerId: shooter.id,
+        actorPlayerName: shooter.name,
+        goalkeeperId: gk.id,
+        goalkeeperName: gk.name,
+        zone: 'CENTER_BOX',
+        isLoftedBall: false,
+      },
+    };
+  }
+
+  if (params.kind === 'YELLOW_CARD' || params.kind === 'RED_CARD') {
+    const offender = params.offender ?? { name: 'pemain' };
+    const victim = params.victim;
+    return {
+      animationCue: {
+        pattern: 'SLIDE_TACKLE_FOUL',
+        actorPlayerId: offender.id,
+        actorPlayerName: offender.name,
+        ...(victim?.id ? { partnerPlayerId: victim.id } : {}),
+        ...(victim?.name ? { partnerPlayerName: victim.name } : {}),
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+  }
+
+  if (params.kind === 'TACTICAL_SUB' || params.kind === 'INJURY_SUB') {
+    const outP = params.outPlayer ?? { name: 'pemain keluar' };
+    const inP = params.inPlayer ?? { name: 'pemain pengganti' };
+    return {
+      animationCue: {
+        pattern: 'SUB_WALK_OFF_ON',
+        actorPlayerId: outP.id,
+        actorPlayerName: outP.name,
+        partnerPlayerId: inP.id,
+        partnerPlayerName: inP.name,
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+  }
+
+  if (params.kind === 'TACTICAL_SHIFT') {
+    return {
+      animationCue: {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+  }
+
+  // FLOW / normal buildup: pick active players on the ball & match team philosophy
+  const activePool = (params.activeTeamPlayers ?? []).filter(
+    (p) => p.primaryPos !== 'GK'
+  );
+  const firstIdx =
+    activePool.length > 0 ? Math.floor(rng() * activePool.length) : -1;
+  const secondIdx =
+    activePool.length > 1
+      ? (firstIdx + 1 + Math.floor(rng() * (activePool.length - 1))) %
+        activePool.length
+      : -1;
+  const actor = firstIdx >= 0 ? activePool[firstIdx] : undefined;
+  const partner = secondIdx >= 0 ? activePool[secondIdx] : undefined;
+
+  let flowPattern: MatchMotionPattern = 'MIDFIELD_BUILDUP';
+  let flowZone: PitchAttackZone = 'MIDFIELD_CIRCLE';
+  if (
+    philLower.includes('counter') ||
+    philLower.includes('direct') ||
+    philLower.includes('long ball') ||
+    philLower.includes('gegenpress')
+  ) {
+    flowPattern = 'COUNTER_SPRINT';
+    flowZone = rng() > 0.5 ? 'RIGHT_FLANK' : 'LEFT_FLANK';
+  } else if (
+    philLower.includes('tiki') ||
+    philLower.includes('total') ||
+    philLower.includes('overload')
+  ) {
+    flowPattern = 'TIKI_TAKA_ONE_TWO';
+    flowZone = 'EDGE_OF_BOX';
+  } else if (philLower.includes('wing')) {
+    flowPattern = 'COUNTER_SPRINT';
+    flowZone = rng() > 0.5 ? 'LEFT_FLANK' : 'RIGHT_FLANK';
+  }
+
+  return {
+    animationCue: {
+      pattern: flowPattern,
+      ...(actor?.id ? { actorPlayerId: actor.id } : {}),
+      ...(actor?.name ? { actorPlayerName: actor.name } : {}),
+      ...(partner?.id ? { partnerPlayerId: partner.id } : {}),
+      ...(partner?.name ? { partnerPlayerName: partner.name } : {}),
+      zone: flowZone,
+      isLoftedBall: false,
+    },
+  };
 }
 
 export interface ThreePhaseMatchBroadcast {
@@ -3299,6 +3751,8 @@ export interface MatchSimulationResult {
     homeZenoOverTinker: boolean;
     awayZenoOverTinker: boolean;
   };
+  tacticalShifts?: MatchTimelineEvent[];
+  intervalTraces?: IntervalSimulationTrace[];
   staminaDrainApplied: {
     home: number;
     away: number;
@@ -10013,6 +10467,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   matchLedger?: UnifiedMatchLedgerEntry[];
   pitchAndWeather?: MatchPitchAndWeather;
   playerSeasonContexts?: Record<string, PlayerSeasonContext>;
+  tacticalShifts?: MatchTimelineEvent[];
 }): ThreePhaseMatchBroadcast {
   const {
     home,
@@ -10253,15 +10708,23 @@ export function buildThreePhaseMatchBroadcast(params: {
     teamId?: string;
     playerId?: string;
     playerName?: string;
+    secondaryPlayerId?: string;
+    secondaryPlayerName?: string;
     subOutPlayerId?: string;
     subOutPlayerName?: string;
     subReason?: string;
     scoringTeamId?: string;
+    isOwnGoal?: boolean;
+    isPenalty?: boolean;
+    goalType?: GoalEvent['goalType'];
     isCardType?: 'YELLOW' | 'RED' | 'SECOND_YELLOW';
     badge: string;
     headline: string;
     baseCommentary: string;
     isHighlight: boolean;
+    newFormation?: FormationId;
+    newPhilosophy?: PlayingPhilosophyId;
+    animationCue?: MatchAnimationCue;
   }
 
   const pitchAndWeather = params.pitchAndWeather ?? rollRealisticMatchWeather();
@@ -10310,12 +10773,46 @@ export function buildThreePhaseMatchBroadcast(params: {
   const rawItems: RawBroadcastItem[] = [];
   const usedCommentaryKeys = new Set<string>();
 
+  const homeKeeperSlot = homeEvaluatedXI.find((s) => s.assignedPos === 'GK');
+  const awayKeeperSlot = awayEvaluatedXI.find((s) => s.assignedPos === 'GK');
   const homeKeeperName =
-    homeEvaluatedXI.find((s) => s.assignedPos === 'GK')?.player.name ??
-    `Kiper ${home.shortName}`;
+    homeKeeperSlot?.player.name ?? `Kiper ${home.shortName}`;
   const awayKeeperName =
-    awayEvaluatedXI.find((s) => s.assignedPos === 'GK')?.player.name ??
-    `Kiper ${away.shortName}`;
+    awayKeeperSlot?.player.name ?? `Kiper ${away.shortName}`;
+  const richActorById = new Map<string, RichActorRef>();
+  for (const s of [
+    ...homeEvaluatedXI,
+    ...awayEvaluatedXI,
+    ...(homeParticipants ?? []),
+    ...(awayParticipants ?? []),
+  ]) {
+    if (!richActorById.has(s.player.id)) {
+      richActorById.set(s.player.id, {
+        id: s.player.id,
+        name: s.player.name,
+        primaryPos: s.player.primaryPos,
+        secondaryPos: s.player.secondaryPos,
+        baseOvr: s.player.baseOvr,
+        age: s.player.age,
+      });
+    }
+  }
+  const homeActiveActors: RichActorRef[] = homeEvaluatedXI.map((s) => ({
+    id: s.player.id,
+    name: s.player.name,
+    primaryPos: s.player.primaryPos,
+    secondaryPos: s.player.secondaryPos,
+    baseOvr: s.player.baseOvr,
+    age: s.player.age,
+  }));
+  const awayActiveActors: RichActorRef[] = awayEvaluatedXI.map((s) => ({
+    id: s.player.id,
+    name: s.player.name,
+    primaryPos: s.player.primaryPos,
+    secondaryPos: s.player.secondaryPos,
+    baseOvr: s.player.baseOvr,
+    age: s.player.age,
+  }));
   const homeDefenderName =
     homeEvaluatedXI.find((s) =>
       ['CB', 'LB', 'RB', 'CDM'].includes(s.assignedPos)
@@ -10481,7 +10978,12 @@ export function buildThreePhaseMatchBroadcast(params: {
             teamId,
             playerId: entry.primaryPlayerId,
             playerName: actor,
+            secondaryPlayerId: entry.secondaryPlayerId,
+            secondaryPlayerName: entry.secondaryPlayerName,
             scoringTeamId: teamId,
+            isOwnGoal: entry.isOwnGoal,
+            isPenalty: entry.isPenalty,
+            goalType: entry.goalType,
             badge,
             headline,
             baseCommentary,
@@ -10573,6 +11075,8 @@ export function buildThreePhaseMatchBroadcast(params: {
             teamId,
             playerId: entry.primaryPlayerId,
             playerName: actor,
+            secondaryPlayerId: entry.secondaryPlayerId,
+            secondaryPlayerName: entry.secondaryPlayerName,
             badge: 'PENYELAMATAN',
             headline: `${entry.minute}' Penyelamatan Refleks (${team.shortName})`,
             baseCommentary: pickUniqueIconicCommentary({
@@ -10790,6 +11294,8 @@ export function buildThreePhaseMatchBroadcast(params: {
               teamId,
               playerId: entry.primaryPlayerId,
               playerName: actor,
+              secondaryPlayerId: entry.secondaryPlayerId,
+              secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'SECOND_YELLOW',
               badge: 'KARTU MERAH',
               headline: `KARTU KUNING KEDUA! ${actor} (${team.shortName}) Diusir Keluar`,
@@ -10815,6 +11321,8 @@ export function buildThreePhaseMatchBroadcast(params: {
               teamId,
               playerId: entry.primaryPlayerId,
               playerName: actor,
+              secondaryPlayerId: entry.secondaryPlayerId,
+              secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'RED',
               badge: 'KARTU MERAH',
               headline: `KARTU MERAH LANGSUNG! ${actor} (${team.shortName}) Diusir Wasit`,
@@ -10845,6 +11353,8 @@ export function buildThreePhaseMatchBroadcast(params: {
               teamId,
               playerId: entry.primaryPlayerId,
               playerName: actor,
+              secondaryPlayerId: entry.secondaryPlayerId,
+              secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'YELLOW',
               badge: 'KARTU KUNING',
               headline: `Kartu Kuning untuk ${actor} (${team.shortName})`,
@@ -11058,7 +11568,12 @@ export function buildThreePhaseMatchBroadcast(params: {
       teamId: g.teamId,
       playerId: g.scorerId,
       playerName: g.scorerName,
+      secondaryPlayerId: g.assistId ?? undefined,
+      secondaryPlayerName: g.assistName ?? undefined,
       scoringTeamId: g.teamId,
+      isOwnGoal: g.isOwnGoal,
+      isPenalty: g.isPenalty,
+      goalType: g.goalType,
       badge,
       headline,
       baseCommentary,
@@ -11901,6 +12416,34 @@ export function buildThreePhaseMatchBroadcast(params: {
     }
   }
 
+  if (params.tacticalShifts && params.tacticalShifts.length > 0) {
+    for (const shift of params.tacticalShifts) {
+      const shiftSide = shift.side ?? (shift.teamId === home.id ? 'HOME' : 'AWAY');
+      const shiftTeam = shiftSide === 'HOME' ? home : away;
+      rawItems.push({
+        minute: shift.minute,
+        priority: 4,
+        eventType: 'TACTICAL_SHIFT',
+        teamId: shift.teamId ?? shiftTeam.id,
+        badge: shift.detailBadge ?? 'PERUBAHAN TAKTIK',
+        headline:
+          shift.headline ??
+          `Perubahan Skema ${shiftTeam.shortName}: ${shift.newFormation ?? shiftTeam.formation.id}`,
+        baseCommentary:
+          shift.narrative ??
+          `Staf pelatih ${shiftTeam.name} mengubah susunan menjadi ${shift.newFormation ?? shiftTeam.formation.id} dengan gaya ${shift.newPhilosophy ?? shiftTeam.strategy.name}.`,
+        isHighlight: true,
+        newFormation: shift.newFormation,
+        newPhilosophy: shift.newPhilosophy,
+        animationCue: shift.animationCue ?? {
+          pattern: 'TACTICAL_REORG',
+          zone: 'MIDFIELD_CIRCLE',
+          isLoftedBall: false,
+        },
+      });
+    }
+  }
+
   rawItems.sort((a, b) => {
     if (a.minute !== b.minute) return a.minute - b.minute;
     return a.priority - b.priority;
@@ -11943,6 +12486,8 @@ export function buildThreePhaseMatchBroadcast(params: {
     runningHomeGoals: 0,
     runningAwayGoals: 0,
     isHighlight: false,
+    voiceEmotion: 'CALM_FLOW',
+    voiceCueEn: `And we are underway! ${home.name} against ${away.name} kicks off!`,
   });
 
   const firstHalfItems = rawItems.filter((it) => it.minute <= 45);
@@ -12167,16 +12712,208 @@ export function buildThreePhaseMatchBroadcast(params: {
         ? `${it.baseCommentary} ${contextAddons.join(' ')}`
         : it.baseCommentary;
 
+    const resolvedTeamSide: 'HOME' | 'AWAY' | 'NEUTRAL' = it.teamId
+      ? it.teamId === home.id
+        ? 'HOME'
+        : it.teamId === away.id
+          ? 'AWAY'
+          : 'NEUTRAL'
+      : 'NEUTRAL';
+
+    // Generate dramatic English voice cue while keeping on-screen text 100% Indonesian
+    let voiceCueEn: string | undefined;
+    let voiceEmotion: CommentaryVoiceEmotion | undefined;
+    const teamNameForVoice =
+      resolvedTeamSide === 'HOME'
+        ? home.name
+        : resolvedTeamSide === 'AWAY'
+          ? away.name
+          : home.name;
+    const textLowerForVoice = `${it.headline} ${it.baseCommentary}`.toLowerCase();
+    const isSetPieceCue =
+      Boolean(it.isPenalty) ||
+      it.goalType === 'FREE_KICK_DIRECT' ||
+      textLowerForVoice.includes('pojok') ||
+      textLowerForVoice.includes('sudut') ||
+      textLowerForVoice.includes('corner') ||
+      textLowerForVoice.includes('tendangan bebas') ||
+      textLowerForVoice.includes('bola mati') ||
+      textLowerForVoice.includes('penalti');
+    const activePhilForCue =
+      resolvedTeamSide === 'AWAY' ? away.strategy.name : home.strategy.name;
+    const activeActorsForCue =
+      resolvedTeamSide === 'AWAY' ? awayActiveActors : homeActiveActors;
+    const resolveActor = (
+      id?: string,
+      name?: string
+    ): RichActorRef | undefined => {
+      if (id && richActorById.has(id)) return richActorById.get(id);
+      if (name) return { id, name };
+      return undefined;
+    };
+
+    let richCommentaryOverride: string | undefined;
+    let animationCue: MatchAnimationCue | undefined = it.animationCue;
+
+    if (it.eventType === 'KICKOFF') {
+      voiceEmotion = 'CALM_FLOW';
+      voiceCueEn = `And we are underway! ${home.name} against ${away.name} kicks off!`;
+    } else if (it.eventType === 'GOAL') {
+      voiceEmotion = 'EXCITED_GOAL';
+      const scorer = it.playerName ?? 'the striker';
+      const scorerRef = resolveActor(it.playerId, it.playerName) ?? {
+        name: scorer,
+      };
+      const assisterRef = resolveActor(
+        it.secondaryPlayerId,
+        it.secondaryPlayerName
+      );
+      if (!it.isOwnGoal) {
+        const rich = buildRichGoalAndActionCommentary({
+          kind: isSetPieceCue ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY',
+          scorer: scorerRef,
+          assister: assisterRef,
+          philosophy: activePhilForCue,
+          goalType: it.goalType,
+        });
+        animationCue = rich.animationCue;
+        richCommentaryOverride = rich.commentaryText;
+      } else {
+        animationCue = {
+          pattern: 'MIDFIELD_BUILDUP',
+          actorPlayerId: scorerRef.id,
+          actorPlayerName: scorerRef.name,
+          zone: 'CENTER_BOX',
+          isLoftedBall: false,
+        };
+      }
+      const isEqualizerNow = runningHome === runningAway;
+      const isLeadFlipNow =
+        (resolvedTeamSide === 'HOME' && runningHome - runningAway === 1) ||
+        (resolvedTeamSide === 'AWAY' && runningAway - runningHome === 1);
+      const isLateOrDerbyGoal =
+        it.minute >= 80 ||
+        isEqualizerNow ||
+        isLeadFlipNow ||
+        Boolean(rivalry.isRivalry);
+      const assisterName = assisterRef?.name;
+
+      if (isLateOrDerbyGoal && !isSetPieceCue) {
+        const dramaticLateCries = [
+          `Into the dying embers of this contest... space opens up for ${scorer}— || GOOOAAALLL!! UNBELIEVABLE DRAMA!! || ${scorer} has erupted the stadium at the death!`,
+          `A moment of pure magic when it matters most... ${scorer} pulls the trigger— || IT IS IN THE NET!! PANDEMONIUM!! || Composure of ice from ${scorer}!`,
+        ];
+        voiceCueEn = dramaticLateCries[liveEntries.length % dramaticLateCries.length];
+      } else if (isSetPieceCue || animationCue?.pattern === 'WING_CROSS_HEADER') {
+        voiceCueEn = `Whipped into the danger zone... ${scorer} rises above everyone— || GOOOAAALLL!! POWERFUL HEADER!! || Towering dominance in the air for ${teamNameForVoice}!`;
+      } else {
+        const openPlayCries = [
+          `${assisterName ? `${assisterName} threads the needle... ` : ''}${scorer} bursts clear— || GOOOAAALLL!! WHAT A SENSATIONAL FINISH!! || Unstoppable strike that leaves the keeper rooted!`,
+          `${scorer} dances past the challenge... lining up the shot— || OH, BRILLIANT!! IT'S IN!! || Clinical, ruthless, and utterly sublime from ${scorer}!`,
+        ];
+        voiceCueEn = openPlayCries[liveEntries.length % openPlayCries.length];
+      }
+    } else if (it.eventType === 'GREAT_SAVE') {
+      voiceEmotion = 'DRAMATIC_SAVE';
+      const gkName =
+        it.playerName ??
+        (resolvedTeamSide === 'HOME' ? homeKeeperName : awayKeeperName);
+      const gkId =
+        it.playerId ??
+        (resolvedTeamSide === 'HOME'
+          ? homeKeeperSlot?.player.id
+          : awayKeeperSlot?.player.id);
+      const shooter = it.secondaryPlayerName ?? 'the attacker';
+      const rich = buildRichGoalAndActionCommentary({
+        kind: 'BIG_CHANCE_SAVED',
+        shooter: resolveActor(it.secondaryPlayerId, shooter) ?? { name: shooter },
+        opponentGk: resolveActor(gkId, gkName) ?? { id: gkId, name: gkName },
+      });
+      animationCue = rich.animationCue;
+      voiceCueEn = `${shooter} unleashes a thunderbolt toward the top corner— || OH, WHAT A SAVE!! INCREDIBLE REFLEXES!! || ${gkName} flies across his line to keep ${teamNameForVoice} alive!`;
+    } else if (it.eventType === 'CARD') {
+      voiceEmotion = 'URGENT_CARD';
+      const offender = it.playerName ?? 'the player';
+      const isRed = it.isCardType === 'RED' || it.isCardType === 'SECOND_YELLOW';
+      const rich = buildRichGoalAndActionCommentary({
+        kind: isRed ? 'RED_CARD' : 'YELLOW_CARD',
+        offender: resolveActor(it.playerId, offender) ?? { name: offender },
+        victim: resolveActor(it.secondaryPlayerId, it.secondaryPlayerName),
+      });
+      animationCue = rich.animationCue;
+      if (isRed) {
+        voiceCueEn = `Oh, that's a reckless, lunging challenge from ${offender}... || HOLD EVERYTHING — IT'S A STRAIGHT RED CARD!! || ${offender} is marching off! A massive turning point in this match!`;
+      } else {
+        voiceCueEn = `Late challenge in midfield... || Yellow card shown to ${offender}. || He will have to walk a tightrope for the rest of this match.`;
+      }
+    } else if (it.eventType === 'TACTICAL_SHIFT') {
+      voiceEmotion = 'ANALYTICAL_TACTICS';
+      const newForm = it.newFormation
+        ? formatFormationDisplay(it.newFormation)
+        : 'new';
+      animationCue =
+        animationCue ??
+        buildRichGoalAndActionCommentary({ kind: 'TACTICAL_SHIFT' }).animationCue;
+      voiceCueEn = `Big decision from the touchline now... || ${teamNameForVoice} are switching to a ${newForm} shape. || Let's see if this tactical gamble shifts the momentum.`;
+    } else if (it.eventType === 'SUBSTITUTION') {
+      voiceEmotion = 'ANALYTICAL_TACTICS';
+      const inPlayer = it.playerName ?? 'a fresh pair of legs';
+      const outPlayer = it.subOutPlayerName ?? 'his teammate';
+      const rich = buildRichGoalAndActionCommentary({
+        kind: it.subReason === 'INJURY' ? 'INJURY_SUB' : 'TACTICAL_SUB',
+        outPlayer: resolveActor(it.subOutPlayerId, outPlayer) ?? {
+          name: outPlayer,
+        },
+        inPlayer: resolveActor(it.playerId, inPlayer) ?? { name: inPlayer },
+      });
+      animationCue = rich.animationCue;
+      voiceCueEn = `Substitution for ${teamNameForVoice}. ${inPlayer} comes on to replace ${outPlayer}.`;
+    } else if (it.eventType === 'HALFTIME') {
+      voiceEmotion = 'CALM_FLOW';
+      voiceCueEn = `Half-time whistle blows. Score is ${runningHome} to ${runningAway}.`;
+    } else if (it.eventType === 'FULLTIME') {
+      voiceEmotion = 'EXCITED_GOAL';
+      voiceCueEn = `Seconds remaining... the referee looks at his watch— || FULL-TIME!! IT IS ALL OVER!! || Final score: ${home.name} ${runningHome}, ${away.name} ${runningAway}!`;
+    } else {
+      if (!animationCue) {
+        animationCue = buildRichGoalAndActionCommentary({
+          kind: 'FLOW',
+          philosophy: activePhilForCue,
+          activeTeamPlayers: activeActorsForCue,
+        }).animationCue;
+      }
+      voiceEmotion = 'CALM_FLOW';
+      const flowCues = [
+        `${teamNameForVoice} probing patiently around the box... looking for that killer pass...`,
+        `End-to-end intensity now! Neither side willing to back down!`,
+        `Sharp midfield battle right here... tempo rising with every touch...`,
+        `${teamNameForVoice} shifting the ball quickly across the pitch, searching for an opening...`,
+      ];
+      voiceCueEn = flowCues[liveEntries.length % flowCues.length];
+    }
+
+    const finalCommentaryText = richCommentaryOverride
+      ? contextAddons.length > 0
+        ? `${richCommentaryOverride} ${contextAddons.join(' ')}`
+        : richCommentaryOverride
+      : fullCommentary;
+
     liveEntries.push({
       minute: it.minute,
       periodLabel: getPeriodLabel(it.minute),
       eventType: it.eventType,
       badge: it.badge,
       headline: it.headline,
-      commentary: fullCommentary,
+      commentary: finalCommentaryText,
       runningHomeGoals: runningHome,
       runningAwayGoals: runningAway,
       isHighlight: it.isHighlight,
+      ...(it.teamId ? { teamSide: resolvedTeamSide } : {}),
+      ...(it.newFormation ? { newFormation: it.newFormation } : {}),
+      ...(it.newPhilosophy ? { newPhilosophy: it.newPhilosophy } : {}),
+      ...(voiceCueEn ? { voiceCueEn } : {}),
+      ...(voiceEmotion ? { voiceEmotion } : {}),
+      ...(animationCue ? { animationCue } : {}),
     });
   };
 
@@ -12221,6 +12958,8 @@ export function buildThreePhaseMatchBroadcast(params: {
     runningHomeGoals: runningHome,
     runningAwayGoals: runningAway,
     isHighlight: false,
+    voiceEmotion: 'CALM_FLOW',
+    voiceCueEn: `Half-time whistle blows. Score is ${runningHome} to ${runningAway}.`,
   });
 
   for (const it of secondHalfItems) {
@@ -12283,6 +13022,8 @@ export function buildThreePhaseMatchBroadcast(params: {
     runningHomeGoals: homeGoals,
     runningAwayGoals: awayGoals,
     isHighlight: false,
+    voiceEmotion: 'EXCITED_GOAL',
+    voiceCueEn: `Seconds remaining... the referee looks at his watch— || FULL-TIME!! IT IS ALL OVER!! || Final score: ${home.name} ${homeGoals}, ${away.name} ${awayGoals}!`,
   });
 
   // =========================================================================
@@ -12645,6 +13386,650 @@ function generateVariedMatchNarrative(
     highlights,
     chronologicalHighlights,
     editorial,
+  };
+}
+
+// ============================================================================
+// MESIN ADAPTASI TAKTIK PELATIH DI TENGAH PERTANDINGAN
+// ============================================================================
+
+export interface EnginePlayerInput {
+  id?: string;
+  name?: string;
+  primaryPos: PositionCode;
+  secondaryPos?: PositionCode | null;
+  baseOvr: number;
+  stamina?: number;
+  assignedPos?: PositionCode;
+}
+
+export interface EngineClubMatchInput {
+  id: string;
+  name: string;
+  shortName?: string;
+  isHome?: boolean;
+  coach: {
+    name: string;
+    tacticalRating: number;
+    preferredPhilosophy: PlayingPhilosophyId;
+    preferredFormations: FormationId[];
+  };
+}
+
+export interface SectorAvailabilityCount {
+  GK: number;
+  DEF: number;
+  CDM: number;
+  MID: number;
+  WING: number;
+  FWD: number;
+  totalOutfield: number;
+}
+
+export interface CoachMidMatchAdaptationResult {
+  shouldShift: boolean;
+  newFormation: FormationId;
+  newPhilosophy: PlayingPhilosophyId;
+  newStrategyId: string;
+  executionMultiplier: number;
+  minute: number;
+  detailBadge: 'PERUBAHAN TAKTIK';
+  headline: string;
+  narrative: string;
+  reasonKey:
+    | 'NONE'
+    | 'RED_CARD_EMERGENCY'
+    | 'TRAILING_RESPONSE'
+    | 'PROTECT_NARROW_LEAD'
+    | 'TACTICAL_STALEMATE';
+}
+
+const CORE_FORMATION_MATCHUPS: Record<string, Record<string, number>> = {
+  '4-3-3': {
+    '4-4-2': 0.03,
+    '4-2-3-1': -0.02,
+    '3-5-2': -0.03,
+    '3-4-3': 0.01,
+    '3-4-1-2': 0.02,
+    '3-4-2-1': 0.0,
+    '5-3-2': -0.02,
+    '5-4-1': -0.01,
+    '4-1-4-1': 0.02,
+    '4-5-1': 0.03,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.02,
+    '4-3-3': 0.0,
+  },
+  '4-4-2': {
+    '4-3-3': -0.03,
+    '4-2-3-1': -0.03,
+    '3-5-2': 0.02,
+    '3-4-3': -0.04,
+    '3-4-1-2': -0.03,
+    '3-4-2-1': -0.02,
+    '5-3-2': 0.01,
+    '5-4-1': 0.02,
+    '4-1-4-1': -0.02,
+    '4-5-1': 0.01,
+    '4-3-2-1': -0.02,
+    '4-2-2-2': 0.0,
+    '4-4-2': 0.0,
+  },
+  '4-2-3-1': {
+    '4-3-3': 0.02,
+    '4-4-2': 0.03,
+    '3-5-2': -0.01,
+    '3-4-3': -0.02,
+    '3-4-1-2': 0.01,
+    '3-4-2-1': 0.0,
+    '5-3-2': 0.02,
+    '5-4-1': 0.01,
+    '4-1-4-1': -0.01,
+    '4-5-1': 0.02,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.03,
+    '4-2-3-1': 0.0,
+  },
+  '3-5-2': {
+    '4-3-3': 0.03,
+    '4-4-2': -0.02,
+    '4-2-3-1': 0.01,
+    '3-4-3': -0.03,
+    '3-4-1-2': 0.0,
+    '3-4-2-1': -0.01,
+    '5-3-2': 0.02,
+    '5-4-1': 0.03,
+    '4-1-4-1': 0.01,
+    '4-5-1': 0.02,
+    '4-3-2-1': -0.01,
+    '4-2-2-2': 0.02,
+    '3-5-2': 0.0,
+  },
+  '3-4-3': {
+    '4-3-3': -0.01,
+    '4-4-2': 0.04,
+    '4-2-3-1': 0.02,
+    '3-5-2': 0.03,
+    '3-4-1-2': 0.01,
+    '3-4-2-1': 0.01,
+    '5-3-2': -0.03,
+    '5-4-1': -0.02,
+    '4-1-4-1': 0.03,
+    '4-5-1': 0.04,
+    '4-3-2-1': 0.02,
+    '4-2-2-2': 0.03,
+    '3-4-3': 0.0,
+  },
+  '3-4-1-2': {
+    '4-3-3': -0.02,
+    '4-4-2': 0.03,
+    '4-2-3-1': -0.01,
+    '3-5-2': 0.0,
+    '3-4-3': -0.01,
+    '3-4-2-1': 0.01,
+    '5-3-2': 0.02,
+    '5-4-1': 0.03,
+    '4-1-4-1': 0.02,
+    '4-5-1': 0.03,
+    '4-3-2-1': 0.0,
+    '4-2-2-2': 0.01,
+    '3-4-1-2': 0.0,
+  },
+  '3-4-2-1': {
+    '4-3-3': 0.0,
+    '4-4-2': 0.02,
+    '4-2-3-1': 0.0,
+    '3-5-2': 0.01,
+    '3-4-3': -0.01,
+    '3-4-1-2': -0.01,
+    '5-3-2': 0.02,
+    '5-4-1': 0.02,
+    '4-1-4-1': 0.02,
+    '4-5-1': 0.03,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.02,
+    '3-4-2-1': 0.0,
+  },
+  '5-3-2': {
+    '4-3-3': 0.02,
+    '4-4-2': -0.01,
+    '4-2-3-1': -0.02,
+    '3-5-2': -0.02,
+    '3-4-3': 0.03,
+    '3-4-1-2': -0.02,
+    '3-4-2-1': -0.02,
+    '5-4-1': 0.01,
+    '4-1-4-1': -0.01,
+    '4-5-1': 0.0,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.02,
+    '5-3-2': 0.0,
+  },
+  '5-4-1': {
+    '4-3-3': 0.01,
+    '4-4-2': -0.02,
+    '4-2-3-1': -0.01,
+    '3-5-2': -0.03,
+    '3-4-3': 0.02,
+    '3-4-1-2': -0.03,
+    '3-4-2-1': -0.02,
+    '5-3-2': -0.01,
+    '4-1-4-1': 0.01,
+    '4-5-1': 0.01,
+    '4-3-2-1': 0.02,
+    '4-2-2-2': 0.01,
+    '5-4-1': 0.0,
+  },
+  '4-1-4-1': {
+    '4-3-3': -0.02,
+    '4-4-2': 0.02,
+    '4-2-3-1': 0.01,
+    '3-5-2': -0.01,
+    '3-4-3': -0.03,
+    '3-4-1-2': -0.02,
+    '3-4-2-1': -0.02,
+    '5-3-2': 0.01,
+    '5-4-1': -0.01,
+    '4-5-1': 0.02,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.02,
+    '4-1-4-1': 0.0,
+  },
+  '4-5-1': {
+    '4-3-3': -0.03,
+    '4-4-2': -0.01,
+    '4-2-3-1': -0.02,
+    '3-5-2': -0.02,
+    '3-4-3': -0.04,
+    '3-4-1-2': -0.03,
+    '3-4-2-1': -0.03,
+    '5-3-2': 0.0,
+    '5-4-1': -0.01,
+    '4-1-4-1': -0.02,
+    '4-3-2-1': 0.01,
+    '4-2-2-2': 0.01,
+    '4-5-1': 0.0,
+  },
+  '4-3-2-1': {
+    '4-3-3': -0.01,
+    '4-4-2': 0.02,
+    '4-2-3-1': -0.01,
+    '3-5-2': 0.01,
+    '3-4-3': -0.02,
+    '3-4-1-2': 0.0,
+    '3-4-2-1': -0.01,
+    '5-3-2': -0.01,
+    '5-4-1': -0.02,
+    '4-1-4-1': -0.01,
+    '4-5-1': -0.01,
+    '4-2-2-2': 0.01,
+    '4-3-2-1': 0.0,
+  },
+  '4-2-2-2': {
+    '4-3-3': -0.02,
+    '4-4-2': 0.0,
+    '4-2-3-1': -0.03,
+    '3-5-2': -0.02,
+    '3-4-3': -0.03,
+    '3-4-1-2': -0.01,
+    '3-4-2-1': -0.02,
+    '5-3-2': -0.02,
+    '5-4-1': -0.01,
+    '4-1-4-1': -0.02,
+    '4-5-1': -0.01,
+    '4-3-2-1': -0.01,
+    '4-2-2-2': 0.0,
+  },
+};
+
+function normalizeFormationKey(formationId: FormationId): string {
+  const f = (formationId ?? '').toLowerCase();
+  if (f.startsWith('4-3-3')) return '4-3-3';
+  if (f.startsWith('4-4-2')) return '4-4-2';
+  if (CORE_FORMATION_MATCHUPS[f]) return f;
+  return '4-3-3';
+}
+
+export const FORMATION_MATRIX: Record<string, Record<string, number>> = (() => {
+  const aliases: Record<string, string> = {
+    '4-3-3-attack': '4-3-3',
+    '4-3-3-holding': '4-3-3',
+    '4-4-2-flat': '4-4-2',
+    '4-4-2-diamond': '4-4-2',
+  };
+  const allKeys = [...Object.keys(CORE_FORMATION_MATCHUPS), ...Object.keys(aliases)];
+  const matrix: Record<string, Record<string, number>> = {};
+  for (const rowKey of allKeys) {
+    const rNorm = aliases[rowKey] ?? rowKey;
+    matrix[rowKey] = {};
+    for (const colKey of allKeys) {
+      const cNorm = aliases[colKey] ?? colKey;
+      matrix[rowKey][colKey] = CORE_FORMATION_MATCHUPS[rNorm]?.[cNorm] ?? 0;
+    }
+  }
+  return matrix;
+})();
+
+const STRATEGY_ID_TO_PHILOSOPHY: Record<string, PlayingPhilosophyId> = {
+  gegenpressing: 'Gegenpressing',
+  tiki_taka: 'Tiki-Taka',
+  counter_attack: 'Counter-Attack',
+  wing_play: 'Wing Play',
+  park_the_bus: 'Park the Bus',
+  total_football: 'Total Football',
+  long_ball: 'Direct Long Ball',
+  catenaccio: 'Catenaccio',
+  overload_midfield: 'Overload Midfield',
+  high_line_offside: 'High Line & Offside Trap',
+};
+
+const PHILOSOPHY_TO_STRATEGY_ID: Record<string, string> = Object.fromEntries(
+  Object.entries(STRATEGY_ID_TO_PHILOSOPHY).map(([id, label]) => [
+    label.toLowerCase(),
+    id,
+  ])
+);
+
+function philosophyToStrategyId(philosophy: PlayingPhilosophyId): string {
+  const key = (philosophy ?? '').trim().toLowerCase();
+  return (
+    PHILOSOPHY_TO_STRATEGY_ID[key] ??
+    (STRATEGY_ID_TO_PHILOSOPHY[key] ? key : 'counter_attack')
+  );
+}
+
+function formatFormationDisplay(formationId: FormationId): string {
+  return normalizeFormationKey(formationId);
+}
+
+export function countAvailableSectors(
+  activePlayers: EnginePlayerInput[]
+): SectorAvailabilityCount {
+  let GK = 0;
+  let DEF = 0;
+  let CDM = 0;
+  let MID = 0;
+  let WING = 0;
+  let FWD = 0;
+  for (const p of activePlayers) {
+    const pos = p.assignedPos ?? p.primaryPos;
+    if (pos === 'GK') {
+      GK++;
+    } else if (pos === 'CB' || pos === 'LB' || pos === 'RB') {
+      DEF++;
+    } else if (pos === 'CDM') {
+      CDM++;
+      MID++;
+    } else if (pos === 'CM' || pos === 'CAM') {
+      MID++;
+    } else if (pos === 'LW' || pos === 'RW') {
+      WING++;
+      FWD++;
+    } else if (pos === 'ST') {
+      FWD++;
+    }
+  }
+  return {
+    GK,
+    DEF,
+    CDM,
+    MID,
+    WING,
+    FWD,
+    totalOutfield: Math.max(0, activePlayers.length - GK),
+  };
+}
+
+function isFormationValidForSectors(
+  formationId: FormationId,
+  sectors: SectorAvailabilityCount
+): boolean {
+  const norm = normalizeFormationKey(formationId);
+  if (norm === '5-3-2' || norm === '5-4-1') {
+    return sectors.DEF + sectors.CDM >= 4;
+  }
+  if (norm === '3-4-3' || norm === '4-3-3') {
+    return sectors.FWD >= 2;
+  }
+  return true;
+}
+
+function pickBestOffensivePhilosophy(
+  sectors: SectorAvailabilityCount,
+  preferredPhilosophy: PlayingPhilosophyId,
+  rng: () => number
+): PlayingPhilosophyId {
+  const candidates: Array<{ phil: PlayingPhilosophyId; score: number }> = [
+    {
+      phil: 'Gegenpressing',
+      score: sectors.MID * 1.1 + sectors.FWD * 0.9,
+    },
+    {
+      phil: 'Total Football',
+      score: sectors.MID * 1.2 + sectors.WING * 0.8 + sectors.DEF * 0.5,
+    },
+    {
+      phil: 'Wing Play',
+      score: sectors.WING * 2.2 + sectors.FWD * 1.1,
+    },
+    {
+      phil: 'Overload Midfield',
+      score: sectors.MID * 1.7 + sectors.CDM * 0.7,
+    },
+  ];
+  candidates.sort((a, b) => {
+    const prefBonusA =
+      a.phil.toLowerCase() === preferredPhilosophy.toLowerCase() ? 0.65 : 0;
+    const prefBonusB =
+      b.phil.toLowerCase() === preferredPhilosophy.toLowerCase() ? 0.65 : 0;
+    return b.score + prefBonusB - (a.score + prefBonusA);
+  });
+  return rng() < 0.78 ? candidates[0].phil : candidates[1].phil;
+}
+
+export function evaluateCoachMidMatchAdaptation(params: {
+  club: EngineClubMatchInput;
+  activePlayers: EnginePlayerInput[];
+  remainingBench: EnginePlayerInput[];
+  currentFormation: FormationId;
+  currentPhilosophy: PlayingPhilosophyId;
+  opponentFormation: FormationId;
+  opponentPhilosophy: PlayingPhilosophyId;
+  goalDiff: number;
+  redCardsCount: number;
+  interval: '46-70' | '71-90+';
+  rng: () => number;
+}): CoachMidMatchAdaptationResult {
+  const {
+    club,
+    activePlayers,
+    remainingBench,
+    currentFormation,
+    currentPhilosophy,
+    opponentFormation,
+    opponentPhilosophy,
+    goalDiff,
+    redCardsCount,
+    interval,
+    rng,
+  } = params;
+
+  const tacticalRating = club.coach.tacticalRating;
+  const preferredPhil = club.coach.preferredPhilosophy;
+  const sectors = countAvailableSectors(activePlayers);
+  const currentEdge =
+    FORMATION_MATRIX[currentFormation]?.[opponentFormation] ?? 0;
+
+  const noChange: CoachMidMatchAdaptationResult = {
+    shouldShift: false,
+    newFormation: currentFormation,
+    newPhilosophy: currentPhilosophy,
+    newStrategyId: philosophyToStrategyId(currentPhilosophy),
+    executionMultiplier: 1,
+    minute: interval === '46-70' ? 46 : 69,
+    detailBadge: 'PERUBAHAN TAKTIK',
+    headline: '',
+    narrative: '',
+    reasonKey: 'NONE',
+  };
+
+  let reasonKey: CoachMidMatchAdaptationResult['reasonKey'] = 'NONE';
+  let candidateFormations: FormationId[] = [];
+  let chosenPhilosophy: PlayingPhilosophyId = currentPhilosophy;
+
+  const oppStratId = philosophyToStrategyId(opponentPhilosophy);
+  const oppIsHighAttack =
+    oppStratId === 'total_football' ||
+    oppStratId === 'gegenpressing' ||
+    oppStratId === 'high_line_offside' ||
+    oppStratId === 'wing_play';
+
+  // Prioritas 1: Situasi darurat kartu merah (bermain dengan 10 orang)
+  if (redCardsCount > 0) {
+    const alreadyCompact =
+      ['5-3-2', '4-5-1', '4-1-4-1', '5-4-1'].includes(
+        normalizeFormationKey(currentFormation)
+      ) &&
+      (philosophyToStrategyId(currentPhilosophy) === 'counter_attack' ||
+        philosophyToStrategyId(currentPhilosophy) === 'catenaccio');
+    if (!alreadyCompact && (tacticalRating >= 68 || rng() < 0.78)) {
+      reasonKey = 'RED_CARD_EMERGENCY';
+      candidateFormations = ['4-5-1', '5-3-2', '4-1-4-1'];
+      chosenPhilosophy = rng() < 0.55 ? 'Counter-Attack' : 'Catenaccio';
+    }
+  }
+
+  // Prioritas 2: Tertinggal skor
+  if (reasonKey === 'NONE' && goalDiff < 0) {
+    const respondNow =
+      interval === '46-70'
+        ? tacticalRating >= 80
+          ? rng() < 0.85
+          : rng() < 0.25
+        : rng() < (tacticalRating >= 75 ? 0.82 : 0.58);
+    if (respondNow) {
+      reasonKey = 'TRAILING_RESPONSE';
+      candidateFormations = [
+        '3-4-3',
+        '3-4-1-2',
+        '4-2-3-1',
+        '4-3-3',
+        '3-4-2-1',
+        '3-5-2',
+      ];
+      chosenPhilosophy = pickBestOffensivePhilosophy(
+        sectors,
+        preferredPhil,
+        rng
+      );
+    }
+  }
+
+  // Prioritas 3: Mengamankan keunggulan tipis di fase akhir (71-90+)
+  if (
+    reasonKey === 'NONE' &&
+    goalDiff === 1 &&
+    interval === '71-90+' &&
+    (oppIsHighAttack || !club.isHome)
+  ) {
+    const alreadySolid = ['5-4-1', '5-3-2', '4-1-4-1'].includes(
+      normalizeFormationKey(currentFormation)
+    );
+    if (!alreadySolid && rng() < (tacticalRating >= 78 ? 0.72 : 0.45)) {
+      reasonKey = 'PROTECT_NARROW_LEAD';
+      candidateFormations = ['5-4-1', '5-3-2', '4-1-4-1'];
+      chosenPhilosophy = rng() < 0.55 ? 'Catenaccio' : 'Counter-Attack';
+    }
+  }
+
+  // Prioritas 4: Kebuntuan taktis (imbang & kalah skema formasi >= 0.03)
+  if (
+    reasonKey === 'NONE' &&
+    goalDiff === 0 &&
+    currentEdge <= -0.03 &&
+    tacticalRating >= 78 &&
+    rng() < (interval === '46-70' ? 0.75 : 0.65)
+  ) {
+    reasonKey = 'TACTICAL_STALEMATE';
+    candidateFormations = [
+      '4-2-3-1',
+      '3-4-3',
+      '3-5-2',
+      '4-3-3',
+      '3-4-1-2',
+      '4-1-4-1',
+    ];
+    chosenPhilosophy =
+      currentPhilosophy === preferredPhil
+        ? pickBestOffensivePhilosophy(sectors, preferredPhil, rng)
+        : preferredPhil;
+  }
+
+  if (reasonKey === 'NONE' || candidateFormations.length === 0) {
+    return noChange;
+  }
+
+  // Audit ketersediaan sektor pemain untuk validitas formasi
+  const validCandidates = candidateFormations.filter((fid) =>
+    isFormationValidForSectors(fid, sectors)
+  );
+  if (validCandidates.length === 0) {
+    return noChange;
+  }
+
+  // Pilih formasi valid terbaik berdasarkan FORMATION_MATRIX terhadap lawan (+ bonus preferensi pelatih)
+  const ranked = validCandidates
+    .map((fid) => {
+      const edge = FORMATION_MATRIX[fid]?.[opponentFormation] ?? 0;
+      const isFav = club.coach.preferredFormations.some(
+        (pf) => normalizeFormationKey(pf) === normalizeFormationKey(fid)
+      );
+      const isCurrent =
+        normalizeFormationKey(fid) === normalizeFormationKey(currentFormation);
+      return {
+        fid,
+        score: edge + (isFav ? 0.015 : 0) - (isCurrent ? 0.04 : 0),
+      };
+    })
+    .sort((a, b) => b.score - a.score);
+
+  const chosenFormation = ranked[0].fid;
+  const formChanged =
+    normalizeFormationKey(chosenFormation) !==
+    normalizeFormationKey(currentFormation);
+  const philChanged =
+    philosophyToStrategyId(chosenPhilosophy) !==
+    philosophyToStrategyId(currentPhilosophy);
+
+  if (!formChanged && !philChanged) {
+    return noChange;
+  }
+
+  // Langkah 3: Dampak tacticalRating pelatih terhadap kualitas eksekusi
+  const differsFromPreferred =
+    philosophyToStrategyId(chosenPhilosophy) !==
+    philosophyToStrategyId(preferredPhil);
+  let executionMultiplier: number;
+  if (tacticalRating >= 85) {
+    executionMultiplier = Number((1.04 + rng() * 0.03).toFixed(3)); // 1.04 - 1.07
+  } else if (tacticalRating >= 73) {
+    executionMultiplier = Number((1.01 + rng() * 0.02).toFixed(3)); // 1.01 - 1.03
+  } else if (differsFromPreferred) {
+    executionMultiplier = Number((0.96 + rng() * 0.03).toFixed(3)); // 0.96 - 0.99
+  } else {
+    executionMultiplier = Number((0.99 + rng() * 0.02).toFixed(3)); // 0.99 - 1.01
+  }
+
+  const minute =
+    interval === '46-70' ? 46 : 64 + Math.floor(rng() * 11); // 64 - 74'
+
+  const teamShort = club.shortName ?? club.name;
+  const formLabel = formatFormationDisplay(chosenFormation);
+  const prevFormLabel = formatFormationDisplay(currentFormation);
+  const coachName = club.coach.name;
+  const benchNote =
+    remainingBench.length === 0
+      ? ' dengan opsi cadangan yang sudah habis'
+      : '';
+
+  const reasonSentence =
+    reasonKey === 'RED_CARD_EMERGENCY'
+      ? `Kehilangan satu pemain akibat kartu merah memaksa ${coachName} segera merapatkan barisan ${teamShort}`
+      : reasonKey === 'TRAILING_RESPONSE'
+        ? `Tertinggal ${Math.abs(goalDiff)} gol membuat ${coachName} berani mengubah pendekatan menyerang ${teamShort}${benchNote}`
+        : reasonKey === 'PROTECT_NARROW_LEAD'
+          ? `Memimpin tipis satu gol di fase krusial, ${coachName} menginstruksikan ${teamShort} bermain lebih pragmatis demi mengamankan tiga poin`
+          : `Melihat alur serangan ${teamShort} buntu dan kalah skema melawan ${formatFormationDisplay(opponentFormation)} lawan, ${coachName} langsung menggeser struktur tim`;
+
+  const executionSentence =
+    executionMultiplier >= 1.04
+      ? `Para pemain tampak langsung nyetel dan menjalankan instruksi baru dengan transisi yang sangat rapi!`
+      : executionMultiplier >= 1.01
+        ? `Skuad merespons perubahan ini dengan cukup solid dan mulai menemukan keseimbangan baru di lapangan.`
+        : `Namun sejumlah pemain masih terlihat meraba-raba posisi barunya setelah perubahan mendadak dari pinggir lapangan.`;
+
+  const shiftClause = formChanged
+    ? `dari ${prevFormLabel} menuju ${formLabel} dengan gaya ${chosenPhilosophy}`
+    : `dengan mengalihkan pendekatan permainan ke gaya ${chosenPhilosophy} (${formLabel})`;
+
+  const headline =
+    reasonKey === 'RED_CARD_EMERGENCY'
+      ? `Penyesuaian 10 Pemain ${teamShort}: ${formLabel}`
+      : reasonKey === 'PROTECT_NARROW_LEAD'
+        ? `${coachName} Gembok Laga: ${teamShort} ke ${formLabel}`
+        : `${coachName} Ubah Skema ${teamShort}: ${formLabel} (${chosenPhilosophy})`;
+
+  return {
+    shouldShift: true,
+    newFormation: chosenFormation,
+    newPhilosophy: chosenPhilosophy,
+    newStrategyId: philosophyToStrategyId(chosenPhilosophy),
+    executionMultiplier,
+    minute,
+    detailBadge: 'PERUBAHAN TAKTIK',
+    headline,
+    narrative: `${reasonSentence} ${shiftClause}. ${executionSentence}`,
+    reasonKey,
   };
 }
 
@@ -13131,24 +14516,479 @@ export function simulateQuantumMatch(
     0.45
   );
 
-  let homeRegularGoals = 0;
-  for (let i = 0; i < causalFlow.home.shotsOnTarget; i++) {
-    if (Math.random() < pHomeShotBeatsGk) homeRegularGoals++;
+  // ========================================================================
+  // SIMULASI 3 INTERVAL (1-45', 46-70', 71-90+') & ADAPTASI TAKTIK PELATIH
+  // ========================================================================
+  const splitIntoThreeIntervals = (total: number): [number, number, number] => {
+    if (total <= 0) return [0, 0, 0];
+    const i1 = Math.round(total * 0.44);
+    const i2 = Math.round(total * 0.30);
+    const i3 = Math.max(0, total - i1 - i2);
+    return [i1, i2, i3];
+  };
+
+  const toEnginePlayers = (slots: EvaluatedPlayerSlot[]): EnginePlayerInput[] =>
+    slots.map((s) => ({
+      id: s.player.id,
+      name: s.player.name,
+      primaryPos: s.player.primaryPos,
+      secondaryPos: s.player.secondaryPos,
+      baseOvr: s.player.baseOvr,
+      stamina: s.player.stamina,
+      assignedPos: s.assignedPos,
+    }));
+
+  const buildRemainingBench = (
+    club: ClubSetup,
+    teamSubs: MatchSubstitutionEvent[],
+    atMinute: number
+  ): EnginePlayerInput[] => {
+    const usedIds = new Set(
+      teamSubs.filter((sub) => sub.minute <= atMinute).map((sub) => sub.playerInId)
+    );
+    return (club.bench ?? [])
+      .filter((p) => !usedIds.has(p.id))
+      .map((p) => ({
+        id: p.id,
+        name: p.name,
+        primaryPos: p.primaryPos,
+        secondaryPos: p.secondaryPos,
+        baseOvr: p.baseOvr,
+        stamina: p.stamina,
+      }));
+  };
+
+  const countTeamRedsUpTo = (teamId: string, atMinute: number): number =>
+    events.filter(
+      (e) => e.teamId === teamId && e.type === 'RED_CARD' && e.minute <= atMinute
+    ).length;
+
+  let currentHomeFormation: FormationId = home.formation.id;
+  let currentAwayFormation: FormationId = away.formation.id;
+  let currentHomeStrategyId: string = home.strategy.id;
+  let currentAwayStrategyId: string = away.strategy.id;
+  let currentHomePhilosophy: PlayingPhilosophyId =
+    STRATEGY_ID_TO_PHILOSOPHY[home.strategy.id] ?? home.strategy.name;
+  let currentAwayPhilosophy: PlayingPhilosophyId =
+    STRATEGY_ID_TO_PHILOSOPHY[away.strategy.id] ?? away.strategy.name;
+
+  let homeExecMult = 1;
+  let awayExecMult = 1;
+
+  const computeIntervalEffectiveStrength = (
+    baseRating: number,
+    ownForm: FormationId,
+    oppForm: FormationId,
+    ownStratId: string,
+    execMult: number
+  ): number => {
+    const formEdge = FORMATION_MATRIX[ownForm]?.[oppForm] ?? 0;
+    const stratAttack = STRATEGY_GOAL_PROFILE[ownStratId]?.attackFactor ?? 1;
+    return Number(
+      (baseRating * (1 + formEdge) * (0.94 + stratAttack * 0.06) * execMult).toFixed(2)
+    );
+  };
+
+  const computeIntervalShotProb = (
+    isHome: boolean,
+    ownForm: FormationId,
+    oppForm: FormationId,
+    ownStratId: string,
+    oppStratId: string,
+    execMult: number
+  ): number => {
+    const ownProf = STRATEGY_GOAL_PROFILE[ownStratId] ?? {
+      attackFactor: 1.0,
+      defenseLeakFactor: 1.0,
+    };
+    const oppProf = STRATEGY_GOAL_PROFILE[oppStratId] ?? {
+      attackFactor: 1.0,
+      defenseLeakFactor: 1.0,
+    };
+    const formEdge = FORMATION_MATRIX[ownForm]?.[oppForm] ?? 0;
+    const baseProb = isHome
+      ? (0.215 * ownProf.attackFactor * oppProf.defenseLeakFactor +
+          h2h.homeAttackVsAwayDefDelta * 0.0055 +
+          (causalFlow.home.avgHarmony - 65) * 0.0014 +
+          (causalFlow.home.avgMorale - 68) * 0.001 +
+          preMatchQuantum.interferenceCosine * 0.018 -
+          (causalFlow.away.gkEffectiveOvr - 76) * 0.0075) *
+        causalFlow.home.longShotDangerMultiplier
+      : (0.215 * ownProf.attackFactor * oppProf.defenseLeakFactor +
+          h2h.awayAttackVsHomeDefDelta * 0.0055 +
+          (causalFlow.away.avgHarmony - 65) * 0.0014 +
+          (causalFlow.away.avgMorale - 68) * 0.001 -
+          preMatchQuantum.interferenceCosine * 0.018 -
+          (causalFlow.home.gkEffectiveOvr - 76) * 0.0075) *
+        causalFlow.away.longShotDangerMultiplier;
+    return clamp(baseProb * (1 + formEdge) * execMult, 0.09, 0.48);
+  };
+
+  const [homeSotI1, homeSotI2, homeSotI3] = splitIntoThreeIntervals(
+    causalFlow.home.shotsOnTarget
+  );
+  const [awaySotI1, awaySotI2, awaySotI3] = splitIntoThreeIntervals(
+    causalFlow.away.shotsOnTarget
+  );
+
+  const tacticalShifts: MatchTimelineEvent[] = [];
+  const intervalTraces: IntervalSimulationTrace[] = [];
+
+  const homeCoachInput: EngineClubMatchInput = {
+    id: home.id,
+    name: home.name,
+    shortName: home.shortName,
+    isHome: true,
+    coach: {
+      name: home.coach.name,
+      tacticalRating: home.coach.rating,
+      preferredPhilosophy:
+        STRATEGY_ID_TO_PHILOSOPHY[home.coach.preferredTactic] ?? home.strategy.name,
+      preferredFormations: home.coach.preferredFormations,
+    },
+  };
+  const awayCoachInput: EngineClubMatchInput = {
+    id: away.id,
+    name: away.name,
+    shortName: away.shortName,
+    isHome: false,
+    coach: {
+      name: away.coach.name,
+      tacticalRating: away.coach.rating,
+      preferredPhilosophy:
+        STRATEGY_ID_TO_PHILOSOPHY[away.coach.preferredTactic] ?? away.strategy.name,
+      preferredFormations: away.coach.preferredFormations,
+    },
+  };
+
+  // --- Interval 1 (1-45') ---
+  let homeGoalsI1 = 0;
+  for (let i = 0; i < homeSotI1; i++) {
+    if (Math.random() < pHomeShotBeatsGk) homeGoalsI1++;
   }
-  homeRegularGoals = clamp(
-    Math.max(homeTunnelGoals, homeRegularGoals),
+  let awayGoalsI1 = 0;
+  for (let i = 0; i < awaySotI1; i++) {
+    if (Math.random() < pAwayShotBeatsGk) awayGoalsI1++;
+  }
+
+  intervalTraces.push({
+    interval: '1-45',
+    homeActiveFormation: currentHomeFormation,
+    awayActiveFormation: currentAwayFormation,
+    homeActivePhilosophy: currentHomePhilosophy,
+    awayActivePhilosophy: currentAwayPhilosophy,
+    homeGoals: homeGoalsI1,
+    awayGoals: awayGoalsI1,
+    homeEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.homeWeightedRating,
+      currentHomeFormation,
+      currentAwayFormation,
+      currentHomeStrategyId,
+      homeExecMult
+    ),
+    awayEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.awayWeightedRating,
+      currentAwayFormation,
+      currentHomeFormation,
+      currentAwayStrategyId,
+      awayExecMult
+    ),
+    events: [],
+  });
+
+  // --- Evaluasi Turun Minum → Interval 2 (46-70') ---
+  const i2Events: MatchTimelineEvent[] = [];
+  const homeActiveAt45 = getActiveSlotsAtMinute(homeSubFlow.allParticipants, 45);
+  const awayActiveAt45 = getActiveSlotsAtMinute(awaySubFlow.allParticipants, 45);
+  const homeHalftimeAdapt = evaluateCoachMidMatchAdaptation({
+    club: homeCoachInput,
+    activePlayers: toEnginePlayers(homeActiveAt45),
+    remainingBench: buildRemainingBench(home, homeSubFlow.substitutions, 45),
+    currentFormation: currentHomeFormation,
+    currentPhilosophy: currentHomePhilosophy,
+    opponentFormation: currentAwayFormation,
+    opponentPhilosophy: currentAwayPhilosophy,
+    goalDiff: homeGoalsI1 - awayGoalsI1,
+    redCardsCount: countTeamRedsUpTo(home.id, 45),
+    interval: '46-70',
+    rng: Math.random,
+  });
+  const awayHalftimeAdapt = evaluateCoachMidMatchAdaptation({
+    club: awayCoachInput,
+    activePlayers: toEnginePlayers(awayActiveAt45),
+    remainingBench: buildRemainingBench(away, awaySubFlow.substitutions, 45),
+    currentFormation: currentAwayFormation,
+    currentPhilosophy: currentAwayPhilosophy,
+    opponentFormation: currentHomeFormation,
+    opponentPhilosophy: currentHomePhilosophy,
+    goalDiff: awayGoalsI1 - homeGoalsI1,
+    redCardsCount: countTeamRedsUpTo(away.id, 45),
+    interval: '46-70',
+    rng: Math.random,
+  });
+
+  if (homeHalftimeAdapt.shouldShift) {
+    currentHomeFormation = homeHalftimeAdapt.newFormation;
+    currentHomePhilosophy = homeHalftimeAdapt.newPhilosophy;
+    currentHomeStrategyId = homeHalftimeAdapt.newStrategyId;
+    homeExecMult = homeHalftimeAdapt.executionMultiplier;
+    const shiftEv: MatchTimelineEvent = {
+      minute: homeHalftimeAdapt.minute,
+      type: 'TACTICAL_SHIFT',
+      teamId: home.id,
+      side: 'HOME',
+      detailBadge: homeHalftimeAdapt.detailBadge,
+      headline: homeHalftimeAdapt.headline,
+      narrative: homeHalftimeAdapt.narrative,
+      newFormation: currentHomeFormation,
+      newPhilosophy: currentHomePhilosophy,
+      executionMultiplier: homeExecMult,
+      voiceEmotion: 'ANALYTICAL_TACTICS',
+      voiceCueEn: `Big decision from the touchline now... || ${home.name} are switching to a ${formatFormationDisplay(currentHomeFormation)} shape. || Let's see if this tactical gamble shifts the momentum.`,
+      animationCue: {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+    tacticalShifts.push(shiftEv);
+    i2Events.push(shiftEv);
+  }
+  if (awayHalftimeAdapt.shouldShift) {
+    currentAwayFormation = awayHalftimeAdapt.newFormation;
+    currentAwayPhilosophy = awayHalftimeAdapt.newPhilosophy;
+    currentAwayStrategyId = awayHalftimeAdapt.newStrategyId;
+    awayExecMult = awayHalftimeAdapt.executionMultiplier;
+    const shiftEv: MatchTimelineEvent = {
+      minute: awayHalftimeAdapt.minute,
+      type: 'TACTICAL_SHIFT',
+      teamId: away.id,
+      side: 'AWAY',
+      detailBadge: awayHalftimeAdapt.detailBadge,
+      headline: awayHalftimeAdapt.headline,
+      narrative: awayHalftimeAdapt.narrative,
+      newFormation: currentAwayFormation,
+      newPhilosophy: currentAwayPhilosophy,
+      executionMultiplier: awayExecMult,
+      voiceEmotion: 'ANALYTICAL_TACTICS',
+      voiceCueEn: `Big decision from the touchline now... || ${away.name} are switching to a ${formatFormationDisplay(currentAwayFormation)} shape. || Let's see if this tactical gamble shifts the momentum.`,
+      animationCue: {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+    tacticalShifts.push(shiftEv);
+    i2Events.push(shiftEv);
+  }
+
+  const pHomeI2 = computeIntervalShotProb(
+    true,
+    currentHomeFormation,
+    currentAwayFormation,
+    currentHomeStrategyId,
+    currentAwayStrategyId,
+    homeExecMult
+  );
+  const pAwayI2 = computeIntervalShotProb(
+    false,
+    currentAwayFormation,
+    currentHomeFormation,
+    currentAwayStrategyId,
+    currentHomeStrategyId,
+    awayExecMult
+  );
+  let homeGoalsI2 = 0;
+  for (let i = 0; i < homeSotI2; i++) {
+    if (Math.random() < pHomeI2) homeGoalsI2++;
+  }
+  let awayGoalsI2 = 0;
+  for (let i = 0; i < awaySotI2; i++) {
+    if (Math.random() < pAwayI2) awayGoalsI2++;
+  }
+
+  intervalTraces.push({
+    interval: '46-70',
+    homeActiveFormation: currentHomeFormation,
+    awayActiveFormation: currentAwayFormation,
+    homeActivePhilosophy: currentHomePhilosophy,
+    awayActivePhilosophy: currentAwayPhilosophy,
+    homeGoals: homeGoalsI2,
+    awayGoals: awayGoalsI2,
+    homeEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.homeWeightedRating,
+      currentHomeFormation,
+      currentAwayFormation,
+      currentHomeStrategyId,
+      homeExecMult
+    ),
+    awayEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.awayWeightedRating,
+      currentAwayFormation,
+      currentHomeFormation,
+      currentAwayStrategyId,
+      awayExecMult
+    ),
+    events: i2Events,
+  });
+
+  // --- Evaluasi Fase Akhir → Interval 3 (71-90+') ---
+  const i3Events: MatchTimelineEvent[] = [];
+  const homeActiveAt70 = getActiveSlotsAtMinute(homeSubFlow.allParticipants, 70);
+  const awayActiveAt70 = getActiveSlotsAtMinute(awaySubFlow.allParticipants, 70);
+  const homeGoalsAfter70 = homeGoalsI1 + homeGoalsI2;
+  const awayGoalsAfter70 = awayGoalsI1 + awayGoalsI2;
+
+  const homeLateAdapt = evaluateCoachMidMatchAdaptation({
+    club: homeCoachInput,
+    activePlayers: toEnginePlayers(homeActiveAt70),
+    remainingBench: buildRemainingBench(home, homeSubFlow.substitutions, 70),
+    currentFormation: currentHomeFormation,
+    currentPhilosophy: currentHomePhilosophy,
+    opponentFormation: currentAwayFormation,
+    opponentPhilosophy: currentAwayPhilosophy,
+    goalDiff: homeGoalsAfter70 - awayGoalsAfter70,
+    redCardsCount: countTeamRedsUpTo(home.id, 70),
+    interval: '71-90+',
+    rng: Math.random,
+  });
+  const awayLateAdapt = evaluateCoachMidMatchAdaptation({
+    club: awayCoachInput,
+    activePlayers: toEnginePlayers(awayActiveAt70),
+    remainingBench: buildRemainingBench(away, awaySubFlow.substitutions, 70),
+    currentFormation: currentAwayFormation,
+    currentPhilosophy: currentAwayPhilosophy,
+    opponentFormation: currentHomeFormation,
+    opponentPhilosophy: currentHomePhilosophy,
+    goalDiff: awayGoalsAfter70 - homeGoalsAfter70,
+    redCardsCount: countTeamRedsUpTo(away.id, 70),
+    interval: '71-90+',
+    rng: Math.random,
+  });
+
+  if (homeLateAdapt.shouldShift) {
+    currentHomeFormation = homeLateAdapt.newFormation;
+    currentHomePhilosophy = homeLateAdapt.newPhilosophy;
+    currentHomeStrategyId = homeLateAdapt.newStrategyId;
+    homeExecMult = homeLateAdapt.executionMultiplier;
+    const shiftEv: MatchTimelineEvent = {
+      minute: homeLateAdapt.minute,
+      type: 'TACTICAL_SHIFT',
+      teamId: home.id,
+      side: 'HOME',
+      detailBadge: homeLateAdapt.detailBadge,
+      headline: homeLateAdapt.headline,
+      narrative: homeLateAdapt.narrative,
+      newFormation: currentHomeFormation,
+      newPhilosophy: currentHomePhilosophy,
+      executionMultiplier: homeExecMult,
+      voiceEmotion: 'ANALYTICAL_TACTICS',
+      voiceCueEn: `Big decision from the touchline now... || ${home.name} are switching to a ${formatFormationDisplay(currentHomeFormation)} shape. || Let's see if this tactical gamble shifts the momentum.`,
+      animationCue: {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+    tacticalShifts.push(shiftEv);
+    i3Events.push(shiftEv);
+  }
+  if (awayLateAdapt.shouldShift) {
+    currentAwayFormation = awayLateAdapt.newFormation;
+    currentAwayPhilosophy = awayLateAdapt.newPhilosophy;
+    currentAwayStrategyId = awayLateAdapt.newStrategyId;
+    awayExecMult = awayLateAdapt.executionMultiplier;
+    const shiftEv: MatchTimelineEvent = {
+      minute: awayLateAdapt.minute,
+      type: 'TACTICAL_SHIFT',
+      teamId: away.id,
+      side: 'AWAY',
+      detailBadge: awayLateAdapt.detailBadge,
+      headline: awayLateAdapt.headline,
+      narrative: awayLateAdapt.narrative,
+      newFormation: currentAwayFormation,
+      newPhilosophy: currentAwayPhilosophy,
+      executionMultiplier: awayExecMult,
+      voiceEmotion: 'ANALYTICAL_TACTICS',
+      voiceCueEn: `Big decision from the touchline now... || ${away.name} are switching to a ${formatFormationDisplay(currentAwayFormation)} shape. || Let's see if this tactical gamble shifts the momentum.`,
+      animationCue: {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+        isLoftedBall: false,
+      },
+    };
+    tacticalShifts.push(shiftEv);
+    i3Events.push(shiftEv);
+  }
+
+  const pHomeI3 = computeIntervalShotProb(
+    true,
+    currentHomeFormation,
+    currentAwayFormation,
+    currentHomeStrategyId,
+    currentAwayStrategyId,
+    homeExecMult
+  );
+  const pAwayI3 = computeIntervalShotProb(
+    false,
+    currentAwayFormation,
+    currentHomeFormation,
+    currentAwayStrategyId,
+    currentHomeStrategyId,
+    awayExecMult
+  );
+  let homeGoalsI3 = 0;
+  for (let i = 0; i < homeSotI3; i++) {
+    if (Math.random() < pHomeI3) homeGoalsI3++;
+  }
+  let awayGoalsI3 = 0;
+  for (let i = 0; i < awaySotI3; i++) {
+    if (Math.random() < pAwayI3) awayGoalsI3++;
+  }
+
+  intervalTraces.push({
+    interval: '71-90+',
+    homeActiveFormation: currentHomeFormation,
+    awayActiveFormation: currentAwayFormation,
+    homeActivePhilosophy: currentHomePhilosophy,
+    awayActivePhilosophy: currentAwayPhilosophy,
+    homeGoals: homeGoalsI3,
+    awayGoals: awayGoalsI3,
+    homeEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.homeWeightedRating,
+      currentHomeFormation,
+      currentAwayFormation,
+      currentHomeStrategyId,
+      homeExecMult
+    ),
+    awayEffectiveStrength: computeIntervalEffectiveStrength(
+      h2h.awayWeightedRating,
+      currentAwayFormation,
+      currentHomeFormation,
+      currentAwayStrategyId,
+      awayExecMult
+    ),
+    events: i3Events,
+  });
+
+  // Pastikan total gol tetap terikat pada shotsOnTarget dan minimal mencakup tunnel goal
+  let homeRegularGoals = clamp(
+    Math.max(homeTunnelGoals, homeGoalsI1 + homeGoalsI2 + homeGoalsI3),
     0,
     causalFlow.home.shotsOnTarget
   );
-
-  let awayRegularGoals = 0;
-  for (let i = 0; i < causalFlow.away.shotsOnTarget; i++) {
-    if (Math.random() < pAwayShotBeatsGk) awayRegularGoals++;
-  }
-  awayRegularGoals = clamp(
-    Math.max(awayTunnelGoals, awayRegularGoals),
+  let awayRegularGoals = clamp(
+    Math.max(awayTunnelGoals, awayGoalsI1 + awayGoalsI2 + awayGoalsI3),
     0,
     causalFlow.away.shotsOnTarget
+  );
+  const homeExtraTunnel = Math.max(
+    0,
+    homeRegularGoals - (homeGoalsI1 + homeGoalsI2 + homeGoalsI3)
+  );
+  const awayExtraTunnel = Math.max(
+    0,
+    awayRegularGoals - (awayGoalsI1 + awayGoalsI2 + awayGoalsI3)
   );
 
   const homeOgProb = clamp(
@@ -13218,8 +15058,34 @@ export function simulateQuantumMatch(
     }
   }
 
+  // Alokasikan menit gol tepat di interval terjadinya agar keputusan pelatih selaras dengan skor berjalan
+  const sampleMinutesInRange = (count: number, minM: number, maxM: number): number[] => {
+    const mins: number[] = [];
+    for (let i = 0; i < count; i++) {
+      let candidate = minM + Math.floor(Math.random() * Math.max(1, maxM - minM + 1));
+      let guard = 0;
+      while (mins.includes(candidate) && guard < 12) {
+        candidate = minM + Math.floor(Math.random() * Math.max(1, maxM - minM + 1));
+        guard++;
+      }
+      mins.push(candidate);
+    }
+    return mins.sort((a, b) => a - b);
+  };
+
+  const homeMins = [
+    ...sampleMinutesInRange(homeGoalsI1, 5, 44),
+    ...sampleMinutesInRange(homeGoalsI2, 47, 69),
+    ...sampleMinutesInRange(homeGoalsI3 + homeExtraTunnel, 71, 92),
+  ];
+  const awayMins = [
+    ...sampleMinutesInRange(awayGoalsI1, 5, 44),
+    ...sampleMinutesInRange(awayGoalsI2, 47, 69),
+    ...sampleMinutesInRange(awayGoalsI3 + awayExtraTunnel, 71, 92),
+  ];
+
   const allGoalMinutes = sampleHawkesGoalMinutes(
-    homeGoals + awayGoals,
+    homeOwnGoalsFor + awayOwnGoalsFor,
     homeLeadership,
     awayLeadership
   );
@@ -13233,7 +15099,7 @@ export function simulateQuantumMatch(
 
   for (let g = 0; g < homeRegularGoals; g++) {
     rawGoalDescriptors.push({
-      minute: allGoalMinutes.shift() ?? Math.floor(Math.random() * 90) + 1,
+      minute: homeMins.shift() ?? Math.floor(Math.random() * 90) + 1,
       isHome: true,
       isTunnel: g < homeTunnelGoals,
       isOwnGoal: false,
@@ -13250,7 +15116,7 @@ export function simulateQuantumMatch(
 
   for (let g = 0; g < awayRegularGoals; g++) {
     rawGoalDescriptors.push({
-      minute: allGoalMinutes.shift() ?? Math.floor(Math.random() * 90) + 1,
+      minute: awayMins.shift() ?? Math.floor(Math.random() * 90) + 1,
       isHome: false,
       isTunnel: g < awayTunnelGoals,
       isOwnGoal: false,
@@ -14666,6 +16532,7 @@ export function simulateQuantumMatch(
     matchLedger,
     pitchAndWeather,
     playerSeasonContexts: resolvedPlayerSeasonContexts,
+    tacticalShifts,
   });
 
   return {
@@ -14737,6 +16604,8 @@ export function simulateQuantumMatch(
       homeZenoOverTinker: (homeEvaluatedXI[0]?.quantumZenoHarmonyPenalty ?? 0) < 0,
       awayZenoOverTinker: (awayEvaluatedXI[0]?.quantumZenoHarmonyPenalty ?? 0) < 0,
     },
+    tacticalShifts,
+    intervalTraces,
     staminaDrainApplied: {
       home: home.strategy.staminaDrain,
       away: away.strategy.staminaDrain,

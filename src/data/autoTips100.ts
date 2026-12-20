@@ -95,7 +95,7 @@ export const MANAGER_AUTO_TIPS_100: ManagerAutoTip[] = [
     id: 'TIP_013',
     category: 'TAKTIK & FORMASI',
     badge: 'PRESSING TINGGI',
-    text: 'Gegenpressing memaksa lawan melakukan kesalahan umpan paling cepat (PPDA terendah), tetapi menguras stamina paling besar.',
+    text: 'Gegenpressing memaksa bek lawan panik dan salah umpan sejak di area pertahanan sendiri, tetapi menguras stamina paling besar.',
   },
   {
     id: 'TIP_014',
@@ -187,7 +187,7 @@ export const MANAGER_AUTO_TIPS_100: ManagerAutoTip[] = [
     id: 'TIP_028',
     category: 'FISIK & PERGANTIAN',
     badge: 'SUPER-SUB',
-    text: 'Pemain pengganti yang masuk mulai menit ke-55 ke atas mendapat dorongan kesegaran fisik (+1.2 OVR efektif) menghadapi bek yang lelah.',
+    text: 'Pemain pengganti yang masuk mulai menit ke-55 ke atas mendapat dorongan kesegaran fisik (dorongan performa setara +1.2 poin) menghadapi bek yang lelah.',
   },
   {
     id: 'TIP_029',
@@ -289,7 +289,7 @@ export const MANAGER_AUTO_TIPS_100: ManagerAutoTip[] = [
     id: 'TIP_045',
     category: 'FISIK & PERGANTIAN',
     badge: 'KONDISI AWAL XI',
-    text: 'Stamina setiap starter langsung memengaruhi nilai kekuatan efektif tim sejak detik pertama peluit kickoff dibunyikan.',
+    text: 'Stamina setiap starter langsung memengaruhi kekuatan tim di lapangan sejak detik pertama peluit kickoff dibunyikan.',
   },
 
   // --- 3. MENTAL & CHEMISTRY (TIP_046 - TIP_065) ---
@@ -541,7 +541,7 @@ export const MANAGER_AUTO_TIPS_100: ManagerAutoTip[] = [
     id: 'TIP_086',
     category: 'BOLA MATI & MUSIM',
     badge: 'DAMPAK KARTU MERAH',
-    text: 'Kartu merah langsung memangkas 26% kekuatan efektif tim selama sisa menit pertandingan berikutnya.',
+    text: 'Kartu merah langsung memangkas 26% kekuatan tim selama sisa menit pertandingan berikutnya.',
   },
   {
     id: 'TIP_087',
