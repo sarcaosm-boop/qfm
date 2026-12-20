@@ -556,6 +556,12 @@ export const SYSTEM_MECHANICS_FYI_TIPS: SystemMechanicTip[] = [
   },
 ];
 
+export {
+  MANAGER_AUTO_TIPS_100,
+  type AutoTipCategory,
+  type ManagerAutoTip,
+} from '../data/autoTips100';
+
 // ============================================================================
 // SISTEM FANATISME SUPORTER DUNIA NYATA TIAP KLUB EROPA
 // ============================================================================
@@ -2434,6 +2440,8 @@ export interface Player {
   currentClubId: string;
   primaryPos: PositionCode;
   secondaryPos: PositionCode | null;
+  secondaryPositions?: PositionCode[];
+  consecutiveStarterWeeks?: number;
   baseOvr: number;
   ovrProgress?: number;
   form: number;
@@ -2562,6 +2570,14 @@ export interface ClubSetup {
   consecutiveStrategyWeeks?: number;
   captainId?: string;
   viceCaptainId?: string;
+  isGamer?: boolean;
+  previousStarterIds?: string[];
+  lastStrategyId?: string;
+  tacticChangedThisWeek?: boolean;
+  leagueRank?: number;
+  isTopTableDuel?: boolean;
+  nextMatchHarmonyBonus?: number;
+  nextMatchOvrTempBonus?: number;
 }
 
 // Validasi pemilihan langsung 3 formasi & 2 taktik tanpa sistem gacha
@@ -2676,6 +2692,10 @@ export interface EvaluatedPlayerSlot {
   isSubstitute?: boolean;
   enteredMinute: number;
   exitedMinute: number;
+  entangledPartnerIds?: string[];
+  quantumEntanglementBonus?: number;
+  observerEffectPole?: 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL';
+  quantumZenoHarmonyPenalty?: number;
 }
 
 export type SubstitutionReason =
@@ -2954,6 +2974,8 @@ export interface UnifiedMatchLedgerEntry {
   subOutPlayerName?: string;
   doubleRed?: boolean;
   suspendedNextWeek?: boolean;
+  quantumPrincipleTag?: 'ENTANGLEMENT' | 'OBSERVER_EFFECT' | 'QUANTUM_TUNNELING';
+  quantumDetailNote?: string;
 }
 
 export interface PlayerSeasonContext {
@@ -3267,6 +3289,16 @@ export interface MatchSimulationResult {
   playerPerformanceStats?: Record<string, PlayerMatchPerformanceStats>;
   postMatchConsequences?: Record<string, PostMatchPlayerConsequence>;
   pitchAndWeather?: MatchPitchAndWeather;
+  quantumPrinciplesSummary?: {
+    entangledPairCount: number;
+    observerPressureActive: boolean;
+    homeTunnelBreakthrough: boolean;
+    awayTunnelBreakthrough: boolean;
+    homeSuperpositionActive: boolean;
+    awaySuperpositionActive: boolean;
+    homeZenoOverTinker: boolean;
+    awayZenoOverTinker: boolean;
+  };
   staminaDrainApplied: {
     home: number;
     away: number;
@@ -3288,6 +3320,105 @@ export interface PostMatchPlayerConsequence {
   injuryReason?: string;
   injuryReport?: DetailedInjuryReport;
   cardIncident?: DetailedCardIncident;
+}
+
+export interface PlayerMatchRatingV3 {
+  playerId: string;
+  playerName: string;
+  clubId: string;
+  position: string;
+  minutesPlayed: number;
+  rating: number;
+  goals: number;
+  assists: number;
+  tackles: number;
+  saves: number;
+  yellowCards: number;
+  redCards: number;
+  isManOfTheMatch: boolean;
+}
+
+export interface MatchSimulationResultV3 {
+  matchweek: number;
+  homeClubId: string;
+  awayClubId: string;
+  homeClubName: string;
+  awayClubName: string;
+  homeGoals: number;
+  awayGoals: number;
+  homeFanaticismDelta: number;
+  awayFanaticismDelta: number;
+  playerRatings: PlayerMatchRatingV3[];
+}
+
+export function toMatchSimulationResultV3(
+  result: MatchSimulationResult,
+  meta: {
+    matchweek: number;
+    homeClubName: string;
+    awayClubName: string;
+  }
+): MatchSimulationResultV3 {
+  const goalDiff = result.homeGoals - result.awayGoals;
+  const isDerby = Boolean(result.rivalry?.isRivalry);
+  const derbyMult = isDerby ? 1 : 0;
+
+  let homeFanaticismDelta = 0;
+  let awayFanaticismDelta = 0;
+  if (goalDiff > 0) {
+    homeFanaticismDelta = (goalDiff >= 3 ? 3 : 1) + derbyMult;
+    awayFanaticismDelta = (goalDiff >= 3 ? -2 : -1) - derbyMult;
+  } else if (goalDiff < 0) {
+    awayFanaticismDelta = (Math.abs(goalDiff) >= 3 ? 3 : 1) + derbyMult;
+    homeFanaticismDelta = (Math.abs(goalDiff) >= 3 ? -2 : -1) - derbyMult;
+  } else if (result.homeGoals + result.awayGoals >= 4) {
+    homeFanaticismDelta = 1;
+    awayFanaticismDelta = 1;
+  }
+
+  const playerRatings: PlayerMatchRatingV3[] = [
+    ...result.homePlayerStats,
+    ...result.awayPlayerStats,
+  ]
+    .filter((line) => line.minutesPlayed > 0)
+    .map((line) => {
+      const perf = result.playerPerformanceStats?.[line.playerId];
+      const tackles =
+        (perf?.interceptions ?? 0) +
+        (perf?.clearances ?? 0) +
+        (perf?.shotsBlocked ?? 0) +
+        line.keyDuelsWon;
+      return {
+        playerId: line.playerId,
+        playerName: line.playerName,
+        clubId: line.teamId,
+        position: line.assignedPos,
+        minutesPlayed: line.minutesPlayed,
+        rating: Number(
+          (perf?.finalRating ?? line.matchRating).toFixed(2)
+        ),
+        goals: line.goals,
+        assists: line.assists,
+        tackles,
+        saves: perf?.saves ?? line.saves,
+        yellowCards: line.yellowCard ? 1 : 0,
+        redCards: line.redCard ? 1 : 0,
+        isManOfTheMatch: line.playerId === result.motmPlayerId,
+      };
+    });
+
+  return {
+    matchweek: meta.matchweek,
+    homeClubId: result.homeClubId,
+    awayClubId: result.awayClubId,
+    homeClubName: meta.homeClubName,
+    awayClubName: meta.awayClubName,
+    homeGoals: result.homeGoals,
+    awayGoals: result.awayGoals,
+    homeFanaticismDelta,
+    awayFanaticismDelta,
+    playerRatings,
+  };
 }
 
 function clamp(val: number, min: number, max: number): number {
@@ -3987,7 +4118,10 @@ export function computePlayerHarmonyScore(params: {
 
   if (player.primaryPos === assignedPos) {
     harmony += 13;
-  } else if (player.secondaryPos === assignedPos) {
+  } else if (
+    player.secondaryPos === assignedPos ||
+    player.secondaryPositions?.includes(assignedPos)
+  ) {
     harmony += 7;
   } else {
     harmony -= 11;
@@ -4026,6 +4160,95 @@ export function computePlayerHarmonyScore(params: {
   return Math.round(clamp(harmony, 22, 98));
 }
 
+export interface StartingXIQuantumContext {
+  isDerbyOrRivalry?: boolean;
+  isTopTableDuel?: boolean;
+  previousStarterIds?: string[];
+  tacticChangedThisWeek?: boolean;
+  isGamer?: boolean;
+  nextMatchHarmonyBonus?: number;
+  nextMatchOvrTempBonus?: number;
+}
+
+export function getPlayerSecondaryPositions(player: Player): PositionCode[] {
+  const unique = new Set<PositionCode>();
+  if (player.secondaryPos && player.secondaryPos !== player.primaryPos) {
+    unique.add(player.secondaryPos);
+  }
+  if (Array.isArray(player.secondaryPositions)) {
+    for (const pos of player.secondaryPositions) {
+      if (pos && pos !== player.primaryPos) {
+        unique.add(pos);
+      }
+    }
+  }
+  return Array.from(unique);
+}
+
+export function classifyObserverEffectPole(
+  player: Player,
+  moraleScore?: number
+): 'POSITIVE' | 'NEGATIVE' | 'NEUTRAL' {
+  const morale = clamp(moraleScore ?? player.morale ?? 68, 25, 98);
+  if ((player.leadership ?? 0) >= 80 || (player.age >= 29 && morale >= 72)) {
+    return 'POSITIVE';
+  }
+  if (player.age <= 21 && morale < 62) {
+    return 'NEGATIVE';
+  }
+  return 'NEUTRAL';
+}
+
+export function computeTeamCreativityTunnelProbability(
+  slots: ReadonlyArray<EvaluatedPlayerSlot>
+): number {
+  const creativeSlots = slots.filter(
+    (s) =>
+      s.assignedPos !== 'GK' &&
+      ['CAM', 'CM', 'LW', 'RW', 'LM', 'RM', 'ST', 'CF'].includes(
+        s.assignedPos as string
+      )
+  );
+  if (creativeSlots.length === 0) return 0.07;
+
+  const hasPlaymaker = creativeSlots.some((s) =>
+    ['CAM', 'CM'].includes(s.assignedPos as string)
+  );
+  const hasWinger = creativeSlots.some((s) =>
+    ['LW', 'RW', 'LM', 'RM'].includes(s.assignedPos as string)
+  );
+  const hasHoldup = creativeSlots.some((s) =>
+    ['ST', 'CF'].includes(s.assignedPos as string)
+  );
+  const archetypeCoverage =
+    (hasPlaymaker ? 1 : 0) + (hasWinger ? 1 : 0) + (hasHoldup ? 1 : 0);
+
+  const avgCreativeOvr = average(creativeSlots.map((s) => s.effectiveOvr));
+  const ovrAmplitude = clamp((avgCreativeOvr - 68) / 24, 0, 1);
+  const coverageAmplitude = archetypeCoverage / 3;
+  const combinedAmplitude = clamp(
+    ovrAmplitude * 0.65 + coverageAmplitude * 0.35,
+    0,
+    1
+  );
+
+  return Number((0.07 + 0.05 * combinedAmplitude).toFixed(4));
+}
+
+function isEntangledUnitPair(posA: PositionCode, posB: PositionCode): boolean {
+  if (posA === 'CB' && posB === 'CB') return true;
+  if ((posA === 'CM' && posB === 'CDM') || (posA === 'CDM' && posB === 'CM')) {
+    return true;
+  }
+  if ((posA === 'LB' && posB === 'LW') || (posA === 'LW' && posB === 'LB')) {
+    return true;
+  }
+  if ((posA === 'RB' && posB === 'RW') || (posA === 'RW' && posB === 'RB')) {
+    return true;
+  }
+  return false;
+}
+
 export function evaluateStartingXI(
   players: Player[],
   formation: Formation,
@@ -4039,7 +4262,8 @@ export function evaluateStartingXI(
     homeCrowdOvrBoost: number;
     visitorIntimidationOvrPenalty: number;
   },
-  philosophyEval?: ClubPhilosophyEvaluation
+  philosophyEval?: ClubPhilosophyEvaluation,
+  quantumContext?: StartingXIQuantumContext
 ): EvaluatedPlayerSlot[] {
   const normalizedXI: Player[] = [...players];
   while (normalizedXI.length < 11) {
@@ -4079,6 +4303,56 @@ export function evaluateStartingXI(
 
   const leadership = resolveClubLeadership(normalizedXI, captainId, viceCaptainId);
 
+  // 5. Efek Zeno Kuantum: >= 5 pergantian starter + ganti taktik membekukan harmoni (-3)
+  let zenoHarmonyPenalty = 0;
+  if (
+    quantumContext?.previousStarterIds &&
+    quantumContext.previousStarterIds.length > 0 &&
+    quantumContext.tacticChangedThisWeek
+  ) {
+    const prevSet = new Set(quantumContext.previousStarterIds);
+    const starterChanges = normalizedXI.filter(
+      (p) => p.originClubId !== 'academy' && !prevSet.has(p.id)
+    ).length;
+    if (starterChanges >= 5) {
+      zenoHarmonyPenalty = -3;
+    }
+  }
+
+  // 1. Keterikatan Duet (Quantum Entanglement): CB-CB, CM-CDM, LB-LW, RB-RW starter >= 3 pekan beruntun
+  const entangledPartnersByIdx: string[][] = Array.from({ length: 11 }, () => []);
+  const getStarterStreak = (p: Player): number =>
+    p.consecutiveStarterWeeks !== undefined
+      ? p.consecutiveStarterWeeks
+      : p.seasonAppearances ?? p.seasonApps ?? 0;
+
+  for (let i = 0; i < formation.slots.length; i++) {
+    const pA = normalizedXI[i];
+    const slotA = formation.slots[i];
+    if (!pA || !slotA || pA.originClubId === 'academy') continue;
+    if (getStarterStreak(pA) < 3) continue;
+
+    for (let j = i + 1; j < formation.slots.length; j++) {
+      const pB = normalizedXI[j];
+      const slotB = formation.slots[j];
+      if (!pB || !slotB || pB.originClubId === 'academy') continue;
+      if (getStarterStreak(pB) < 3) continue;
+
+      if (isEntangledUnitPair(slotA.pos, slotB.pos)) {
+        if (!entangledPartnersByIdx[i].includes(pB.id)) {
+          entangledPartnersByIdx[i].push(pB.id);
+        }
+        if (!entangledPartnersByIdx[j].includes(pA.id)) {
+          entangledPartnersByIdx[j].push(pA.id);
+        }
+      }
+    }
+  }
+
+  const isObserverHighPressure = Boolean(
+    quantumContext?.isDerbyOrRivalry || quantumContext?.isTopTableDuel
+  );
+
   return formation.slots.map((slot, idx) => {
     const player = normalizedXI[idx];
     const assignedPos = slot.pos;
@@ -4086,7 +4360,10 @@ export function evaluateStartingXI(
     let positionMultiplier = 0.62;
     if (player.primaryPos === assignedPos) {
       positionMultiplier = 1.0;
-    } else if (player.secondaryPos === assignedPos) {
+    } else if (
+      player.secondaryPos === assignedPos ||
+      player.secondaryPositions?.includes(assignedPos)
+    ) {
       positionMultiplier = 0.9;
     }
 
@@ -4131,7 +4408,14 @@ export function evaluateStartingXI(
       consecutiveStrategyWeeks,
     });
     const harmonyScore = Math.round(
-      clamp(baseHarmonyScore + (philosophyEval?.harmonyMod ?? 0), 22, 98)
+      clamp(
+        baseHarmonyScore +
+          (philosophyEval?.harmonyMod ?? 0) +
+          zenoHarmonyPenalty +
+          (quantumContext?.nextMatchHarmonyBonus ?? 0),
+        22,
+        98
+      )
     );
 
     const isCaptain =
@@ -4171,6 +4455,18 @@ export function evaluateStartingXI(
       }
     }
 
+    const entangledPartnerIds = entangledPartnersByIdx[idx];
+    const quantumEntanglementBonus = entangledPartnerIds.length > 0 ? 0.3 : 0;
+
+    const observerEffectPole = classifyObserverEffectPole(player, moraleScore);
+    const observerOvrMod = isObserverHighPressure
+      ? observerEffectPole === 'POSITIVE'
+        ? 0.45
+        : observerEffectPole === 'NEGATIVE'
+          ? -0.45
+          : 0
+      : 0;
+
     const effectiveOvr =
       player.baseOvr * positionMultiplier * staminaMultiplier +
       synergyBonus * 0.5 +
@@ -4179,7 +4475,10 @@ export function evaluateStartingXI(
       harmonyOvrMod +
       moraleOvrMod +
       supporterOvrMod +
-      (philosophyEval?.ovrMod ?? 0);
+      (philosophyEval?.ovrMod ?? 0) +
+      quantumEntanglementBonus +
+      observerOvrMod +
+      (quantumContext?.nextMatchOvrTempBonus ?? 0);
 
     return {
       player,
@@ -4201,6 +4500,11 @@ export function evaluateStartingXI(
       isSubstitute: false,
       enteredMinute: 0,
       exitedMinute: 90,
+      entangledPartnerIds:
+        entangledPartnerIds.length > 0 ? entangledPartnerIds : undefined,
+      quantumEntanglementBonus,
+      observerEffectPole,
+      quantumZenoHarmonyPenalty: zenoHarmonyPenalty,
     };
   });
 }
@@ -4211,13 +4515,15 @@ export function evaluateTacticalTriangle(
   strategy: Strategy,
   quantumMatrix: QuantumMatrix,
   philosophyEval?: ClubPhilosophyEvaluation,
-  pitchAndWeather?: MatchPitchAndWeather
+  pitchAndWeather?: MatchPitchAndWeather,
+  startingXI?: Player[]
 ): {
   effectiveCoachRating: number;
   coachMultiplier: number;
   phaseShiftRad: number;
   formationMastery: number;
   tacticMastery: number;
+  superpositionBonusApplied?: boolean;
 } {
   const fMastery = getCoachFormationMastery(coach, formation.id);
   const tMastery = getCoachTacticMastery(coach, strategy.id);
@@ -4256,6 +4562,13 @@ export function evaluateTacticalTriangle(
     }
   }
 
+  // 4. Superposisi Bentuk (Tactical Superposition): >= 2 pemain serbabisa (secondaryPositions.length >= 2)
+  const versatileCount = (startingXI ?? []).filter(
+    (p) => getPlayerSecondaryPositions(p).length >= 2
+  ).length;
+  const superpositionBonusApplied = versatileCount >= 2;
+  const superpositionPhaseShift = superpositionBonusApplied ? 0.05 : 0;
+
   return {
     effectiveCoachRating: coach.rating * coachMultiplier,
     coachMultiplier,
@@ -4263,9 +4576,11 @@ export function evaluateTacticalTriangle(
       coachPhaseShift +
       harmonyShift +
       (philosophyEval?.phaseShiftMod ?? 0) +
-      weatherPhaseShift,
+      weatherPhaseShift +
+      superpositionPhaseShift,
     formationMastery: fMastery,
     tacticMastery: tMastery,
+    superpositionBonusApplied,
   };
 }
 
@@ -4933,7 +5248,8 @@ function getActiveSlotsAtMinute(
 export function selectQuantumGoalScorer(
   activeXI: EvaluatedPlayerSlot[],
   fermiTemp: number,
-  minute = 45
+  minute = 45,
+  isObserverPressureMoment = false
 ): EvaluatedPlayerSlot {
   const roleScoringMultiplier: Record<PositionCode, number> = {
     ST: 1.0,
@@ -4951,6 +5267,7 @@ export function selectQuantumGoalScorer(
 
   const outfieldActive = activeXI.filter((s) => s.assignedPos !== 'GK');
   const pool = outfieldActive.length > 0 ? outfieldActive : activeXI;
+  const observerActive = isObserverPressureMoment || minute >= 78;
 
   const energies = pool.map((slot) => {
     const h2hBoost = clamp(slot.h2hDelta, -8, 12) * 0.22;
@@ -4972,7 +5289,17 @@ export function selectQuantumGoalScorer(
   const weights = pool.map((slot, i) => {
     const fermiOccupancy = 1 / (safeExp((energies[i] - mu) / fermiTemp) + 1);
     const roleMult = roleScoringMultiplier[slot.assignedPos] ?? 0.15;
-    return fermiOccupancy * roleMult;
+    const pole =
+      slot.observerEffectPole ??
+      classifyObserverEffectPole(slot.player, slot.moraleScore);
+    const observerWeightMult = observerActive
+      ? pole === 'POSITIVE'
+        ? 1.15
+        : pole === 'NEGATIVE'
+          ? 0.85
+          : 1.0
+      : 1.0;
+    return fermiOccupancy * roleMult * observerWeightMult;
   });
 
   const totalWeight = weights.reduce((acc, w) => acc + w, 0);
@@ -6662,6 +6989,8 @@ interface CausalTeamFlow {
   avgMorale: number;
   gkEffectiveOvr: number;
   longShotDangerMultiplier: number;
+  tunnelBreakthroughProb?: number;
+  observerNetAttackerBias?: number;
 }
 
 function computeCausalMatchFlow(params: {
@@ -6686,6 +7015,7 @@ function computeCausalMatchFlow(params: {
   events: DisciplineInjuryEvent[];
   rivalryImpact?: RivalryMatchImpact;
   pitchAndWeather?: MatchPitchAndWeather;
+  isHighPressureObserverMatch?: boolean;
 }): {
   home: CausalTeamFlow;
   away: CausalTeamFlow;
@@ -6704,6 +7034,7 @@ function computeCausalMatchFlow(params: {
     events,
     rivalryImpact,
     pitchAndWeather,
+    isHighPressureObserverMatch = false,
   } = params;
 
   const isWetPitch =
@@ -6812,15 +7143,39 @@ function computeCausalMatchFlow(params: {
 
     const shots = samplePoissonOrganic(expectedShots, 2, 24);
 
+    // 3. Terowongan Kuantum vs Parkir Bus / Catenaccio (7%-12% tembakan terblokir menembus barikade)
+    const oppIsLowBlock =
+      oppClub.strategy.id === 'park_the_bus' ||
+      oppClub.strategy.id === 'catenaccio';
+    const tunnelBreakthroughProb = oppIsLowBlock
+      ? computeTeamCreativityTunnelProbability(xi)
+      : 0;
+
+    // 2. Efek Pengamat pada penyelesaian akhir penyerang di laga bertekanan tinggi
+    const positiveAttCount = attSlots.filter(
+      (s) =>
+        (s.observerEffectPole ??
+          classifyObserverEffectPole(s.player, s.moraleScore)) === 'POSITIVE'
+    ).length;
+    const negativeAttCount = attSlots.filter(
+      (s) =>
+        (s.observerEffectPole ??
+          classifyObserverEffectPole(s.player, s.moraleScore)) === 'NEGATIVE'
+    ).length;
+    const observerNetAttackerBias = isHighPressureObserverMatch
+      ? positiveAttCount * 0.012 - negativeAttCount * 0.018
+      : 0;
+
     const strikerAccuracyProb = clamp(
       0.32 +
         (avgAttOvr - avgOppDefOvr) * 0.0055 +
         (avgAttStamina - 75) * 0.0015 +
         (avgHarmony - 65) * 0.002 +
         (avgMorale - 68) * 0.0014 +
-        avgAttForm * 0.012,
+        avgAttForm * 0.012 +
+        observerNetAttackerBias,
       0.16,
-      0.55
+      0.56
     );
 
     let shotsOnTarget = 0;
@@ -6902,6 +7257,8 @@ function computeCausalMatchFlow(params: {
       avgMorale,
       gkEffectiveOvr,
       longShotDangerMultiplier,
+      tunnelBreakthroughProb,
+      observerNetAttackerBias,
     };
   };
 
@@ -8687,6 +9044,13 @@ export function buildUnifiedMatchLedger(params: {
   };
 
   // 1. GOALS (100% 1:1 with goals[])
+  const entangledIdSet = new Set<string>();
+  for (const slot of [...homeEvaluatedXI, ...awayEvaluatedXI]) {
+    if (slot.entangledPartnerIds && slot.entangledPartnerIds.length > 0) {
+      entangledIdSet.add(slot.player.id);
+    }
+  }
+
   const sortedGoals = [...goals].sort((a, b) => a.minute - b.minute);
   let rHome = 0;
   let rAway = 0;
@@ -8702,8 +9066,18 @@ export function buildUnifiedMatchLedger(params: {
       (prevA < prevH && rAway > rHome) ||
       (prevH === prevA && rHome !== rAway);
     const isLateDecisive = g.minute >= 80 && (isEqualizer || isLeadFlip);
+    const isObserverLateGoal =
+      g.minute >= 78 && Math.abs(prevH - prevA) <= 1 && !g.isOwnGoal;
     const oppTeamId = side === 'HOME' ? away.id : home.id;
     const oppGk = getActiveAt(oppTeamId, g.minute).find((s) => s.assignedPos === 'GK');
+    const quantumPrincipleTag: UnifiedMatchLedgerEntry['quantumPrincipleTag'] =
+      g.isQuantumTunneling
+        ? 'QUANTUM_TUNNELING'
+        : isObserverLateGoal || (isRivalry && !g.isOwnGoal && g.minute >= 70)
+          ? 'OBSERVER_EFFECT'
+          : !g.isOwnGoal && entangledIdSet.has(g.scorerId)
+            ? 'ENTANGLEMENT'
+            : undefined;
     usedMinutes.add(g.minute);
     ledger.push({
       minute: g.minute,
@@ -8720,6 +9094,7 @@ export function buildUnifiedMatchLedger(params: {
       isPenalty: g.isPenalty,
       isQuantumTunneling: g.isQuantumTunneling,
       goalType: g.goalType,
+      quantumPrincipleTag,
     });
   }
 
@@ -9079,19 +9454,54 @@ export function buildUnifiedMatchLedger(params: {
     }
     usedMinutes.add(me.minute);
     const side = sideOf(me.teamId);
+    const ownTeamId = side === 'HOME' ? home.id : away.id;
     const oppTeamId = side === 'HOME' ? away.id : home.id;
     const oppActive = getActiveAt(oppTeamId, me.minute);
     const oppGk = oppActive.find((s) => s.assignedPos === 'GK');
+
+    // Efek Pengamat: di laga derbi atau menit >= 78 selisih tipis, pemain muda moral < 62 lebih rentan buang peluang emas
+    let resolvedPlayerId = me.playerId;
+    let resolvedPlayerName = me.playerName;
+    let observerTagged: UnifiedMatchLedgerEntry['quantumPrincipleTag'];
+    if (me.type === 'BIG_CHANCE_MISSED' && (isRivalry || me.minute >= 78)) {
+      const ownActive = getActiveAt(ownTeamId, me.minute);
+      const negYoungsters = ownActive.filter(
+        (s) =>
+          s.assignedPos !== 'GK' &&
+          (s.observerEffectPole ??
+            classifyObserverEffectPole(s.player, s.moraleScore)) === 'NEGATIVE' &&
+          ['ST', 'CF', 'LW', 'RW', 'CAM', 'CM'].includes(s.assignedPos)
+      );
+      if (negYoungsters.length > 0 && Math.random() < 0.65) {
+        const pickedNeg =
+          negYoungsters[Math.floor(Math.random() * negYoungsters.length)];
+        resolvedPlayerId = pickedNeg.player.id;
+        resolvedPlayerName = pickedNeg.player.name;
+        observerTagged = 'OBSERVER_EFFECT';
+      } else if (me.playerId) {
+        const curSlot = ownActive.find((s) => s.player.id === me.playerId);
+        if (
+          curSlot &&
+          (curSlot.observerEffectPole ??
+            classifyObserverEffectPole(curSlot.player, curSlot.moraleScore)) ===
+            'NEGATIVE'
+        ) {
+          observerTagged = 'OBSERVER_EFFECT';
+        }
+      }
+    }
+
     ledger.push({
       minute: me.minute,
       side,
       eventType: me.type,
-      primaryPlayerId: me.playerId,
-      primaryPlayerName: me.playerName,
+      primaryPlayerId: resolvedPlayerId,
+      primaryPlayerName: resolvedPlayerName,
       secondaryPlayerId: me.opponentPlayerId ?? oppGk?.player.id,
       secondaryPlayerName: me.opponentPlayerName ?? oppGk?.player.name,
       defenderPlayerId: me.opponentPlayerId,
       defenderPlayerName: me.opponentPlayerName,
+      quantumPrincipleTag: observerTagged,
     });
     if (me.type === 'HARD_TACKLE') {
       trySpawnContactInjuryFromTackle({
@@ -9160,10 +9570,25 @@ export function buildUnifiedMatchLedger(params: {
     ) {
       continue;
     }
+    const defSide = sideOf(de.teamId);
+    const defClub = defSide === 'HOME' ? home : away;
+    const attSlots = defSide === 'HOME' ? awayEvaluatedXI : homeEvaluatedXI;
+    const isLowBlockDefense =
+      defClub.strategy.id === 'park_the_bus' ||
+      defClub.strategy.id === 'catenaccio';
+    const tunnelProb =
+      de.type === 'SHOT_BLOCKED' && isLowBlockDefense
+        ? computeTeamCreativityTunnelProbability(attSlots)
+        : 0;
+    const tunnelBreakthrough =
+      de.type === 'SHOT_BLOCKED' &&
+      isLowBlockDefense &&
+      Math.random() < tunnelProb;
+
     usedMinutes.add(de.minute);
     ledger.push({
       minute: de.minute,
-      side: sideOf(de.teamId),
+      side: defSide,
       eventType: de.type,
       primaryPlayerId: de.playerId,
       primaryPlayerName: de.playerName,
@@ -9171,6 +9596,11 @@ export function buildUnifiedMatchLedger(params: {
       secondaryPlayerName: de.opponentPlayerName,
       defenderPlayerId: de.playerId,
       defenderPlayerName: de.playerName,
+      isQuantumTunneling: tunnelBreakthrough || undefined,
+      quantumPrincipleTag: tunnelBreakthrough ? 'QUANTUM_TUNNELING' : undefined,
+      quantumDetailNote: tunnelBreakthrough
+        ? `Bola pantul tembakan ${de.opponentPlayerName ?? 'penyerang'} menembus barikade ${defClub.shortName} lewat sudut sempit!`
+        : undefined,
     });
   }
 
@@ -9497,6 +9927,56 @@ export function accumulatePlayerPerformanceFromLedger(params: {
       hardFouls: meta?.hardFouls ?? 0,
     });
   }
+
+  // 1. Keterikatan Duet (Quantum Entanglement): dorongan/tekanan rating pasca-perhitungan dasar
+  const preEntanglementRatings: Record<string, number> = {};
+  for (const [pid, st] of Object.entries(statsMap)) {
+    preEntanglementRatings[pid] = st.finalRating;
+  }
+
+  const applySideEntanglementLinks = (participants: EvaluatedPlayerSlot[]) => {
+    for (const slot of participants) {
+      if (!slot.entangledPartnerIds || slot.entangledPartnerIds.length === 0) {
+        continue;
+      }
+      const ownStats = statsMap[slot.player.id];
+      if (!ownStats) continue;
+
+      let gotPositive = false;
+      let gotNegative = false;
+      for (const partnerId of slot.entangledPartnerIds) {
+        const partnerStats = statsMap[partnerId];
+        if (!partnerStats) continue;
+        if (
+          partnerStats.goals > 0 ||
+          (preEntanglementRatings[partnerId] ?? 0) >= 8.0
+        ) {
+          gotPositive = true;
+        }
+        if (partnerStats.redCards > 0 || partnerStats.blunders > 0) {
+          gotNegative = true;
+        }
+      }
+
+      let linkDelta = 0;
+      if (gotPositive) {
+        linkDelta += 0.2;
+        ownStats.ratingDeltaSummary.push('+0.20 Keterikatan Duet');
+      }
+      if (gotNegative) {
+        linkDelta -= 0.25;
+        ownStats.ratingDeltaSummary.push('-0.25 Tekanan Duet');
+      }
+      if (linkDelta !== 0) {
+        ownStats.finalRating = Number(
+          clamp(ownStats.finalRating + linkDelta, 4.0, 10.0).toFixed(1)
+        );
+      }
+    }
+  };
+
+  applySideEntanglementLinks(homeParticipants);
+  applySideEntanglementLinks(awayParticipants);
 
   return statsMap;
 }
@@ -9986,6 +10466,9 @@ export function buildThreePhaseMatchBroadcast(params: {
               },
               usedKeys: usedCommentaryKeys,
             });
+            if (entry.isQuantumTunneling) {
+              baseCommentary += ` Terobosan tak terduga! Bola pantul dari sudut sempit sukses menembus barikade pertahanan rapat ${opp.name}!`;
+            }
             if (entry.secondaryPlayerName && !entry.isOwnGoal) {
               baseCommentary += ` Umpan matang ${entry.secondaryPlayerName} menjadi kreator utama terciptanya gol ini.`;
             }
@@ -10108,6 +10591,20 @@ export function buildThreePhaseMatchBroadcast(params: {
           break;
         }
         case 'BIG_CHANCE_MISSED': {
+          let missCommentary = pickUniqueIconicCommentary({
+            category: 'BIG_CHANCE_MISSED',
+            vars: {
+              player: actor,
+              keeper: secondary,
+              team: team.name,
+              opponent: opp.name,
+              minute: entry.minute,
+            },
+            usedKeys: usedCommentaryKeys,
+          });
+          if (entry.quantumPrincipleTag === 'OBSERVER_EFFECT') {
+            missCommentary += ` Tekanan besar di momen krusial tampak membebani ketenangan pemain muda ${actor}.`;
+          }
           rawItems.push({
             minute: entry.minute,
             priority: 5,
@@ -10117,43 +10614,40 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerName: actor,
             badge: 'NYARIS GOL!',
             headline: `${entry.minute}' Peluang Emas Gagal (${team.shortName})`,
-            baseCommentary: pickUniqueIconicCommentary({
-              category: 'BIG_CHANCE_MISSED',
-              vars: {
-                player: actor,
-                keeper: secondary,
-                team: team.name,
-                opponent: opp.name,
-                minute: entry.minute,
-              },
-              usedKeys: usedCommentaryKeys,
-            }),
+            baseCommentary: missCommentary,
             isHighlight: true,
           });
           break;
         }
         case 'SHOT_BLOCKED': {
+          const isTunnelRebound = Boolean(entry.isQuantumTunneling);
+          const shooterName =
+            entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`;
           rawItems.push({
             minute: entry.minute,
-            priority: 5,
+            priority: isTunnelRebound ? 4 : 5,
             eventType: 'SHOT_BLOCKED',
             teamId,
             playerId: entry.primaryPlayerId,
             playerName: actor,
-            badge: 'BLOK KRUSIAL',
-            headline: `${entry.minute}' Blok Badan Krusial (${team.shortName})`,
-            baseCommentary: pickUniqueIconicCommentary({
-              category: 'SHOT_BLOCKED',
-              vars: {
-                defender: actor,
-                player: entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`,
-                team: team.name,
-                opponent: opp.name,
-                minute: entry.minute,
-              },
-              usedKeys: usedCommentaryKeys,
-            }),
-            isHighlight: false,
+            badge: isTunnelRebound ? 'CELAH PERTAHANAN!' : 'BLOK KRUSIAL',
+            headline: isTunnelRebound
+              ? `${entry.minute}' Tembakan Pantul Tembus Barikade (${opp.shortName})`
+              : `${entry.minute}' Blok Badan Krusial (${team.shortName})`,
+            baseCommentary: isTunnelRebound
+              ? `${entry.minute}' — Bola sepakan ${shooterName} sempat membentur blok ${actor} (${team.shortName}), namun pantulan sudut sempit justru menembus barikade pertahanan rapat dan memaksa kiper berjibaku!`
+              : pickUniqueIconicCommentary({
+                  category: 'SHOT_BLOCKED',
+                  vars: {
+                    defender: actor,
+                    player: shooterName,
+                    team: team.name,
+                    opponent: opp.name,
+                    minute: entry.minute,
+                  },
+                  usedKeys: usedCommentaryKeys,
+                }),
+            isHighlight: isTunnelRebound,
           });
           break;
         }
@@ -12250,6 +12744,15 @@ export function simulateQuantumMatch(
     away.viceCaptainId
   );
 
+  const isDerbyObserverPressure =
+    rivalry.intensity === 'HISTORIC_DERBY' ||
+    rivalry.intensity === 'FIERCE_RIVALRY';
+  const isTopTableDuel =
+    Boolean(home.isTopTableDuel || away.isTopTableDuel) ||
+    ((home.leagueRank ?? 99) <= 4 && (away.leagueRank ?? 99) <= 4);
+  const isHighPressureObserverMatch =
+    isDerbyObserverPressure || isTopTableDuel;
+
   const homeEvaluatedXI = evaluateStartingXI(
     home.startingXI,
     home.formation,
@@ -12263,7 +12766,18 @@ export function simulateQuantumMatch(
       homeCrowdOvrBoost: supporterImpact.homeCrowdOvrBoost,
       visitorIntimidationOvrPenalty: 0,
     },
-    homePhilosophy
+    homePhilosophy,
+    {
+      isDerbyOrRivalry: isDerbyObserverPressure,
+      isTopTableDuel,
+      previousStarterIds: home.previousStarterIds,
+      tacticChangedThisWeek:
+        home.tacticChangedThisWeek ??
+        Boolean(home.lastStrategyId && home.lastStrategyId !== home.strategy.id),
+      isGamer: home.isGamer,
+      nextMatchHarmonyBonus: home.nextMatchHarmonyBonus,
+      nextMatchOvrTempBonus: home.nextMatchOvrTempBonus,
+    }
   );
   const awayEvaluatedXI = evaluateStartingXI(
     away.startingXI,
@@ -12278,7 +12792,18 @@ export function simulateQuantumMatch(
       homeCrowdOvrBoost: 0,
       visitorIntimidationOvrPenalty: supporterImpact.visitorIntimidationOvrPenalty,
     },
-    awayPhilosophy
+    awayPhilosophy,
+    {
+      isDerbyOrRivalry: isDerbyObserverPressure,
+      isTopTableDuel,
+      previousStarterIds: away.previousStarterIds,
+      tacticChangedThisWeek:
+        away.tacticChangedThisWeek ??
+        Boolean(away.lastStrategyId && away.lastStrategyId !== away.strategy.id),
+      isGamer: away.isGamer,
+      nextMatchHarmonyBonus: away.nextMatchHarmonyBonus,
+      nextMatchOvrTempBonus: away.nextMatchOvrTempBonus,
+    }
   );
 
   // Pada laga derbi/rivalitas panas, pemain berjiwa pemimpin mendapat dorongan fokus ekstra
@@ -12301,7 +12826,8 @@ export function simulateQuantumMatch(
     home.strategy,
     quantumMatrix,
     homePhilosophy,
-    pitchAndWeather
+    pitchAndWeather,
+    home.startingXI
   );
   const awayTacticEval = evaluateTacticalTriangle(
     away.coach,
@@ -12309,7 +12835,8 @@ export function simulateQuantumMatch(
     away.strategy,
     quantumMatrix,
     awayPhilosophy,
-    pitchAndWeather
+    pitchAndWeather,
+    away.startingXI
   );
 
   const baseHomeAggression = computeClubAggressionProfile(
@@ -12473,6 +13000,7 @@ export function simulateQuantumMatch(
     events,
     rivalryImpact,
     pitchAndWeather,
+    isHighPressureObserverMatch,
   });
 
   const homeOutfieldAttAvg = average(
@@ -12524,6 +13052,46 @@ export function simulateQuantumMatch(
     )
   ) {
     awayTunnelGoals = 1;
+  }
+
+  // 3. Terowongan Kuantum Penembus Parkir Bus / Catenaccio (7%-12% peluang tembakan terblokir menembus barikade)
+  if (
+    homeTunnelGoals === 0 &&
+    (causalFlow.home.tunnelBreakthroughProb ?? 0) > 0 &&
+    causalFlow.home.shots >= 3
+  ) {
+    const blockedShotEstimate = Math.max(
+      1,
+      Math.round((causalFlow.home.shots - causalFlow.home.shotsOnTarget) * 0.42)
+    );
+    for (let b = 0; b < blockedShotEstimate; b++) {
+      if (Math.random() < (causalFlow.home.tunnelBreakthroughProb ?? 0)) {
+        homeTunnelGoals = 1;
+        if (causalFlow.home.shotsOnTarget < causalFlow.home.shots) {
+          causalFlow.home.shotsOnTarget += 1;
+        }
+        break;
+      }
+    }
+  }
+  if (
+    awayTunnelGoals === 0 &&
+    (causalFlow.away.tunnelBreakthroughProb ?? 0) > 0 &&
+    causalFlow.away.shots >= 3
+  ) {
+    const blockedShotEstimate = Math.max(
+      1,
+      Math.round((causalFlow.away.shots - causalFlow.away.shotsOnTarget) * 0.42)
+    );
+    for (let b = 0; b < blockedShotEstimate; b++) {
+      if (Math.random() < (causalFlow.away.tunnelBreakthroughProb ?? 0)) {
+        awayTunnelGoals = 1;
+        if (causalFlow.away.shotsOnTarget < causalFlow.away.shots) {
+          causalFlow.away.shotsOnTarget += 1;
+        }
+        break;
+      }
+    }
   }
 
   const homeStratGoalProf = STRATEGY_GOAL_PROFILE[home.strategy.id] ?? {
@@ -12779,10 +13347,13 @@ export function simulateQuantumMatch(
         );
       }
     } else {
+      const isLateTightObserverMoment =
+        desc.minute >= 78 && Math.abs(prevHome - prevAway) <= 1;
       scorerSlot = selectQuantumGoalScorer(
         activeScoringXI,
         scoringClub.strategy.quantumParams.fermiTemp,
-        desc.minute
+        desc.minute,
+        isHighPressureObserverMatch || isLateTightObserverMoment
       );
       assistSlot = selectQuantumAssistProvider(
         activeScoringXI,
@@ -14152,9 +14723,1912 @@ export function simulateQuantumMatch(
     playerPerformanceStats,
     postMatchConsequences,
     pitchAndWeather,
+    quantumPrinciplesSummary: {
+      entangledPairCount: Math.floor(
+        ([...homeEvaluatedXI, ...awayEvaluatedXI].filter(
+          (s) => (s.entangledPartnerIds?.length ?? 0) > 0
+        ).length) / 2
+      ),
+      observerPressureActive: isHighPressureObserverMatch,
+      homeTunnelBreakthrough: homeTunnelGoals > 0,
+      awayTunnelBreakthrough: awayTunnelGoals > 0,
+      homeSuperpositionActive: Boolean(homeTacticEval.superpositionBonusApplied),
+      awaySuperpositionActive: Boolean(awayTacticEval.superpositionBonusApplied),
+      homeZenoOverTinker: (homeEvaluatedXI[0]?.quantumZenoHarmonyPenalty ?? 0) < 0,
+      awayZenoOverTinker: (awayEvaluatedXI[0]?.quantumZenoHarmonyPenalty ?? 0) < 0,
+    },
     staminaDrainApplied: {
       home: home.strategy.staminaDrain,
       away: away.strategy.staminaDrain,
     },
   };
 }
+
+// ============================================================================
+// DATABASE 100 EVENT ACAK BERSYARAT & MESIN PENYELEKSI KUANTUM
+// ============================================================================
+
+export type QuantumEventConditionKey =
+  | 'ANY_WEEK'
+  | 'LOSING_STREAK_2_PLUS'
+  | 'WINNING_STREAK_3_PLUS'
+  | 'UNBEATEN_5_PLUS'
+  | 'LOW_TEAM_MORALE'
+  | 'HIGH_TEAM_MORALE'
+  | 'FATIGUED_SQUAD'
+  | 'PHILOSOPHY_CLASH'
+  | 'PURE_CLUB_DNA'
+  | 'DERBY_WEEK'
+  | 'HIGH_FANATICISM'
+  | 'YOUNG_WONDERKID_IN_SQUAD'
+  | 'VETERAN_LEADER_IN_SQUAD'
+  | 'HIGH_TACTIC_EXPOSURE'
+  | 'RAINY_OR_WINDY_WEEK'
+  | 'INJURY_OR_SUSPENSION_CRISIS'
+  | 'TOP_4_CONTENDER'
+  | 'RELEGATION_PRESSURE'
+  | 'MID_SEASON_WINDOW'
+  | 'LATE_SEASON_RUN_IN';
+
+export interface QuantumSeasonEventTemplate {
+  id: string;
+  category:
+    | 'LOCKER_ROOM'
+    | 'ACADEMY_YOUTH'
+    | 'TACTICAL_LEAK'
+    | 'MEDICAL_FITNESS'
+    | 'SUPPORTER_ULTRA'
+    | 'BOARD_MEDIA'
+    | 'DISCIPLINE_REFEREE'
+    | 'RIVAL_MINDGAMES'
+    | 'WEATHER_PITCH'
+    | 'QUANTUM_ANOMALY';
+  title: string;
+  condition: QuantumEventConditionKey;
+  baseAmplitude: number; // 0.25 - 0.65 (dikuadratkan menjadi probabilitas kuantum dasar)
+  moraleDelta?: number;
+  staminaDelta?: number;
+  harmonyDelta?: number;
+  ovrTempDelta?: number;
+  exposureDelta?: number;
+  suspendTarget?: boolean;
+  injureTargetDays?: number;
+  newsHeadline: string;
+  newsBody: string;
+  socialHandle: string;
+  socialPost: string;
+}
+
+export const QUANTUM_SEASON_EVENTS_100: QuantumSeasonEventTemplate[] = [
+  // --- 1. DINAMIKA RUANG GANTI & KEPEMIMPINAN (QEV_001 - QEV_010) ---
+  {
+    id: 'QEV_001',
+    category: 'LOCKER_ROOM',
+    title: 'Pidato Darurat Kapten di Ruang Ganti',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.55,
+    moraleDelta: 6,
+    harmonyDelta: 4,
+    newsHeadline: '{captain} Kumpulkan Skuad {club} Usai Tren Negatif',
+    newsBody: 'Kapten {club} menggelar pertemuan tertutup tanpa staf pelatih untuk membangkitkan mental rekan-rekannya menjelang laga berikutnya.',
+    socialHandle: '@InsiderRuangGanti',
+    socialPost: 'Kabar dari markas {club}: {captain} ambil alih ruang ganti setelah rentetan hasil buruk. Aura kebangkitan mulai terasa! #Respect',
+  },
+  {
+    id: 'QEV_002',
+    category: 'LOCKER_ROOM',
+    title: 'Friksi Bintang Cadangan',
+    condition: 'WINNING_STREAK_3_PLUS',
+    baseAmplitude: 0.42,
+    moraleDelta: -4,
+    harmonyDelta: -3,
+    newsHeadline: '{player} Dikabarkan Gelisah Minim Menit Bermain di {club}',
+    newsBody: 'Meski {club} tengah melaju kencang, {player} tertangkap kamera meninggalkan sesi latihan lebih awal akibat jarang diturunkan sebagai starter.',
+    socialHandle: '@TransferWatchID',
+    socialPost: 'Menang terus tapi ruang ganti mulai panas? {player} kabarnya mulai gerah jadi penghangat bangku cadangan di {club}.',
+  },
+  {
+    id: 'QEV_003',
+    category: 'LOCKER_ROOM',
+    title: 'Makan Malam Tim Pemersatu Skuad',
+    condition: 'LOW_TEAM_MORALE',
+    baseAmplitude: 0.52,
+    moraleDelta: 5,
+    harmonyDelta: 5,
+    newsHeadline: 'Skuad {club} Gelar Makan Malam Bersama Redakan Tekanan',
+    newsBody: 'Seluruh pemain dan staf {club} berkumpul dalam jamuan santai di tengah kota demi mencairkan ketegangan ruang ganti.',
+    socialHandle: '@LigaEropaUpdate',
+    socialPost: 'Kebersamaan di luar lapangan! Skuad {club} kompak makan malam bareng jelang pekan krusial. Chemistry naik!',
+  },
+  {
+    id: 'QEV_004',
+    category: 'LOCKER_ROOM',
+    title: 'Aura Mentor Pemain Veteran',
+    condition: 'VETERAN_LEADER_IN_SQUAD',
+    baseAmplitude: 0.45,
+    moraleDelta: 3,
+    ovrTempDelta: 1,
+    newsHeadline: 'Pengalaman {player} Jadi Kompas Pemain Muda {club}',
+    newsBody: 'Sesi latihan ekstra penyelesaian akhir dan penempatan posisi yang dipimpin {player} menuai pujian dari jajaran pelatih {club}.',
+    socialHandle: '@TaktikLapangan',
+    socialPost: 'Punya pemain senior sekaliber {player} di ruang ganti {club} itu aset tak ternilai. Pemain muda langsung ketularan tenangnya.',
+  },
+  {
+    id: 'QEV_005',
+    category: 'LOCKER_ROOM',
+    title: 'Sindiran Halus di Wawancara Media',
+    condition: 'PHILOSOPHY_CLASH',
+    baseAmplitude: 0.5,
+    moraleDelta: -5,
+    harmonyDelta: -5,
+    newsHeadline: 'Pemain Senior {club} Pertanyakan Arah Taktik Pelatih',
+    newsBody: 'Sejumlah penggawa {club} dikabarkan merasa gaya main tim saat ini menjauh dari identitas tradisional klub.',
+    socialHandle: '@BolaPanasTV',
+    socialPost: 'Waduh! Mulai ada bisik-bisik di ruang ganti {club} soal taktik pelatih yang dianggap melenceng dari DNA klub.',
+  },
+  {
+    id: 'QEV_006',
+    category: 'LOCKER_ROOM',
+    title: 'Euforia Kemenangan Beruntun',
+    condition: 'UNBEATEN_5_PLUS',
+    baseAmplitude: 0.48,
+    moraleDelta: 4,
+    harmonyDelta: 3,
+    newsHeadline: 'Kepercayaan Diri {club} Melambung Tinggi Usai Rekor Tak Terkalahkan',
+    newsBody: 'Atmosfer latihan {club} dipenuhi gelak tawa dan intensitas tinggi setelah melewati lima laga tanpa tersentuh kekalahan.',
+    socialHandle: '@OptaNusantara',
+    socialPost: 'Momentum. {club} mencatat 5+ laga tak terkalahkan dan kini punya atmosfer ruang ganti paling kondusif di liga.',
+  },
+  {
+    id: 'QEV_007',
+    category: 'LOCKER_ROOM',
+    title: 'Persaingan Sehat Posisi Kiper',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.34,
+    moraleDelta: 2,
+    ovrTempDelta: 1,
+    newsHeadline: 'Duel Ketat Penjaga Gawang {club} Dongkrak Refleks di Latihan',
+    newsBody: 'Pelatih kiper {club} memuji etos kerja kedua penjaga gawang yang saling memacu standar penyelamatan setiap hari.',
+    socialHandle: '@GKUnionID',
+    socialPost: 'Latihan kiper {club} minggu ini gila-gilaan. Persaingan sehat bikin refleks makin tajam!',
+  },
+  {
+    id: 'QEV_008',
+    category: 'LOCKER_ROOM',
+    title: 'Kelelahan Mental Jadwal Padat',
+    condition: 'FATIGUED_SQUAD',
+    baseAmplitude: 0.5,
+    moraleDelta: -4,
+    staminaDelta: -4,
+    newsHeadline: 'Staf Pelatih {club} Waspadai Kejenuhan Mental Skuad Inti',
+    newsBody: 'Minimnya rotasi dalam beberapa pekan terakhir mulai menggerus ketajaman fokus para pemain utama {club}.',
+    socialHandle: '@SportScienceID',
+    socialPost: 'Data kebugaran {club} menyalakan lampu kuning. Kaki-kaki pemain inti mulai berat jelang akhir pekan.',
+  },
+  {
+    id: 'QEV_009',
+    category: 'LOCKER_ROOM',
+    title: 'Rekonsiliasi Dua Pemain Kunci',
+    condition: 'LOW_TEAM_MORALE',
+    baseAmplitude: 0.44,
+    harmonyDelta: 6,
+    moraleDelta: 3,
+    newsHeadline: 'Ketegangan di Lini Tengah {club} Resmi Berakhir',
+    newsBody: 'Dua pemain pilar {club} yang sempat bersitegang di lapangan kini kembali berlatih berpasangan dengan harmonis.',
+    socialHandle: '@KabarKlub',
+    socialPost: 'Damai itu indah! Duet {club} yang sempat adu mulut pekan lalu sudah berpelukan di pusat latihan hari ini.',
+  },
+  {
+    id: 'QEV_010',
+    category: 'LOCKER_ROOM',
+    title: 'Sumpah Setia Menjelang Laga Besar',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.56,
+    moraleDelta: 5,
+    harmonyDelta: 3,
+    newsHeadline: 'Skuad {club} Siap Habis-Habisan Demi Harga Diri Derbi',
+    newsBody: 'Para pemain {club} menegaskan bahwa laga derbi pekan ini bukan sekadar tiga poin, melainkan pertaruhan kehormatan.',
+    socialHandle: '@DerbyDayID',
+    socialPost: 'Aura perang sudah terasa dari markas {club}. Tidak ada kata mundur untuk laga derbi pekan ini!',
+  },
+
+  // --- 2. AKADEMI & TALENTA MUDA (QEV_011 - QEV_020) ---
+  {
+    id: 'QEV_011',
+    category: 'ACADEMY_YOUTH',
+    title: 'Ledakan Wonderkid di Latihan Utama',
+    condition: 'YOUNG_WONDERKID_IN_SQUAD',
+    baseAmplitude: 0.52,
+    ovrTempDelta: 2,
+    moraleDelta: 5,
+    newsHeadline: 'Talenta Muda {player} Curi Perhatian di Sesi Latihan {club}',
+    newsBody: 'Pemain belia {player} tampil memukau dengan deretan gol dan dribel tajam yang memaksa staf pelatih mempertimbangkannya sebagai starter.',
+    socialHandle: '@WonderkidScout',
+    socialPost: 'Catat nama {player} ({club})! Bocah ajaib ini baru saja mengacak-acak tim utama dalam game internal!',
+  },
+  {
+    id: 'QEV_012',
+    category: 'ACADEMY_YOUTH',
+    title: 'Demam Panggung Talenta Belia',
+    condition: 'YOUNG_WONDERKID_IN_SQUAD',
+    baseAmplitude: 0.4,
+    moraleDelta: -4,
+    ovrTempDelta: -1,
+    newsHeadline: 'Sorotan Media Mulai Membebani Langkah {player} di {club}',
+    newsBody: 'Ekspektasi tinggi publik membuat pemain muda {club}, {player}, terlihat tegang dalam beberapa sesi latihan terakhir.',
+    socialHandle: '@PsikologiBola',
+    socialPost: 'Hype berlebihan sering jadi jebakan bagi pemain muda. {player} butuh perlindungan manajer {club} sekarang.',
+  },
+  {
+    id: 'QEV_013',
+    category: 'ACADEMY_YOUTH',
+    title: 'Promosi Kilat Bintang Akademi',
+    condition: 'INJURY_OR_SUSPENSION_CRISIS',
+    baseAmplitude: 0.54,
+    moraleDelta: 4,
+    harmonyDelta: 2,
+    newsHeadline: '{club} Panggil Lulusan Akademi Tambal Krisis Skuad',
+    newsBody: 'Badai absennya pemain inti membuka pintu bagi talenta muda akademi {club} untuk unjuk gigi di panggung utama.',
+    socialHandle: '@AkademiEropa',
+    socialPost: 'Krisis adalah peluang! {club} resmi mempromosikan permata akademinya ke tim senior pekan ini.',
+  },
+  {
+    id: 'QEV_014',
+    category: 'ACADEMY_YOUTH',
+    title: 'Penghargaan Pemain Muda Terbaik Bulan Ini',
+    condition: 'YOUNG_WONDERKID_IN_SQUAD',
+    baseAmplitude: 0.44,
+    moraleDelta: 6,
+    newsHeadline: '{player} Raih Apresiasi Penampilan Muda Paling Menjanjikan',
+    newsBody: 'Kontribusi konsisten {player} bersama {club} mendapat pengakuan luas dari para pengamat sepak bola liga.',
+    socialHandle: '@LigaAwards',
+    socialPost: 'Masa depan cerah! {player} dari {club} dinobatkan sebagai talenta muda paling bersinar bulan ini.',
+  },
+  {
+    id: 'QEV_015',
+    category: 'ACADEMY_YOUTH',
+    title: 'Kunjungan Legenda Klub ke Akademi',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.46,
+    harmonyDelta: 5,
+    moraleDelta: 4,
+    newsHeadline: 'Legenda {club} Turun Gunung Berbagi Filosofi ke Skuad',
+    newsBody: 'Kehadiran sosok ikonik klub membakar semangat skuad {club} untuk terus menjaga tradisi permainan indah.',
+    socialHandle: '@SejarahBola',
+    socialPost: 'Momen merinding di pusat latihan {club}: sang legenda hadir menyuntikkan DNA juara ke generasi sekarang!',
+  },
+  {
+    id: 'QEV_016',
+    category: 'ACADEMY_YOUTH',
+    title: 'Ketertarikan Klub Raksasa pada Bintang Muda',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.43,
+    moraleDelta: -3,
+    newsHeadline: 'Rumor Pemandu Bakat Asing Pantau {player} Milik {club}',
+    newsBody: 'Kabar ketertarikan klub luar negeri sempat memecah konsentrasi {player} menjelang pertandingan akhir pekan.',
+    socialHandle: '@Fabrizio_TransferID',
+    socialPost: 'Pemandu bakat top Eropa terlihat di tribun memantau {player} ({club}). Fokus sang pemain mulai diuji!',
+  },
+  {
+    id: 'QEV_017',
+    category: 'ACADEMY_YOUTH',
+    title: 'Latihan Ekstra Tendangan Bebas',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.35,
+    ovrTempDelta: 1,
+    newsHeadline: '{player} Habiskan Dua Jam Ekstra Asah Bola Mati di {club}',
+    newsBody: 'Dedikasi tinggi ditunjukkan {player} yang tetap bertahan di lapangan latihan setelah rekan-rekannya pulang.',
+    socialHandle: '@SetPieceLab',
+    socialPost: 'Kerja keras tidak pernah mengkhianati hasil. {player} ({club}) terus mengasah akurasi bola matinya!',
+  },
+  {
+    id: 'QEV_018',
+    category: 'ACADEMY_YOUTH',
+    title: 'Perpanjangan Kontrak Talenta Inti',
+    condition: 'HIGH_TEAM_MORALE',
+    baseAmplitude: 0.45,
+    moraleDelta: 5,
+    harmonyDelta: 3,
+    newsHeadline: '{club} Resmi Ikat Masa Depan {player} dengan Kontrak Baru',
+    newsBody: 'Manajemen {club} mengamankan komitmen jangka panjang {player} setelah performa impresifnya musim ini.',
+    socialHandle: '@OfficialTransfer',
+    socialPost: 'RESMI! {player} menandatangani kontrak baru bersama {club}. Proyek jangka panjang makin solid!',
+  },
+  {
+    id: 'QEV_019',
+    category: 'ACADEMY_YOUTH',
+    title: 'Kecerobohan Aktivitas Media Sosial Pemain Muda',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.41,
+    moraleDelta: -4,
+    harmonyDelta: -2,
+    newsHeadline: 'Unggahan {player} di Medsos Picu Polemik di Kalangan Fans {club}',
+    newsBody: '{player} segera menghapus unggahan kontroversialnya dan menyampaikan permintaan maaf kepada seluruh pendukung {club}.',
+    socialHandle: '@NetizenBola',
+    socialPost: 'Waduh, {player} salah pencet like/postingan pas {club} lagi kalah! Kolom komentar langsung diserbu fans.',
+  },
+  {
+    id: 'QEV_020',
+    category: 'ACADEMY_YOUTH',
+    title: 'Debut Inspiratif di Laga Uji Coba Tertutup',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.34,
+    harmonyDelta: 3,
+    newsHeadline: 'Skema Kombinasi Cepat {club} Mulus di Laga Latih Tanding',
+    newsBody: 'Pelapis dan pemain muda {club} menampilkan aliran bola yang rapi dalam laga tertutup tengah pekan.',
+    socialHandle: '@InsideTraining',
+    socialPost: 'Kedalaman skuad {club} terlihat menjanjikan usai menang meyakinkan di laga tertutup tengah pekan.',
+  },
+
+  // --- 3. TAKTIK, BOCORAN STRATEGI & ANALISIS (QEV_021 - QEV_030) ---
+  {
+    id: 'QEV_021',
+    category: 'TACTICAL_LEAK',
+    title: 'Bocoran Papan Taktik ke Media',
+    condition: 'HIGH_TACTIC_EXPOSURE',
+    baseAmplitude: 0.54,
+    exposureDelta: 2,
+    harmonyDelta: -3,
+    newsHeadline: 'Skema Bola Mati {club} Bocor Jelang Pertandingan Pekan Ini',
+    newsBody: 'Media lokal merilis detail susunan latihan tertutup {club}, membuat lawan lebih mudah mengantisipasi rencana permainan mereka.',
+    socialHandle: '@LeakBolaEropa',
+    socialPost: 'Gawat! Rencana taktik {club} bocor ke publik sehari sebelum pertandingan. Lawan pasti sudah menyiapkan penangkalnya!',
+  },
+  {
+    id: 'QEV_022',
+    category: 'TACTICAL_LEAK',
+    title: 'Terobosan Video Analisis Lawan',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.38,
+    harmonyDelta: 4,
+    ovrTempDelta: 1,
+    newsHeadline: 'Tim Analis {club} Temukan Celah Pertahanan Lawan Pekan Ini',
+    newsBody: 'Departemen analisis data {club} mempresentasikan titik lemah transisi lawan yang siap dieksploitasi.',
+    socialHandle: '@DataFootballID',
+    socialPost: 'Persiapan detail! Analis {club} membedah habis-habisan celah lini belakang lawan jelang kickoff.',
+  },
+  {
+    id: 'QEV_023',
+    category: 'TACTICAL_LEAK',
+    title: 'Pola Permainan Terbaca Total',
+    condition: 'HIGH_TACTIC_EXPOSURE',
+    baseAmplitude: 0.55,
+    exposureDelta: 1.5,
+    moraleDelta: -3,
+    newsHeadline: 'Pengamat Nilai Taktik {club} Terlalu Mudah Ditebak Lawan',
+    newsBody: 'Penggunaan pendekatan yang sama berulang pekan membuat para pelatih lawan sudah menghafal jalur umpan utama {club}.',
+    socialHandle: '@PunditTaktik',
+    socialPost: 'Semua pelatih di liga sudah pegang kunci untuk mematikan taktik monoton {club}. Saatnya variasi!',
+  },
+  {
+    id: 'QEV_024',
+    category: 'TACTICAL_LEAK',
+    title: 'Otomatisasi Pressing Sempurna',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.5,
+    harmonyDelta: 6,
+    exposureDelta: -1.5,
+    newsHeadline: 'Sinkronisasi Pressing {club} Tuai Pujian Pengamat Eropa',
+    newsBody: 'Keselarasan antara pelatih, formasi, dan DNA klub membuat pergerakan tanpa bola {club} terlihat begitu cair.',
+    socialHandle: '@ZonalMarkingID',
+    socialPost: 'Menyaksikan transisi {club} minggu ini seperti melihat simfoni. Semua pemain bergerak dalam satu frekuensi!',
+  },
+  {
+    id: 'QEV_025',
+    category: 'TACTICAL_LEAK',
+    title: 'Kebingungan Peran di Sesi Taktik',
+    condition: 'PHILOSOPHY_CLASH',
+    baseAmplitude: 0.52,
+    harmonyDelta: -5,
+    moraleDelta: -3,
+    newsHeadline: 'Sesi Latihan Taktik {club} Berlangsung Kaku Akibat Perubahan Skema',
+    newsBody: 'Beberapa pemain {club} terlihat kesulitan beradaptasi dengan instruksi posisi yang bertolak belakang dengan karakter tim.',
+    socialHandle: '@KabarLatihan',
+    socialPost: 'Terlihat jelas pemain {club} masih meraba-raba skema baru yang berlawanan dengan tradisi klub.',
+  },
+  {
+    id: 'QEV_026',
+    category: 'TACTICAL_LEAK',
+    title: 'Inovasi Latihan Rondo Berkecepatan Tinggi',
+    condition: 'HIGH_TEAM_MORALE',
+    baseAmplitude: 0.42,
+    harmonyDelta: 4,
+    newsHeadline: 'Tempo Umpan Satu Sentuhan {club} Meningkat Drastis',
+    newsBody: 'Metode latihan rondo bertekanan tinggi yang diterapkan staf pelatih {club} mulai membuahkan ketajaman sirkulasi bola.',
+    socialHandle: '@CoachNotebook',
+    socialPost: 'Video rondo {club} hari ini viral—25 sentuhan tanpa putus dalam ruang sempit!',
+  },
+  {
+    id: 'QEV_027',
+    category: 'TACTICAL_LEAK',
+    title: 'Mata-Mata di Pagar Pusat Latihan',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.48,
+    exposureDelta: 1,
+    moraleDelta: 2,
+    newsHeadline: 'Keamanan Latihan {club} Diperketat Jelang Derbi Panas',
+    newsBody: 'Staf keamanan {club} mengusir sosok mencurigakan di sekitar kompleks latihan menjelang laga derbi akhir pekan.',
+    socialHandle: '@SpygateFootball',
+    socialPost: 'Drama jelang derbi! {club} memperketat penjagaan pusat latihan setelah dugaan aktivitas mata-mata.',
+  },
+  {
+    id: 'QEV_028',
+    category: 'TACTICAL_LEAK',
+    title: 'Klinik Penyelesaian Akhir Pelatih Striker',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.36,
+    ovrTempDelta: 1,
+    newsHeadline: 'Barisan Penyerang {club} Diasah Lewat Latihan Penyelesaian Satu Sentuhan',
+    newsBody: 'Fokus utama {club} pekan ini adalah meminimalkan peluang emas yang terbuang di dalam kotak penalti.',
+    socialHandle: '@StrikerClinic',
+    socialPost: 'Lini depan {club} digembleng habis-habisan untuk menuntaskan peluang 24 karat tanpa ragu.',
+  },
+  {
+    id: 'QEV_029',
+    category: 'TACTICAL_LEAK',
+    title: 'Pertahanan Set-Piece Diperkuat',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.45,
+    harmonyDelta: 4,
+    newsHeadline: '{club} Benahi Organisasi Bola Mati Usai Kebobolan Mudah',
+    newsBody: 'Pelatih {club} mendedikasikan sesi khusus untuk memperbaiki koordinasi penjagaan zonasi saat sepak pojok.',
+    socialHandle: '@TaktikBertahan',
+    socialPost: 'PR utama {club} soal bola mati langsung dibenahi dalam sesi latihan ekstra pekan ini.',
+  },
+  {
+    id: 'QEV_030',
+    category: 'TACTICAL_LEAK',
+    title: 'Variasi Kejutan Disiapkan di Ruang Taktik',
+    condition: 'MID_SEASON_WINDOW',
+    baseAmplitude: 0.5,
+    exposureDelta: -3,
+    harmonyDelta: 3,
+    newsHeadline: '{club} Siapkan Evolusi Taktik Segar Memasuki Paruh Kedua Musim',
+    newsBody: 'Pembaruan pendekatan taktis di paruh musim membuat lawan kembali kesulitan memetakan kekuatan {club}.',
+    socialHandle: '@HalfSeasonReview',
+    socialPost: '{club} melakukan penyegaran taktik di paruh musim! Lawan-lawan wajib waspada kejutan baru.',
+  },
+
+  // --- 4. MEDIS, KEBUGARAN & FISIOLOGI (QEV_031 - QEV_040) ---
+  {
+    id: 'QEV_031',
+    category: 'MEDICAL_FITNESS',
+    title: 'Pemulihan Krioterapi Berjalan Optimal',
+    condition: 'FATIGUED_SQUAD',
+    baseAmplitude: 0.52,
+    staminaDelta: 8,
+    newsHeadline: 'Program Pemulihan Cepat Tim Medis {club} Kembalikan Kebugaran Skuad',
+    newsBody: 'Terapi pemulihan intensif membantu para pemain inti {club} memulihkan kesegaran otot lebih cepat dari jadwal.',
+    socialHandle: '@PhysioRoomID',
+    socialPost: 'Kabar baik buat fans {club}: tingkat kebugaran pemain melonjak tajam berkat protokol pemulihan baru!',
+  },
+  {
+    id: 'QEV_032',
+    category: 'MEDICAL_FITNESS',
+    title: 'Virus Flu Ringan Melanda Ruang Ganti',
+    condition: 'RAINY_OR_WINDY_WEEK',
+    baseAmplitude: 0.45,
+    staminaDelta: -6,
+    moraleDelta: -2,
+    newsHeadline: 'Cuaca Ekstrem Bikin Beberapa Pemain {club} Alami Penurunan Kondisi',
+    newsBody: 'Tim dokter {club} memantau ketat kondisi fisik skuad setelah perubahan suhu mendadak sepanjang pekan.',
+    socialHandle: '@KabarMedisLiga',
+    socialPost: 'Cuaca dingin dan hujan mulai memakan korban—beberapa pemain {club} dilaporkan kurang fit jelang laga.',
+  },
+  {
+    id: 'QEV_033',
+    category: 'MEDICAL_FITNESS',
+    title: 'Ketegangan Otot Ringan saat Sprint Latihan',
+    condition: 'FATIGUED_SQUAD',
+    baseAmplitude: 0.42,
+    injureTargetDays: 1,
+    newsHeadline: '{player} Menepi Sementara Akibat Ketegangan Otot Ringan',
+    newsBody: 'Tim medis {club} memutuskan mengistirahatkan {player} selama satu pertandingan sebagai langkah pencegahan cedera lebih parah.',
+    socialHandle: '@InjuryUpdateID',
+    socialPost: 'Breaking: {player} ({club}) absen 1 laga karena ketegangan otot saat sesi sprint latihan.',
+  },
+  {
+    id: 'QEV_034',
+    category: 'MEDICAL_FITNESS',
+    title: 'Puncak Kebugaran Fisik Musim Ini',
+    condition: 'UNBEATEN_5_PLUS',
+    baseAmplitude: 0.44,
+    staminaDelta: 6,
+    ovrTempDelta: 1,
+    newsHeadline: 'Data GPS Tunjukkan Skuad {club} Berada di Puncak Performa Fisik',
+    newsBody: 'Catatan daya jelajah dan kecepatan sprint pemain {club} mencapai titik tertinggi sepanjang musim.',
+    socialHandle: '@FitnessMetrics',
+    socialPost: 'Mesin diesel {club} sedang panas-panasnya! Angka GPS fisik mereka jadi yang terbaik di liga pekan ini.',
+  },
+  {
+    id: 'QEV_035',
+    category: 'MEDICAL_FITNESS',
+    title: 'Rehabilitasi Bintang Cedera Lebih Cepat',
+    condition: 'INJURY_OR_SUSPENSION_CRISIS',
+    baseAmplitude: 0.48,
+    moraleDelta: 4,
+    staminaDelta: 4,
+    newsHeadline: 'Kabar Gembira di Ruang Perawatan {club} Jelang Akhir Pekan',
+    newsBody: 'Proses pemulihan pemain yang cedera menunjukkan progres positif dan mengangkat semangat seluruh tim {club}.',
+    socialHandle: '@ClubMedical',
+    socialPost: 'Suntikan moral besar bagi {club}! Ruang perawatan mulai kosong dan skuad kembali bugar.',
+  },
+  {
+    id: 'QEV_036',
+    category: 'MEDICAL_FITNESS',
+    title: 'Program Nutrisi & Tidur Terpersonalisasi',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.34,
+    staminaDelta: 5,
+    newsHeadline: '{club} Terapkan Pemantauan Biometrik Tidur untuk Pemain Inti',
+    newsBody: 'Langkah modern departemen performa {club} membantu mengurangi risiko kelelahan otot di babak kedua.',
+    socialHandle: '@ModernCoachID',
+    socialPost: 'Detail kecil yang berdampak besar: {club} optimalkan kualitas tidur pemain demi menjaga stamina 90 menit.',
+  },
+  {
+    id: 'QEV_037',
+    category: 'MEDICAL_FITNESS',
+    title: 'Benturan Keras di Sesi Game Internal',
+    condition: 'HIGH_TEAM_MORALE',
+    baseAmplitude: 0.38,
+    staminaDelta: -4,
+    moraleDelta: -2,
+    newsHeadline: 'Intensitas Latihan {club} Terlalu Panas, Dua Pemain Alami Memar',
+    newsBody: 'Semangat kompetitif yang meluap-luap di latihan {club} membuat tim medis harus turun tangan meredam benturan.',
+    socialHandle: '@TrainingGround',
+    socialPost: 'Latihan {club} berasa final piala! Saking ngototnya, dua pemain sempat dapat perawatan kompres es.',
+  },
+  {
+    id: 'QEV_038',
+    category: 'MEDICAL_FITNESS',
+    title: 'Pemulihan Spesial Pemain Veteran',
+    condition: 'VETERAN_LEADER_IN_SQUAD',
+    baseAmplitude: 0.46,
+    staminaDelta: 7,
+    newsHeadline: 'Jadwal Latihan Khusus Jaga Kesegaran {player} di Usia Matang',
+    newsBody: 'Manajemen beban kerja yang cermat membuat {player} tetap siap tempur selama 90 menit penuh bersama {club}.',
+    socialHandle: '@AgelessStars',
+    socialPost: 'Umur hanyalah angka bagi {player}! Program kebugaran khusus membuatnya tetap bugar membela {club}.',
+  },
+  {
+    id: 'QEV_039',
+    category: 'MEDICAL_FITNESS',
+    title: 'Perjalanan Tandang Melelahkan',
+    condition: 'LATE_SEASON_RUN_IN',
+    baseAmplitude: 0.43,
+    staminaDelta: -5,
+    newsHeadline: 'Keterlambatan Jadwal Perjalanan Ganggu Persiapan {club}',
+    newsBody: 'Kendala logistik perjalanan membuat waktu istirahat skuad {club} berkurang menjelang pertandingan krusial.',
+    socialHandle: '@LigaTravel',
+    socialPost: 'Ujian ekstra buat {club}—perjalanan panjang yang tertunda menguras waktu istirahat pemain.',
+  },
+  {
+    id: 'QEV_040',
+    category: 'MEDICAL_FITNESS',
+    title: 'Tes Ketahanan Fisik Lolos 100%',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.33,
+    staminaDelta: 4,
+    moraleDelta: 2,
+    newsHeadline: 'Seluruh Pemain {club} Lulus Tes Kebugaran Pra-Pertandingan',
+    newsBody: 'Tidak ada keluhan kelelahan berarti di kubu {club} menjelang dimulainya rangkaian laga akhir pekan.',
+    socialHandle: '@FitToPlay',
+    socialPost: 'Lampu hijau dari tim medis {club}: seluruh mesin siap digas penuh pekan ini!',
+  },
+
+  // --- 5. FANATISME SUPORTER & ATMOSFER TRIBUN (QEV_041 - QEV_050) ---
+  {
+    id: 'QEV_041',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Koreografi Tifo Raksasa Sedang Disiapkan',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.58,
+    moraleDelta: 6,
+    harmonyDelta: 4,
+    newsHeadline: 'Kelompok Suporter {club} Siapkan Tifo Spektakuler Penuhi Stadion',
+    newsBody: 'Ribuan pendukung {club} bergotong royong menyiapkan koreografi raksasa untuk mengintimidasi mental lawan sejak menit pertama.',
+    socialHandle: '@UltraCultureID',
+    socialPost: 'Bocoran tifo tribun {club} untuk laga derbi pekan ini bikin merinding! Stadion bakal jadi neraka bagi lawan!',
+  },
+  {
+    id: 'QEV_042',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Spanduk Protes di Depan Pusat Latihan',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.52,
+    moraleDelta: -5,
+    harmonyDelta: -3,
+    newsHeadline: 'Suporter Garis Keras {club} Pasang Spanduk Tuntut Evaluasi',
+    newsBody: 'Kekecewaan atas rentetan hasil minor memicu gelombang kritik terbuka dari basis pendukung setia {club}.',
+    socialHandle: '@TribunUtara',
+    socialPost: 'Suasana memanas di gerbang latihan {club}! Spanduk tuntutan bangkit terbentang pagi ini.',
+  },
+  {
+    id: 'QEV_043',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Tiket Laga Kandang Ludes dalam 15 Menit',
+    condition: 'HIGH_FANATICISM',
+    baseAmplitude: 0.48,
+    moraleDelta: 4,
+    newsHeadline: 'Antusiasme Membludak, Stadion {club} Dipastikan Penuh Sesak',
+    newsBody: 'Seluruh tiket pertandingan {club} terjual habis dalam waktu singkat menandai dukungan fanatik luar biasa musim ini.',
+    socialHandle: '@BoxOfficeLiga',
+    socialPost: 'SOLD OUT dalam 15 menit! Atmosfer stadion {club} akhir pekan ini dipastikan pecah!',
+  },
+  {
+    id: 'QEV_044',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Aksi Boikot 15 Menit Awal Tribun',
+    condition: 'PHILOSOPHY_CLASH',
+    baseAmplitude: 0.47,
+    moraleDelta: -4,
+    harmonyDelta: -4,
+    newsHeadline: 'Kelompok Fans {club} Ancam Aksi Diam Protes Gaya Bermain Pragmatis',
+    newsBody: 'Suporter tradisional {club} menyuarakan ketidakpuasan terhadap pendekatan permainan yang dinilai mengkhianati filosofi klub.',
+    socialHandle: '@CurvaVoice',
+    socialPost: 'Fans {club} mulai bersuara keras: "Kami ingin sepak bola sesuai jati diri klub, bukan permainan membosankan!"',
+  },
+  {
+    id: 'QEV_045',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Ribuan Suporter Padati Sesi Latihan Terbuka',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.5,
+    moraleDelta: 5,
+    harmonyDelta: 3,
+    newsHeadline: 'Lautan Manusia Iringi Persiapan {club} dalam Perburuan Gelar',
+    newsBody: 'Nyanyian dan suar menyala di sesi latihan terbuka {club} sebagai bentuk dukungan penuh menuju tangga juara.',
+    socialHandle: '@FanzoneEropa',
+    socialPost: 'Gila! 10.000 suporter hadir cuma buat nonton sesi latihan {club}! Energi juara benar-benar menyala!',
+  },
+  {
+    id: 'QEV_046',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Chant Khusus untuk Pahlawan Pekan Lalu',
+    condition: 'WINNING_STREAK_3_PLUS',
+    baseAmplitude: 0.44,
+    moraleDelta: 4,
+    ovrTempDelta: 1,
+    newsHeadline: 'Lagu Pujian untuk {player} Menggema di Kalangan Fans {club}',
+    newsBody: 'Performa gemilang {player} membuatnya kini memiliki chant khusus yang dinyanyikan ribuan pendukung {club}.',
+    socialHandle: '@ChantArchive',
+    socialPost: 'Ketika namamu dinyanyikan seisi stadion, kepercayaan diri otomatis naik berlipat. {player} kini jadi idola baru {club}!',
+  },
+  {
+    id: 'QEV_047',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Konvoi Suporter Tandang Lintas Kota',
+    condition: 'HIGH_FANATICISM',
+    baseAmplitude: 0.42,
+    moraleDelta: 3,
+    newsHeadline: 'Ribuan Pendukung {club} Siap Birukan Sektor Tandang Pekan Ini',
+    newsBody: 'Kuota tiket tandang {club} ludes terjual demi mengawal tim kesayangan bertarung di markas lawan.',
+    socialHandle: '@AwayDaysID',
+    socialPost: 'Away days tanpa henti! Sektor tamu bakal bergemuruh oleh nyanyian fans {club} sepanjang 90 menit.',
+  },
+  {
+    id: 'QEV_048',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Kritik Tajam Terhadap Efektivitas Lini Depan',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.34,
+    moraleDelta: -2,
+    newsHeadline: 'Forum Pendukung {club} Soroti Banyaknya Peluang Terbuang',
+    newsBody: 'Para pengamat dan suporter {club} berharap barisan penyerang tampil lebih klinis di depan gawang.',
+    socialHandle: '@ForumFansID',
+    socialPost: 'Permainan {club} sudah enak ditonton, tinggal penyelesaian akhirnya yang bikin fans senam jantung tiap pekan.',
+  },
+  {
+    id: 'QEV_049',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Aksi Solidaritas Sosial Klub & Suporter',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.43,
+    moraleDelta: 4,
+    harmonyDelta: 3,
+    newsHeadline: 'Pemain & Suporter {club} Bersatu dalam Kegiatan Amal Kota',
+    newsBody: 'Kedekatan emosional antara skuad {club} dan komunitas kota semakin mempererat ikatan identitas klub.',
+    socialHandle: '@MoreThanFootball',
+    socialPost: 'Inilah makna klub sepak bola sejati. Pemain dan fans {club} turun bersama membantu masyarakat lokal.',
+  },
+  {
+    id: 'QEV_050',
+    category: 'SUPPORTER_ULTRA',
+    title: 'Peringatan Denda Tribun dari Operator Liga',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.41,
+    moraleDelta: -2,
+    newsHeadline: '{club} Terima Peringatan Keras Terkait Penggunaan Suar di Tribun',
+    newsBody: 'Operator kompetisi mengingatkan klub dan kelompok suporter agar menjaga ketertiban selama pekan derbi berlangsung.',
+    socialHandle: '@KomdisLiga',
+    socialPost: 'Atmosfer panas boleh, tapi operator liga resmi melayangkan peringatan denda ke {club} soal penyalaan flare.',
+  },
+
+  // --- 6. DEWAN DIREKSI, MEDIA & TEKANAN PUBLIK (QEV_051 - QEV_060) ---
+  {
+    id: 'QEV_051',
+    category: 'BOARD_MEDIA',
+    title: 'Mosi Kepercayaan Penuh Dewan Direksi',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.5,
+    moraleDelta: 5,
+    harmonyDelta: 4,
+    newsHeadline: 'Presiden {club} Puji Komitmen Manajer Menjaga Filosofi Klub',
+    newsBody: 'Dewan direksi {club} menyatakan kepuasan penuh atas arah permainan yang selaras dengan warisan sejarah klub.',
+    socialHandle: '@BoardroomNews',
+    socialPost: 'Dukungan penuh dari petinggi {club}! Manajer dipuji karena sukses menjaga kemurnian filosofi permainan tim.',
+  },
+  {
+    id: 'QEV_052',
+    category: 'BOARD_MEDIA',
+    title: 'Rapat Evaluasi Darurat Petinggi Klub',
+    condition: 'RELEGATION_PRESSURE',
+    baseAmplitude: 0.55,
+    moraleDelta: -5,
+    harmonyDelta: -3,
+    newsHeadline: 'Posisi Klasemen Kritis, Direksi {club} Tuntut Kebangkitan Segera',
+    newsBody: 'Petinggi {club} memanggil staf pelatih untuk mengevaluasi merosotnya posisi tim di tabel klasemen.',
+    socialHandle: '@KrisisKlub',
+    socialPost: 'Lampu merah menyala di ruang direksi {club}! Posisi klasemen yang melorot memicu rapat darurat pagi ini.',
+  },
+  {
+    id: 'QEV_053',
+    category: 'BOARD_MEDIA',
+    title: 'Konferensi Pers Panas Manajer',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.48,
+    moraleDelta: 3,
+    newsHeadline: 'Pernyataan Tegas Manajer {club} Panaskan Suhu Jelang Derbi',
+    newsBody: 'Dalam sesi jumpa pers pra-laga, manajer {club} melontarkan kalimat berapi-api yang langsung menjadi tajuk utama media nasional.',
+    socialHandle: '@PressConLive',
+    socialPost: 'Kutipan ikonik baru lahir di ruang konferensi pers {club}! Tensi jelang laga langsung naik dua kali lipat!',
+  },
+  {
+    id: 'QEV_054',
+    category: 'BOARD_MEDIA',
+    title: 'Sorotan Kolom Analisis Media Nasional',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.45,
+    moraleDelta: 3,
+    ovrTempDelta: 1,
+    newsHeadline: 'Media Nasional Sebut {club} Kandidat Kuat Juara Musim Ini',
+    newsBody: 'Konsistensi performa di papan atas membuat {club} kini menjadi pusat perhatian utama seluruh analis sepak bola.',
+    socialHandle: '@KoranOlahraga',
+    socialPost: 'Tajuk utama pagi ini: {club} tidak lagi sekadar kuda hitam, mereka penantang gelar yang sesungguhnya!',
+  },
+  {
+    id: 'QEV_055',
+    category: 'BOARD_MEDIA',
+    title: 'Rumor Pergantian Pelatih Berhembus',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.49,
+    moraleDelta: -4,
+    harmonyDelta: -4,
+    newsHeadline: 'Media Spekulasi Masa Depan Kursi Kepelatihan {club}',
+    newsBody: 'Beberapa media mulai mengaitkan nama pelatih lain dengan kursi panas {club} setelah rangkaian hasil mengecewakan.',
+    socialHandle: '@SackRaceID',
+    socialPost: 'Rumors beredar kencang di sekitar {club}. Hanya kemenangan di laga berikutnya yang bisa membungkam spekulasi!',
+  },
+  {
+    id: 'QEV_056',
+    category: 'BOARD_MEDIA',
+    title: 'Dokumenter Eksklusif di Balik Layar Klub',
+    condition: 'HIGH_TEAM_MORALE',
+    baseAmplitude: 0.38,
+    moraleDelta: 3,
+    newsHeadline: 'Rilis Dokumenter Perjalanan {club} Dapat Respons Positif Publik',
+    newsBody: 'Cuplikan kerja keras pemain {club} di balik layar meningkatkan citra positif dan kebanggaan skuad.',
+    socialHandle: '@FootballDocs',
+    socialPost: 'Baru nonton cuplikan di balik layar {club}—mentalitas kerja keras tim ini patut diacungi jempol.',
+  },
+  {
+    id: 'QEV_057',
+    category: 'BOARD_MEDIA',
+    title: 'Bonus Prestasi Tambahan dari Presiden Klub',
+    condition: 'LATE_SEASON_RUN_IN',
+    baseAmplitude: 0.52,
+    moraleDelta: 6,
+    newsHeadline: 'Presiden {club} Janjikan Bonus Besar untuk Sapu Bersih Laga Sisa',
+    newsBody: 'Manajemen {club} menyiapkan insentif khusus demi memacu motivasi maksimal di fase penentuan musim.',
+    socialHandle: '@InsiderLiga',
+    socialPost: 'Suntikan motivasi ekstra! Presiden {club} menjanjikan bonus spesial jika target poin pekan ini tercapai.',
+  },
+  {
+    id: 'QEV_058',
+    category: 'BOARD_MEDIA',
+    title: 'Debat Pundit TV Soal Kualitas Skuad',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.33,
+    moraleDelta: 2,
+    newsHeadline: 'Skuad {club} Termotivasi Bungkam Kritik Pedas Pundit Televisi',
+    newsBody: 'Komentar meremehkan dari mantan pemain di layar kaca justru menjadi bahan bakar motivasi di ruang ganti {club}.',
+    socialHandle: '@PunditWatch',
+    socialPost: 'Artikel kritik pundit TV kabarnya ditempel di papan ruang ganti {club} sebagai motivasi tambahan!',
+  },
+  {
+    id: 'QEV_059',
+    category: 'BOARD_MEDIA',
+    title: 'Kunjungan Sponsor Utama ke Pusat Latihan',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.32,
+    harmonyDelta: 2,
+    newsHeadline: 'Mitra Utama Tegaskan Komitmen Dukungan Jangka Panjang untuk {club}',
+    newsBody: 'Stabilitas dukungan komersial menjaga ketenangan operasional {club} sepanjang kompetisi.',
+    socialHandle: '@BizFootball',
+    socialPost: 'Stabilitas di luar lapangan terjaga: sponsor utama {club} resmi memperpanjang dukungan penuh.',
+  },
+  {
+    id: 'QEV_060',
+    category: 'BOARD_MEDIA',
+    title: 'Tekanan Jadwal Siaran Prime Time',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.4,
+    moraleDelta: 2,
+    newsHeadline: 'Laga {club} Ditetapkan sebagai Pertandingan Utama Siaran Pekan Ini',
+    newsBody: 'Sorotan jutaan pemirsa akan tertuju langsung pada duel krusial yang dilakoni {club} akhir pekan ini.',
+    socialHandle: '@PrimeTimeBola',
+    socialPost: 'Semua mata tertuju ke laga {club} pekan ini! Panggung utama sudah siap.',
+  },
+
+  // --- 7. WASIT, KOMITE DISIPLIN & REGULASI (QEV_061 - QEV_070) ---
+  {
+    id: 'QEV_061',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Penunjukan Wasit Tegas Minim Kompromi',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.52,
+    moraleDelta: -1,
+    newsHeadline: 'Wasit Berpengalaman Namun Tegas Ditunjuk Pimpin Laga {club}',
+    newsBody: 'Operator liga menugaskan pengadil lapangan yang dikenal sangat royal mengeluarkan kartu demi mengendalikan laga panas.',
+    socialHandle: '@RefWatchID',
+    socialPost: 'Hati-hati tekel telat! Wasit yang memimpin laga {club} pekan ini punya rata-rata 5,4 kartu kuning per laga.',
+  },
+  {
+    id: 'QEV_062',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Banding Kartu Ditolak Komite Disiplin',
+    condition: 'INJURY_OR_SUSPENSION_CRISIS',
+    baseAmplitude: 0.44,
+    moraleDelta: -3,
+    newsHeadline: 'Komite Disiplin Tolak Permohonan Pengurangan Sanksi {club}',
+    newsBody: 'Upaya hukum {club} untuk meringankan hukuman disiplin pemainnya resmi kandas.',
+    socialHandle: '@KomdisUpdate',
+    socialPost: 'Resmi: banding {club} ditolak mentah-mentah oleh Komite Disiplin liga.',
+  },
+  {
+    id: 'QEV_063',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Sanksi Tambahan Akibat Komentar Pedas',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.41,
+    suspendTarget: true,
+    moraleDelta: -3,
+    newsHeadline: '{player} Dijatuhi Skorsing 1 Laga Akibat Komentar Pasca-Pertandingan',
+    newsBody: 'Komite disiplin menjatuhkan larangan bertanding satu laga kepada {player} karena dianggap mengkritik integritas wasit.',
+    socialHandle: '@DisiplinLiga',
+    socialPost: 'Apes beruntun bagi {club}! {player} resmi kena skorsing 1 laga gara-gara komentar pedasnya.',
+  },
+  {
+    id: 'QEV_064',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Penghargaan Tim Paling Sportif Bulan Ini',
+    condition: 'HIGH_TEAM_MORALE',
+    baseAmplitude: 0.38,
+    harmonyDelta: 3,
+    moraleDelta: 3,
+    newsHeadline: '{club} Puncaki Klasemen Fair Play Berkat Disiplin Tekel Bersih',
+    newsBody: 'Catatan minim kartu dan penghormatan terhadap perangkat pertandingan membuat {club} menuai apresiasi liga.',
+    socialHandle: '@FairPlayWatch',
+    socialPost: 'Main keras tapi tetap bersih! {club} puncaki klasemen Fair Play bulan ini.',
+  },
+  {
+    id: 'QEV_065',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Klarifikasi Resmi VAR atas Insiden Pekan Lalu',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.35,
+    moraleDelta: 2,
+    newsHeadline: 'Panel VAR Akui Kekeliruan Keputusan yang Merugikan {club}',
+    newsBody: 'Badan perwasitan menyampaikan evaluasi resmi terkait insiden penalti/offside yang melibatkan {club} pekan sebelumnya.',
+    socialHandle: '@VARCheckID',
+    socialPost: 'Terlambat tapi diakui: panel wasit menyatakan keputusan VAR pekan lalu memang merugikan {club}.',
+  },
+  {
+    id: 'QEV_066',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Latihan Simulasi Disiplin Kotak Penalti',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.34,
+    harmonyDelta: 3,
+    newsHeadline: 'Bek {club} Dilatih Hindari Pelanggaran Ceroboh di Kotak Terlarang',
+    newsBody: 'Staf pelatih {club} menekankan posisi tangan dan ketenangan tekel untuk menghindari hukuman penalti VAR.',
+    socialHandle: '@DefenderLab',
+    socialPost: 'Antisipasi VAR ketat: para bek {club} berlatih bertahan dengan tangan di belakang punggung.',
+  },
+  {
+    id: 'QEV_067',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Peringatan Akumulasi Kartu untuk Pilar Inti',
+    condition: 'LATE_SEASON_RUN_IN',
+    baseAmplitude: 0.42,
+    moraleDelta: -1,
+    newsHeadline: 'Beberapa Pemain Kunci {club} Berada di Ambang Skorsing Akumulasi',
+    newsBody: 'Satu kartu kuning lagi akan membuat pemain andalan {club} absen pada laga krusial berikutnya.',
+    socialHandle: '@StatKartu',
+    socialPost: 'Main di atas tali tipis! Pilar {club} wajib ekstra hati-hati agar tidak kena akumulasi kartu.',
+  },
+  {
+    id: 'QEV_068',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Briefing Aturan Baru Offside & Handball',
+    condition: 'MID_SEASON_WINDOW',
+    baseAmplitude: 0.36,
+    harmonyDelta: 2,
+    newsHeadline: 'Ofisial Liga Gelar Sosialisasi Teknis di Markas {club}',
+    newsBody: 'Para pemain {club} mendapat pembaruan detail interpretasi aturan pertandingan untuk putaran kedua.',
+    socialHandle: '@LawsOfTheGame',
+    socialPost: 'Skuad {club} dapat penyegaran aturan teknis langsung dari perwakilan komite wasit hari ini.',
+  },
+  {
+    id: 'QEV_069',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Denda Keterlambatan Kick-Off Babak Kedua',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.31,
+    moraleDelta: -1,
+    newsHeadline: '{club} Dapat Teguran Administratif Akibat Terlambat Masuk Lapangan',
+    newsBody: 'Diskusi taktik terlalu panjang saat turun minum membuat {club} mendapat peringatan resmi dari pengawas pertandingan.',
+    socialHandle: '@MatchdayAdmin',
+    socialPost: 'Saking seriusnya briefing taktik di ruang ganti, {club} kena teguran telat keluar lorong babak kedua.',
+  },
+  {
+    id: 'QEV_070',
+    category: 'DISCIPLINE_REFEREE',
+    title: 'Kapten Dipuji Karena Meredam Kericuhan',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.44,
+    harmonyDelta: 4,
+    moraleDelta: 3,
+    newsHeadline: 'Kepemimpinan {captain} Selamatkan {club} dari Hujan Kartu',
+    newsBody: 'Sikap dewasa {captain} menenangkan rekan-rekannya di tengah provokasi lawan mendapat pujian luas.',
+    socialHandle: '@Captain armband',
+    socialPost: 'Inilah guna punya kapten berkelas: {captain} sukses mencegah pemain {club} terpancing emosi!',
+  },
+
+  // --- 8. PERANG URAT SYARAF & RIVALITAS (QEV_071 - QEV_080) ---
+  {
+    id: 'QEV_071',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Perang Urat Syaraf Jelang Laga Klasik',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.56,
+    moraleDelta: 4,
+    harmonyDelta: 2,
+    newsHeadline: 'Kubu Rival Lempar Psywar, {club} Balas dengan Latihan Tertutup Intens',
+    newsBody: 'Pernyataan meremehkan dari kubu lawan justru menyulut api motivasi di seluruh penjuru markas {club}.',
+    socialHandle: '@MindGamesFC',
+    socialPost: 'Psywar sudah dimulai! Kubu lawan mancing emosi, tapi skuad {club} merespons dengan tatapan tajam di latihan!',
+  },
+  {
+    id: 'QEV_072',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Reuni Emosional Mantan Pemain',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.4,
+    moraleDelta: 3,
+    ovrTempDelta: 1,
+    newsHeadline: 'Sorotan Khusus Mengarah pada {player} Jelang Hadapi Mantan Klub',
+    newsBody: 'Motivasi pembuktian diri menyelimuti {player} yang siap menghadapi tim yang pernah membesarkan namanya.',
+    socialHandle: '@ReunionWatch',
+    socialPost: 'Hukum mantan selalu mengintai! {player} terlihat ekstra bersemangat jelang duel kontra bekas klubnya.',
+  },
+  {
+    id: 'QEV_073',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Kegelisahan Rival Menguntungkan Posisi',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.45,
+    moraleDelta: 4,
+    newsHeadline: 'Pesaing Papan Atas Terpeleset, Peluang {club} Terbuka Lebar',
+    newsBody: 'Kabar tersandungnya rival langsung di klasemen menjadi suntikan energi positif bagi skuad {club}.',
+    socialHandle: '@TitleRaceID',
+    socialPost: 'Pintu terbuka lebar! Rival terpeleset, kini bola sepenuhnya berada di kaki {club}!',
+  },
+  {
+    id: 'QEV_074',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Tekanan Mental Kejar-Kejaran Zona Degradasi',
+    condition: 'RELEGATION_PRESSURE',
+    baseAmplitude: 0.5,
+    moraleDelta: -4,
+    newsHeadline: 'Kemenangan Tim Pesaing Bawah Perketat Tekanan di Kubu {club}',
+    newsBody: 'Margin poin yang menipis membuat setiap pertandingan bagi {club} kini terasa seperti laga hidup-mati.',
+    socialHandle: '@SurvivalBattle',
+    socialPost: 'Papan bawah memanas! {club} wajib mendulang poin pekan ini jika tak ingin makin terbenam.',
+  },
+  {
+    id: 'QEV_075',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Pujian Tak Terduga dari Pelatih Lawan',
+    condition: 'UNBEATEN_5_PLUS',
+    baseAmplitude: 0.41,
+    moraleDelta: 2,
+    newsHeadline: 'Pelatih Lawan Sebut {club} Tim Paling Sulit Dikalahkan Saat Ini',
+    newsBody: 'Pengakuan terbuka dari kubu lawan menegaskan wibawa taktis yang telah dibangun {club}.',
+    socialHandle: '@RespectTheGame',
+    socialPost: 'Bahkan pelatih lawan pun angkat topi melihat konsistensi {club} dalam beberapa pekan terakhir.',
+  },
+  {
+    id: 'QEV_076',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Provokasi Media Sosial Akun Resmi Rival',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.49,
+    moraleDelta: 3,
+    newsHeadline: 'Unggahan Sindiran Akun Rival Bikin Skuad {club} Geram',
+    newsBody: 'Video kompilasi pertemuan lama yang diunggah akun lawan menjadi bahan bakar tambahan bagi para pemain {club}.',
+    socialHandle: '@AdminPerang',
+    socialPost: 'Admin medsos rival mulai mancing keributan! Pemain {club} kabarnya sudah screenshot unggahan tersebut!',
+  },
+  {
+    id: 'QEV_077',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Duel Adu Gengsi Dua Top Skor',
+    condition: 'TOP_4_CONTENDER',
+    baseAmplitude: 0.43,
+    ovrTempDelta: 1,
+    newsHeadline: 'Penyerang Utama {club} Bertekad Menangkan Duel Ketajaman Pekan Ini',
+    newsBody: 'Persaingan memburu Sepatu Emas memacu ketajaman lini depan {club} menjelang bentrokan besar.',
+    socialHandle: '@GoldenBootRace',
+    socialPost: 'Panggung adu tajam striker terbaik liga! Penyerang {club} dalam mode berburu gol penuh.',
+  },
+  {
+    id: 'QEV_078',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Bayang-Bayang Kekalahan Telak Masa Lalu',
+    condition: 'LOSING_STREAK_2_PLUS',
+    baseAmplitude: 0.44,
+    moraleDelta: -3,
+    harmonyDelta: -2,
+    newsHeadline: 'Media Ungkit Kembali Rekor Buruk {club} Jelang Laga Tandang',
+    newsBody: 'Narasi negatif sejarah pertemuan sempat membayangi persiapan mental skuad {club}.',
+    socialHandle: '@StatistikKelam',
+    socialPost: 'Media kembali mengungkit catatan tandang buruk {club}. Saatnya mematahkan kutukan atau kembali terpuruk?',
+  },
+  {
+    id: 'QEV_079',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Solidaritas Tim Hadapi Kritik Eksternal',
+    condition: 'LOW_TEAM_MORALE',
+    baseAmplitude: 0.47,
+    harmonyDelta: 5,
+    moraleDelta: 4,
+    newsHeadline: 'Mentalitas "Kami Melawan Dunia" Satukan Skuad {club}',
+    newsBody: 'Serangan bertubi-tubi dari pengamat luar justru membuat ruang ganti {club} merapatkan barisan.',
+    socialHandle: '@UsAgainstTheWorld',
+    socialPost: 'Hati-hati kalau {club} sudah masuk mode "kami melawan dunia"—biasanya tim seperti ini meledak di lapangan!',
+  },
+  {
+    id: 'QEV_080',
+    category: 'RIVAL_MINDGAMES',
+    title: 'Fokus Dingin Tanpa Terpancing Provokasi',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.46,
+    harmonyDelta: 4,
+    moraleDelta: 3,
+    newsHeadline: '{club} Tunjukkan Ketenangan Kelas Atas di Tengah Panasnya Persaingan',
+    newsBody: 'Alih-alih meladeni perang komentar, {club} memusatkan seluruh energi pada presisi permainan.',
+    socialHandle: '@CalmAndClinical',
+    socialPost: 'Tidak banyak bicara di media, tapi eksekusi di lapangan latihan {club} terlihat sangat mematikan.',
+  },
+
+  // --- 9. CUACA EKSTREM, RUMPUT & LOGISTIK (QEV_081 - QEV_090) ---
+  {
+    id: 'QEV_081',
+    category: 'WEATHER_PITCH',
+    title: 'Badai Hujan Guyur Stadion Sepanjang Pekan',
+    condition: 'RAINY_OR_WINDY_WEEK',
+    baseAmplitude: 0.52,
+    staminaDelta: -3,
+    newsHeadline: 'Curah Hujan Tinggi Uji Drainase Stadion Jelang Laga {club}',
+    newsBody: 'Permukaan lapangan yang berat dan licin diprediksi menguras tenaga ekstra serta menguji kontrol bola pemain {club}.',
+    socialHandle: '@CuacaStadion',
+    socialPost: 'Siapkan sepatu pul besi! Hujan deras mengguyur kota dan bakal bikin duel fisik laga {club} makin brutal.',
+  },
+  {
+    id: 'QEV_082',
+    category: 'WEATHER_PITCH',
+    title: 'Peremajaan Karpet Rumput Stadion',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.44,
+    harmonyDelta: 4,
+    newsHeadline: 'Kualitas Rumput Stadion {club} Dipuji Terbaik di Kompetisi',
+    newsBody: 'Perawatan agronomi modern membuat aliran umpan pendek {club} meluncur mulus tanpa pantulan liar.',
+    socialHandle: '@GroundsmanID',
+    socialPost: 'Rumput stadion {club} sudah kayak meja biliar! Ideal banget buat permainan umpan cepat satu-dua sentuhan.',
+  },
+  {
+    id: 'QEV_083',
+    category: 'WEATHER_PITCH',
+    title: 'Angin Kencang Ganggu Latihan Bola Mati',
+    condition: 'RAINY_OR_WINDY_WEEK',
+    baseAmplitude: 0.43,
+    harmonyDelta: -2,
+    newsHeadline: 'Hembusan Angin Kencang Paksa {club} Ubah Menu Latihan',
+    newsBody: 'Arah angin yang berubah-ubah menyulitkan akurasi umpan lambung jauh dalam persiapan {club}.',
+    socialHandle: '@MeteoSport',
+    socialPost: 'Angin kencang di kompleks latihan {club} bikin bola melengkung tak terduga. Tendangan gawang bakal jadi ujian!',
+  },
+  {
+    id: 'QEV_084',
+    category: 'WEATHER_PITCH',
+    title: 'Lapangan Tandang Berlumpur & Tidak Rata',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.35,
+    staminaDelta: -4,
+    newsHeadline: 'Kondisi Lapangan Berat Menanti {club} di Laga Tandang Pekan Ini',
+    newsBody: 'Permukaan rumput yang kurang ideal berpotensi menghambat permainan teknis cepat milik {club}.',
+    socialHandle: '@PitchReport',
+    socialPost: 'Ujian mental dan fisik: {club} harus bertarung di lapangan berat yang menuntut duel udara dan kerja keras.',
+  },
+  {
+    id: 'QEV_085',
+    category: 'WEATHER_PITCH',
+    title: 'Gelombang Panas & Kelembapan Tinggi',
+    condition: 'FATIGUED_SQUAD',
+    baseAmplitude: 0.46,
+    staminaDelta: -6,
+    newsHeadline: 'Suhu Lembap Tinggi Jadi Tantangan Ekstra Stamina Skuad {club}',
+    newsBody: 'Tim nutrisi {club} menyiapkan protokol hidrasi khusus untuk mencegah kram di 20 menit terakhir.',
+    socialHandle: '@HydrationLab',
+    socialPost: 'Kelembapan udara tinggi pekan ini bakal menguji kedalaman bangku cadangan {club} di babak kedua.',
+  },
+  {
+    id: 'QEV_086',
+    category: 'WEATHER_PITCH',
+    title: 'Adaptasi Sepatu & Bola Resmi Baru',
+    condition: 'MID_SEASON_WINDOW',
+    baseAmplitude: 0.38,
+    ovrTempDelta: 1,
+    newsHeadline: 'Penyerang {club} Cepat Beradaptasi dengan Bola Edisi Musim Dingin',
+    newsBody: 'Sesi uji tembakan jarak jauh menunjukkan akurasi tinggi dari para eksekutor {club}.',
+    socialHandle: '@GearFootball',
+    socialPost: 'Bola edisi baru liga langsung klop dengan kaki-kaki penembak jarak jauh {club}!',
+  },
+  {
+    id: 'QEV_087',
+    category: 'WEATHER_PITCH',
+    title: 'Lampu Sorot Malam Bangkitkan Magis Stadion',
+    condition: 'HIGH_FANATICISM',
+    baseAmplitude: 0.45,
+    moraleDelta: 4,
+    newsHeadline: 'Pertandingan Malam di Bawah Sorot Lampu Selalu Bawa Energi Ekstra bagi {club}',
+    newsBody: 'Atmosfer laga malam menciptakan resonansi suara tribun yang melipatgandakan semangat juang pemain {club}.',
+    socialHandle: '@NightGameMagic',
+    socialPost: 'Lampu sorot stadion + tribun penuh = magis sepak bola malam hari bersama {club}!',
+  },
+  {
+    id: 'QEV_088',
+    category: 'WEATHER_PITCH',
+    title: 'Pemeliharaan Sistem Pemanas Bawah Tanah',
+    condition: 'RAINY_OR_WINDY_WEEK',
+    baseAmplitude: 0.36,
+    staminaDelta: 3,
+    newsHeadline: 'Teknologi Lapangan {club} Jaga Permukaan Tetap Empuk di Tengah Cuaca Dingin',
+    newsBody: 'Fasilitas modern stadion mengurangi beban benturan sendi pemain {club} selama pekan cuaca buruk.',
+    socialHandle: '@StadiumTech',
+    socialPost: 'Fasilitas kelas dunia: pemanas bawah rumput {club} menjaga lapangan tetap prima meski cuaca ekstrem.',
+  },
+  {
+    id: 'QEV_089',
+    category: 'WEATHER_PITCH',
+    title: 'Gangguan Lalu Lintas Bus Tim Menuju Stadion',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.42,
+    staminaDelta: -2,
+    moraleDelta: -2,
+    newsHeadline: 'Kemacetan Padat Sempat Hambat Kedatangan Bus Skuad {club}',
+    newsBody: 'Waktu pemanasan pra-pertandingan {club} sedikit terpangkas akibat padatnya arus suporter di sekitar stadion.',
+    socialHandle: '@MatchdayLive',
+    socialPost: 'Bus tim {club} sempat tertahan kerumunan suporter di jalan menuju stadion—pemanasan jadi serba cepat!',
+  },
+  {
+    id: 'QEV_090',
+    category: 'WEATHER_PITCH',
+    title: 'Cuaca Cerah Sempurna Akhir Pekan',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.32,
+    moraleDelta: 2,
+    harmonyDelta: 2,
+    newsHeadline: 'Langit Cerah dan Suhu Ideal Sambut Laga {club} Pekan Ini',
+    newsBody: 'Kondisi cuaca bersahabat menjanjikan pertandingan bertempo tinggi dengan kualitas teknis maksimal.',
+    socialHandle: '@WeekendKickoff',
+    socialPost: 'Cuaca sempurna untuk sepak bola indah! Tidak ada alasan bagi {club} untuk tidak tampil habis-habisan.',
+  },
+
+  // --- 10. MOMEN LANGKA & DINAMIKA SEPAK BOLA (QEV_091 - QEV_100) ---
+  {
+    id: 'QEV_091',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Sinergi Telepati Duet Lini Tengah',
+    condition: 'UNBEATEN_5_PLUS',
+    baseAmplitude: 0.46,
+    harmonyDelta: 7,
+    ovrTempDelta: 1,
+    newsHeadline: 'Telepati Lini Tengah {club} Jadi Fenomena Paling Dibahas Pekan Ini',
+    newsBody: 'Koneksi tanpa melihat antar-gelandang {club} menciptakan aliran umpan yang nyaris mustahil dipotong lawan.',
+    socialHandle: '@TaktikLigaID',
+    socialPost: 'Bukan sekadar taktik, gelandang {club} seperti terhubung lewat telepati murni! Umpan satu sentuhannya tidak masuk akal!',
+  },
+  {
+    id: 'QEV_092',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Hilang Ritme Usai Jeda Internasional',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.36,
+    harmonyDelta: -5,
+    staminaDelta: -4,
+    newsHeadline: 'Ritme Permainan {club} Terlihat Terputus Usai Pemain Kembali dari Tugas Negara',
+    newsBody: 'Perbedaan skema bermain di tim nasional sempat mengaburkan otomatisasi posisi para pemain {club}.',
+    socialHandle: '@FIFA_VirusWatch',
+    socialPost: 'Efek jeda internasional menghantam {club}: pemain pulang dalam kondisi lelah dan ritme tim sempat buyar.',
+  },
+  {
+    id: 'QEV_093',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Momen Keajaiban Tak Terduga di Sesi Bola Mati',
+    condition: 'LATE_SEASON_RUN_IN',
+    baseAmplitude: 0.45,
+    ovrTempDelta: 2,
+    moraleDelta: 4,
+    newsHeadline: 'Inspirasi Taktis Mendadak Bangkitkan Ketajaman {club}',
+    newsBody: 'Sebuah variasi serangan tak terduga yang lahir spontan di latihan membuat seluruh skuad {club} tersenyum penuh percaya diri.',
+    socialHandle: '@MagicMomentsFC',
+    socialPost: 'Ada aura magis di pusat latihan {club} menjelang fase penentuan gelar!',
+  },
+  {
+    id: 'QEV_094',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Krisis Kepercayaan Diri Striker Utama',
+    condition: 'LOW_TEAM_MORALE',
+    baseAmplitude: 0.44,
+    ovrTempDelta: -2,
+    moraleDelta: -4,
+    newsHeadline: 'Paceklik Gol Mulai Menghantui Ketajaman {player} di {club}',
+    newsBody: 'Setiap peluang yang gagal dikonversi membuat {player} tampak semakin terbebani di depan gawang.',
+    socialHandle: '@StrikerWatch',
+    socialPost: 'Gawang seperti mengecil di mata {player} ({club}). Butuh satu gol saja untuk memecah kebuntuan mentalnya!',
+  },
+  {
+    id: 'QEV_095',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Kebangkitan Fenomenal Pemain Terpinggirkan',
+    condition: 'INJURY_OR_SUSPENSION_CRISIS',
+    baseAmplitude: 0.48,
+    ovrTempDelta: 2,
+    moraleDelta: 6,
+    newsHeadline: '{player} Siap Bayar Kepercayaan Usai Lama Menanti Kesempatan di {club}',
+    newsBody: 'Kesempatan tampil akibat absennya pemain inti disambut {player} dengan performa eksplosif di sesi latihan.',
+    socialHandle: '@RedemptionArc',
+    socialPost: 'Jangan pernah remehkan pemain yang lapar pembuktian! {player} siap menggila bersama {club} pekan ini!',
+  },
+  {
+    id: 'QEV_096',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Sinkronisasi Total Filosofi & Generasi Baru',
+    condition: 'PURE_CLUB_DNA',
+    baseAmplitude: 0.47,
+    harmonyDelta: 6,
+    moraleDelta: 5,
+    newsHeadline: '{club} Capai Harmoni Tertinggi antara Identitas Sejarah dan Taktik Modern',
+    newsBody: 'Pengamat sepak bola Eropa menyebut {club} sebagai contoh ideal bagaimana DNA klub dihidupkan secara modern.',
+    socialHandle: '@TotalFootballLab',
+    socialPost: '100% selaras! {club} memadukan warisan sejarah dengan intensitas modern tanpa celah.',
+  },
+  {
+    id: 'QEV_097',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Kutukan Tiang Gawang di Latihan Penyelesaian',
+    condition: 'ANY_WEEK',
+    baseAmplitude: 0.31,
+    moraleDelta: -2,
+    newsHeadline: 'Sesi Latihan Tembakan {club} Diwarnai Tujuh Kali Bola Membentur Tiang',
+    newsBody: 'Para pemain {club} hanya bisa tertawa getir melihat akurasi sepakan mereka berulang kali digagalkan mistar.',
+    socialHandle: '@PostHitters',
+    socialPost: 'Semoga sialnya habis di latihan! Skuad {club} 7 kali kena tiang dalam satu sesi pagi ini.',
+  },
+  {
+    id: 'QEV_098',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Gelombang Energi Kebangkitan Menjelang Akhir Musim',
+    condition: 'LATE_SEASON_RUN_IN',
+    baseAmplitude: 0.5,
+    staminaDelta: 5,
+    moraleDelta: 5,
+    harmonyDelta: 4,
+    newsHeadline: 'Adrenalin Akhir Musim Hapus Rasa Lelah di Kubu {club}',
+    newsBody: 'Memasuki pekan-pekan penentuan, skuad {club} justru menemukan cadangan energi ekstra yang mengejutkan tim medis.',
+    socialHandle: '@EndgameFC',
+    socialPost: 'Adrenalin mengambil alih kelelahan! {club} berlari seperti baru memulai pekan pertama musim ini!',
+  },
+  {
+    id: 'QEV_099',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Ketegangan Klasemen Mengguncang Fokus Pertahanan',
+    condition: 'RELEGATION_PRESSURE',
+    baseAmplitude: 0.48,
+    harmonyDelta: -4,
+    moraleDelta: -3,
+    newsHeadline: 'Tekanan Papan Bawah Bikin Koordinasi Lini Belakang {club} Rawan Panik',
+    newsBody: 'Ketakutan membuat kesalahan justru memicu ketegangan komunikasi di antara para bek {club}.',
+    socialHandle: '@NervesOfSteel',
+    socialPost: 'Dalam pertarungan papan bawah, musuh terbesar {club} saat ini adalah kepanikan mereka sendiri.',
+  },
+  {
+    id: 'QEV_100',
+    category: 'QUANTUM_ANOMALY',
+    title: 'Malam Penyatuan Takdir Klub & Stadion',
+    condition: 'DERBY_WEEK',
+    baseAmplitude: 0.54,
+    moraleDelta: 6,
+    harmonyDelta: 5,
+    ovrTempDelta: 1,
+    newsHeadline: 'Aura Bersejarah Menyelimuti {club} Menjelang Bentrokan Paling Dinanti',
+    newsBody: 'Dari staf perlengkapan, akademi, hingga puluhan ribu suporter, seluruh elemen {club} menyatu dalam satu gelombang energi.',
+    socialHandle: '@EpicFootball',
+    socialPost: 'Ada malam-malam di mana sepak bola melampaui sekadar olahraga. {club} siap menulis sejarah baru pekan ini!',
+  },
+];
+
+export type RecentFormCode = 'W' | 'D' | 'L';
+
+export interface QuantumSeasonEventClubInput {
+  id: string;
+  name: string;
+  shortName?: string;
+  isGamer?: boolean;
+  coach: Coach;
+  formation: Formation;
+  strategy: Strategy;
+  squad: Player[];
+  startingXI?: Player[];
+  bench?: Player[];
+  captainId?: string;
+  viceCaptainId?: string;
+  recentForm?: Array<RecentFormCode | { result: RecentFormCode }>;
+  tacticExposureScore?: number | Record<string, number>;
+  leagueRank?: number;
+  weeksSinceLastClubEvent?: number;
+  opponentClub?: { id: string; name?: string };
+}
+
+export interface RollQuantumSeasonEventsParams {
+  clubs: QuantumSeasonEventClubInput[];
+  matchweek: number;
+  totalMatchweeks?: number;
+  triggeredEventIds?: Set<string> | string[];
+  pitchAndWeather?: MatchPitchAndWeather;
+  rng?: () => number;
+  aiMaxEventsPerWeek?: number;
+}
+
+export interface TriggeredQuantumSeasonEvent {
+  eventId: string;
+  clubId: string;
+  clubName: string;
+  isGamer: boolean;
+  category: QuantumSeasonEventTemplate['category'];
+  condition: QuantumEventConditionKey;
+  title: string;
+  baseAmplitude: number;
+  collapseProbability: number;
+  targetPlayerId?: string;
+  targetPlayerName?: string;
+  captainName: string;
+  moraleDelta?: number;
+  staminaDelta?: number;
+  harmonyDelta?: number;
+  ovrTempDelta?: number;
+  exposureDelta?: number;
+  suspendTarget?: boolean;
+  injureTargetDays?: number;
+  newsHeadline: string;
+  newsBody: string;
+  socialHandle: string;
+  socialPost: string;
+}
+
+export interface RollQuantumSeasonEventsResult {
+  matchweek: number;
+  gamerEvent: TriggeredQuantumSeasonEvent | null;
+  aiEvents: TriggeredQuantumSeasonEvent[];
+  allEvents: TriggeredQuantumSeasonEvent[];
+  nextTriggeredEventIds: string[];
+}
+
+export function computeQuantumEventCollapseProbability(
+  baseAmplitude: number,
+  weeksSinceLastClubEvent: number
+): number {
+  const safeWeeks = Math.max(0, weeksSinceLastClubEvent);
+  return Math.pow(baseAmplitude, 2) * Math.exp(-0.45 * safeWeeks) * 0.42;
+}
+
+function extractRecentFormCodes(
+  recentForm?: Array<RecentFormCode | { result: RecentFormCode }>
+): RecentFormCode[] {
+  if (!recentForm || recentForm.length === 0) return [];
+  return recentForm.map((entry) => (typeof entry === 'string' ? entry : entry.result));
+}
+
+function resolveClubTacticExposure(
+  club: QuantumSeasonEventClubInput
+): number {
+  if (typeof club.tacticExposureScore === 'number') {
+    return club.tacticExposureScore;
+  }
+  if (club.tacticExposureScore && typeof club.tacticExposureScore === 'object') {
+    return club.tacticExposureScore[club.strategy.id] ?? 0;
+  }
+  return 0;
+}
+
+export function evaluateQuantumEventCondition(
+  condition: QuantumEventConditionKey,
+  club: QuantumSeasonEventClubInput,
+  matchweek: number,
+  totalMatchweeks = 38,
+  pitchAndWeather?: MatchPitchAndWeather
+): boolean {
+  const squad =
+    club.squad && club.squad.length > 0
+      ? club.squad
+      : [...(club.startingXI ?? []), ...(club.bench ?? [])];
+  const starters =
+    club.startingXI && club.startingXI.length > 0
+      ? club.startingXI
+      : squad.slice(0, 11);
+  const forms = extractRecentFormCodes(club.recentForm);
+
+  switch (condition) {
+    case 'ANY_WEEK':
+      return true;
+    case 'LOSING_STREAK_2_PLUS': {
+      if (forms.length < 2) return false;
+      const lastTwo = forms.slice(-2);
+      return lastTwo.every((r) => r === 'L');
+    }
+    case 'WINNING_STREAK_3_PLUS': {
+      if (forms.length < 3) return false;
+      const lastThree = forms.slice(-3);
+      return lastThree.every((r) => r === 'W');
+    }
+    case 'UNBEATEN_5_PLUS': {
+      if (forms.length < 5) return false;
+      const lastFive = forms.slice(-5);
+      return lastFive.every((r) => r !== 'L');
+    }
+    case 'LOW_TEAM_MORALE': {
+      if (squad.length === 0) return false;
+      const avgMorale =
+        squad.reduce((sum, p) => sum + (p.morale ?? 65), 0) / squad.length;
+      return avgMorale < 58;
+    }
+    case 'HIGH_TEAM_MORALE': {
+      if (squad.length === 0) return false;
+      const avgMorale =
+        squad.reduce((sum, p) => sum + (p.morale ?? 65), 0) / squad.length;
+      return avgMorale >= 74;
+    }
+    case 'FATIGUED_SQUAD': {
+      if (starters.length === 0) return false;
+      const avgStamina =
+        starters.reduce((sum, p) => sum + (p.stamina ?? 100), 0) / starters.length;
+      const tiredCount = squad
+        .slice(0, 16)
+        .filter((p) => (p.stamina ?? 100) < 68).length;
+      return avgStamina < 72 || tiredCount >= 3;
+    }
+    case 'PHILOSOPHY_CLASH': {
+      const evalResult = evaluateClubPhilosophyAlignment({
+        clubId: club.id,
+        clubName: club.name,
+        formation: club.formation,
+        strategy: club.strategy,
+        coach: club.coach,
+      });
+      return (
+        evalResult.alignmentScore < 48 ||
+        evalResult.tier === 'BENTURAN_FILOSOFI' ||
+        evalResult.clashWarnings.length > 0
+      );
+    }
+    case 'PURE_CLUB_DNA': {
+      const evalResult = evaluateClubPhilosophyAlignment({
+        clubId: club.id,
+        clubName: club.name,
+        formation: club.formation,
+        strategy: club.strategy,
+        coach: club.coach,
+      });
+      return evalResult.alignmentScore >= 78;
+    }
+    case 'DERBY_WEEK': {
+      if (!club.opponentClub) return false;
+      return evaluateClubRivalry(
+        { id: club.id, name: club.name },
+        club.opponentClub
+      ).isRivalry;
+    }
+    case 'HIGH_FANATICISM': {
+      const profile = getClubSupporterProfile(club.id, club.name);
+      return profile.fanaticismIndex >= 86;
+    }
+    case 'YOUNG_WONDERKID_IN_SQUAD':
+      return squad.some((p) => p.age <= 21 && p.baseOvr >= 72);
+    case 'VETERAN_LEADER_IN_SQUAD':
+      return squad.some(
+        (p) => p.age >= 29 && ((p.leadership ?? 70) >= 75 || p.baseOvr >= 78)
+      );
+    case 'HIGH_TACTIC_EXPOSURE':
+      return resolveClubTacticExposure(club) >= 5.5;
+    case 'RAINY_OR_WINDY_WEEK':
+      return (
+        pitchAndWeather?.weather === 'LIGHT_RAIN_SLICK' ||
+        pitchAndWeather?.weather === 'HEAVY_DOWNPOUR' ||
+        pitchAndWeather?.weather === 'GUSTY_WIND'
+      );
+    case 'INJURY_OR_SUSPENSION_CRISIS': {
+      const unavailableCount = squad.filter(
+        (p) =>
+          (p.injuredMatchesRemaining ?? p.injuryWeeks ?? 0) > 0 ||
+          (p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0) > 0
+      ).length;
+      return unavailableCount >= 2;
+    }
+    case 'TOP_4_CONTENDER':
+      return matchweek >= 4 && (club.leagueRank ?? 10) <= 4;
+    case 'RELEGATION_PRESSURE':
+      return matchweek >= 4 && (club.leagueRank ?? 10) >= 16;
+    case 'MID_SEASON_WINDOW': {
+      const midStart = Math.max(12, Math.floor(totalMatchweeks * 0.42));
+      const midEnd = Math.min(totalMatchweeks - 8, Math.ceil(totalMatchweeks * 0.62));
+      return matchweek >= midStart && matchweek <= midEnd;
+    }
+    case 'LATE_SEASON_RUN_IN':
+      return matchweek >= Math.max(20, totalMatchweeks - 10);
+    default:
+      return false;
+  }
+}
+
+function resolveEventTargetPlayer(
+  ev: QuantumSeasonEventTemplate,
+  club: QuantumSeasonEventClubInput,
+  rng: () => number
+): Player | undefined {
+  const squad =
+    club.squad && club.squad.length > 0
+      ? club.squad
+      : [...(club.startingXI ?? []), ...(club.bench ?? [])];
+  if (squad.length === 0) return undefined;
+
+  const starters =
+    club.startingXI && club.startingXI.length > 0 ? club.startingXI : squad.slice(0, 11);
+  const starterIds = new Set(starters.map((p) => p.id));
+  const fitSquad = squad.filter(
+    (p) =>
+      (p.injuredMatchesRemaining ?? p.injuryWeeks ?? 0) === 0 &&
+      (p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0) === 0
+  );
+  const poolBase = fitSquad.length > 0 ? fitSquad : squad;
+
+  if (ev.condition === 'YOUNG_WONDERKID_IN_SQUAD') {
+    const young = poolBase
+      .filter((p) => p.age <= 21)
+      .sort((a, b) => b.baseOvr - a.baseOvr);
+    if (young.length > 0) return young[0];
+  }
+
+  if (ev.condition === 'VETERAN_LEADER_IN_SQUAD') {
+    const vets = poolBase
+      .filter((p) => p.age >= 29)
+      .sort((a, b) => (b.leadership ?? 70) + b.baseOvr - ((a.leadership ?? 70) + a.baseOvr));
+    if (vets.length > 0) return vets[0];
+  }
+
+  if (ev.id === 'QEV_002' || ev.id === 'QEV_095') {
+    const reserves = poolBase
+      .filter((p) => !starterIds.has(p.id) && p.primaryPos !== 'GK')
+      .sort((a, b) => b.baseOvr - a.baseOvr);
+    if (reserves.length > 0) return reserves[0];
+  }
+
+  if (ev.id === 'QEV_017' || ev.id === 'QEV_077' || ev.id === 'QEV_094') {
+    const attackers = poolBase
+      .filter((p) => ['ST', 'CF', 'LW', 'RW', 'CAM'].includes(p.primaryPos))
+      .sort((a, b) => b.baseOvr - a.baseOvr);
+    if (attackers.length > 0) return attackers[0];
+  }
+
+  if (ev.suspendTarget || ev.injureTargetDays) {
+    const activeStarters = starters.filter(
+      (p) =>
+        (p.injuredMatchesRemaining ?? p.injuryWeeks ?? 0) === 0 &&
+        (p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0) === 0
+    );
+    const activePool = activeStarters.length > 0 ? activeStarters : poolBase;
+    return activePool[Math.floor(rng() * activePool.length) % activePool.length];
+  }
+
+  const topPool = [...poolBase].sort((a, b) => b.baseOvr - a.baseOvr).slice(0, 14);
+  return topPool[Math.floor(rng() * topPool.length) % topPool.length];
+}
+
+function resolveEventCaptainName(club: QuantumSeasonEventClubInput): string {
+  const squad =
+    club.squad && club.squad.length > 0
+      ? club.squad
+      : [...(club.startingXI ?? []), ...(club.bench ?? [])];
+  if (squad.length === 0) return `Kapten ${club.shortName ?? club.name}`;
+
+  const captain = club.captainId
+    ? squad.find((p) => p.id === club.captainId)
+    : undefined;
+  if (captain) return captain.name;
+
+  const vice = club.viceCaptainId
+    ? squad.find((p) => p.id === club.viceCaptainId)
+    : undefined;
+  if (vice) return vice.name;
+
+  const leadershipResult = resolveClubLeadership(squad, club.captainId, club.viceCaptainId);
+  if (leadershipResult.activeLeaderName) return leadershipResult.activeLeaderName;
+
+  const bestLeader = [...squad].sort(
+    (a, b) => (b.leadership ?? 68) + b.age * 0.4 - ((a.leadership ?? 68) + a.age * 0.4)
+  )[0];
+  return bestLeader?.name ?? `Kapten ${club.shortName ?? club.name}`;
+}
+
+function applyEventPlaceholders(
+  template: string,
+  clubName: string,
+  playerName: string,
+  captainName: string
+): string {
+  return template
+    .replace(/\{club\}/g, clubName)
+    .replace(/\{player\}/g, playerName)
+    .replace(/\{captain\}/g, captainName);
+}
+
+function pickWeightedEventCandidate(
+  candidates: Array<{
+    event: QuantumSeasonEventTemplate;
+    collapseProbability: number;
+    selectionWeight: number;
+  }>,
+  rng: () => number
+): {
+  event: QuantumSeasonEventTemplate;
+  collapseProbability: number;
+  selectionWeight: number;
+} {
+  const totalWeight = candidates.reduce((sum, c) => sum + c.selectionWeight, 0);
+  if (totalWeight <= 0) return candidates[0];
+  let roll = rng() * totalWeight;
+  for (const item of candidates) {
+    roll -= item.selectionWeight;
+    if (roll <= 0) return item;
+  }
+  return candidates[candidates.length - 1];
+}
+
+function materializeTriggeredQuantumEvent(
+  event: QuantumSeasonEventTemplate,
+  collapseProbability: number,
+  club: QuantumSeasonEventClubInput,
+  rng: () => number
+): TriggeredQuantumSeasonEvent {
+  const targetPlayer = resolveEventTargetPlayer(event, club, rng);
+  const playerName = targetPlayer?.name ?? `Pemain Pilar ${club.shortName ?? club.name}`;
+  const captainName = resolveEventCaptainName(club);
+
+  return {
+    eventId: event.id,
+    clubId: club.id,
+    clubName: club.name,
+    isGamer: Boolean(club.isGamer),
+    category: event.category,
+    condition: event.condition,
+    title: event.title,
+    baseAmplitude: event.baseAmplitude,
+    collapseProbability: Number(collapseProbability.toFixed(4)),
+    targetPlayerId: targetPlayer?.id,
+    targetPlayerName: targetPlayer?.name,
+    captainName,
+    moraleDelta: event.moraleDelta,
+    staminaDelta: event.staminaDelta,
+    harmonyDelta: event.harmonyDelta,
+    ovrTempDelta: event.ovrTempDelta,
+    exposureDelta: event.exposureDelta,
+    suspendTarget: event.suspendTarget,
+    injureTargetDays: event.injureTargetDays,
+    newsHeadline: applyEventPlaceholders(event.newsHeadline, club.name, playerName, captainName),
+    newsBody: applyEventPlaceholders(event.newsBody, club.name, playerName, captainName),
+    socialHandle: event.socialHandle,
+    socialPost: applyEventPlaceholders(event.socialPost, club.name, playerName, captainName),
+  };
+}
+
+/**
+ * Mesin Penyeleksi Kuantum (`rollQuantumSeasonEvents`):
+ * - Menyaring kandidat dari `QUANTUM_SEASON_EVENTS_100` sesuai kondisi klub dan belum pernah muncul (`!triggeredEventIds.has(ev.id)`).
+ * - Menghitung probabilitas keruntuhan kuantum:
+ *   P_collapse = (baseAmplitude)^2 * exp(-0.45 * weeksSinceLastClubEvent) * 0.42
+ * - Membatasi ketat:
+ *   - Klub gamer: maksimal 1 event per pekan (~35%–45% pekan sepanjang musim).
+ *   - 19 klub AI: maksimal 1 hingga 2 event lintas seluruh klub AI per pekan.
+ */
+export function rollQuantumSeasonEvents(
+  params: RollQuantumSeasonEventsParams
+): RollQuantumSeasonEventsResult {
+  const {
+    clubs,
+    matchweek,
+    totalMatchweeks = 38,
+    triggeredEventIds,
+    pitchAndWeather,
+    rng = Math.random,
+    aiMaxEventsPerWeek = 2,
+  } = params;
+
+  const triggeredSet =
+    triggeredEventIds instanceof Set
+      ? new Set(triggeredEventIds)
+      : new Set(triggeredEventIds ?? []);
+
+  const buildEligibleCandidates = (club: QuantumSeasonEventClubInput) => {
+    const weeksSince = Math.max(0, club.weeksSinceLastClubEvent ?? 2);
+    return QUANTUM_SEASON_EVENTS_100.filter(
+      (ev) =>
+        !triggeredSet.has(ev.id) &&
+        evaluateQuantumEventCondition(
+          ev.condition,
+          club,
+          matchweek,
+          totalMatchweeks,
+          pitchAndWeather
+        )
+    ).map((ev) => {
+      const collapseProbability = computeQuantumEventCollapseProbability(
+        ev.baseAmplitude,
+        weeksSince
+      );
+      const conditionPriority = ev.condition === 'ANY_WEEK' ? 0.72 : 1.45;
+      const selectionWeight =
+        Math.max(0.0001, collapseProbability) * conditionPriority;
+      return {
+        event: ev,
+        collapseProbability,
+        selectionWeight,
+      };
+    });
+  };
+
+  let gamerEvent: TriggeredQuantumSeasonEvent | null = null;
+  const gamerClub = clubs.find((c) => c.isGamer);
+
+  if (gamerClub) {
+    const weeksSince = Math.max(0, gamerClub.weeksSinceLastClubEvent ?? 2);
+    const candidates = buildEligibleCandidates(gamerClub);
+
+    if (candidates.length > 0) {
+      const picked = pickWeightedEventCandidate(candidates, rng);
+      const baseWaveProbability = Math.pow(picked.event.baseAmplitude, 2) * 0.42;
+      const specialCandidateRatio = clamp(
+        candidates.filter((c) => c.event.condition !== 'ANY_WEEK').length / 6,
+        0.2,
+        1.2
+      );
+
+      // Wavefunction collapse gate calibrated for ~35%-45% gamer season frequency:
+      // suppresses consecutive back-to-back weeks (w=0) while recovering coherence at w>=2.
+      const coherenceFactor =
+        weeksSince === 0 ? 0.16 : weeksSince === 1 ? 0.43 : 0.65;
+      const waveCollapseGate = clamp(
+        coherenceFactor + baseWaveProbability * 0.35 + specialCandidateRatio * 0.03 - 0.03,
+        0.12,
+        0.72
+      );
+
+      if (rng() < waveCollapseGate) {
+        gamerEvent = materializeTriggeredQuantumEvent(
+          picked.event,
+          picked.collapseProbability,
+          gamerClub,
+          rng
+        );
+        triggeredSet.add(picked.event.id);
+      }
+    }
+  }
+
+  // Seleksi maksimal 1 hingga 2 event lintas seluruh klub AI per pekan
+  const aiClubs = clubs.filter((c) => !c.isGamer);
+  const clampedAiCap = Math.max(0, Math.min(2, aiMaxEventsPerWeek));
+  const aiTargetCount =
+    clampedAiCap <= 1 ? clampedAiCap : rng() < 0.72 ? 2 : 1;
+
+  const aiPool: Array<{
+    club: QuantumSeasonEventClubInput;
+    picked: {
+      event: QuantumSeasonEventTemplate;
+      collapseProbability: number;
+      selectionWeight: number;
+    };
+    aiPriorityScore: number;
+  }> = [];
+
+  for (const aiClub of aiClubs) {
+    const candidates = buildEligibleCandidates(aiClub);
+    if (candidates.length === 0) continue;
+    const picked = pickWeightedEventCandidate(candidates, rng);
+    const weeksSince = Math.max(0, aiClub.weeksSinceLastClubEvent ?? 2);
+    const refractoryFactor = weeksSince === 0 ? 0.25 : weeksSince === 1 ? 0.75 : 1.15;
+    const aiPriorityScore =
+      Math.pow(picked.event.baseAmplitude, 2) *
+      0.42 *
+      (picked.event.condition === 'ANY_WEEK' ? 0.85 : 1.35) *
+      refractoryFactor *
+      (0.6 + rng() * 0.8);
+
+    aiPool.push({
+      club: aiClub,
+      picked,
+      aiPriorityScore,
+    });
+  }
+
+  aiPool.sort((a, b) => b.aiPriorityScore - a.aiPriorityScore);
+
+  const aiEvents: TriggeredQuantumSeasonEvent[] = [];
+  for (const entry of aiPool) {
+    if (aiEvents.length >= aiTargetCount) break;
+    if (triggeredSet.has(entry.picked.event.id)) {
+      const fallbackCandidates = buildEligibleCandidates(entry.club);
+      if (fallbackCandidates.length === 0) continue;
+      const fallbackPicked = pickWeightedEventCandidate(fallbackCandidates, rng);
+      const ev = materializeTriggeredQuantumEvent(
+        fallbackPicked.event,
+        fallbackPicked.collapseProbability,
+        entry.club,
+        rng
+      );
+      triggeredSet.add(fallbackPicked.event.id);
+      aiEvents.push(ev);
+      continue;
+    }
+
+    const ev = materializeTriggeredQuantumEvent(
+      entry.picked.event,
+      entry.picked.collapseProbability,
+      entry.club,
+      rng
+    );
+    triggeredSet.add(entry.picked.event.id);
+    aiEvents.push(ev);
+  }
+
+  const allEvents = gamerEvent ? [gamerEvent, ...aiEvents] : [...aiEvents];
+
+  return {
+    matchweek,
+    gamerEvent,
+    aiEvents,
+    allEvents,
+    nextTriggeredEventIds: Array.from(triggeredSet),
+  };
+}
+

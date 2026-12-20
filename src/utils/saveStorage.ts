@@ -13,6 +13,7 @@ import {
 } from '../engine/seasonEngine';
 import { GameState, SaveSlotSummary } from '../types/game';
 import { getClubAverageOvr } from './clubVisuals';
+import { offlineSaveStorage } from './androidBridge';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
 export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
@@ -29,10 +30,7 @@ export function readAllTimeHeadToHeadStorage(): Record<
   AllTimeHeadToHeadRecord
 > {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return {};
-    const raw = window.localStorage.getItem(ALL_TIME_H2H_KEY);
-    if (!raw) return {};
-    const parsed = JSON.parse(raw);
+    const parsed = offlineSaveStorage.loadSync<unknown>(ALL_TIME_H2H_KEY, null);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {};
     }
@@ -46,8 +44,7 @@ export function writeAllTimeHeadToHeadStorage(
   records: Record<string, AllTimeHeadToHeadRecord>
 ): void {
   try {
-    if (typeof window === 'undefined' || !window.localStorage) return;
-    window.localStorage.setItem(ALL_TIME_H2H_KEY, JSON.stringify(records));
+    offlineSaveStorage.save(ALL_TIME_H2H_KEY, records);
   } catch {
     // Ignore storage quota or private-mode errors safely
   }
@@ -225,6 +222,7 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     players: normalizedPlayers,
     gachaClubCandidateIds: parsed.gachaClubCandidateIds ?? [],
     lastWeekResults: parsed.lastWeekResults ?? [],
+    lastWeekMediaDigest: parsed.lastWeekMediaDigest ?? null,
     lastAiTransferLogs: parsed.lastAiTransferLogs ?? [],
     committedMatchweekKeys: committedKeys,
     leagueHistory: rawHistory
@@ -253,6 +251,17 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
               ? rawHistory.allTimeHeadToHead
               : {},
           committedMatchweekKeys: committedKeys,
+          triggeredQuantumEventIds: Array.isArray(
+            rawHistory.triggeredQuantumEventIds
+          )
+            ? rawHistory.triggeredQuantumEventIds
+            : [],
+          seasonSyncState: rawHistory.seasonSyncState,
+          allTimeHallOfFameMilestones: Array.isArray(
+            rawHistory.allTimeHallOfFameMilestones
+          )
+            ? rawHistory.allTimeHallOfFameMilestones
+            : [],
         }
       : baseHistory,
   };
@@ -312,8 +321,8 @@ export function writeSaveSlot(
     const summary = buildSaveSummary(state, slotKey, slotIndex);
     if (!summary) return null;
     const envelope: StoredSaveEnvelope = { summary, state };
-    window.localStorage.setItem(slotKey, JSON.stringify(envelope));
-    window.localStorage.setItem(`${slotKey}${META_SUFFIX}`, JSON.stringify(summary));
+    offlineSaveStorage.save(slotKey, envelope);
+    offlineSaveStorage.save(`${slotKey}${META_SUFFIX}`, summary);
     return summary;
   } catch {
     return null;
@@ -322,14 +331,16 @@ export function writeSaveSlot(
 
 export function readSaveSlotSummary(slotKey: string): SaveSlotSummary | null {
   try {
-    const metaRaw = window.localStorage.getItem(`${slotKey}${META_SUFFIX}`);
-    if (metaRaw) {
-      return JSON.parse(metaRaw) as SaveSlotSummary;
-    }
-    const raw = window.localStorage.getItem(slotKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredSaveEnvelope;
-    return parsed.summary ?? null;
+    const metaParsed = offlineSaveStorage.loadSync<SaveSlotSummary | null>(
+      `${slotKey}${META_SUFFIX}`,
+      null
+    );
+    if (metaParsed) return metaParsed;
+    const parsed = offlineSaveStorage.loadSync<StoredSaveEnvelope | null>(
+      slotKey,
+      null
+    );
+    return parsed?.summary ?? null;
   } catch {
     return null;
   }
@@ -337,11 +348,14 @@ export function readSaveSlotSummary(slotKey: string): SaveSlotSummary | null {
 
 export function readSaveSlotState(slotKey: string): GameState | null {
   try {
-    const raw = window.localStorage.getItem(slotKey);
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as StoredSaveEnvelope | Partial<GameState>;
+    const parsed = offlineSaveStorage.loadSync<
+      StoredSaveEnvelope | Partial<GameState> | null
+    >(slotKey, null);
+    if (!parsed) return null;
     const candidateState =
-      'state' in parsed && parsed.state ? parsed.state : (parsed as Partial<GameState>);
+      'state' in parsed && parsed.state
+        ? parsed.state
+        : (parsed as Partial<GameState>);
     return normalizeLoadedGameState(candidateState);
   } catch {
     return null;
@@ -350,8 +364,8 @@ export function readSaveSlotState(slotKey: string): GameState | null {
 
 export function deleteSaveSlot(slotKey: string): void {
   try {
-    window.localStorage.removeItem(slotKey);
-    window.localStorage.removeItem(`${slotKey}${META_SUFFIX}`);
+    offlineSaveStorage.remove(slotKey);
+    offlineSaveStorage.remove(`${slotKey}${META_SUFFIX}`);
   } catch {
     // ignore storage errors
   }
@@ -365,4 +379,23 @@ export function readAllSaveSlotSummaries(): {
     autoSave: readSaveSlotSummary(AUTOSAVE_KEY),
     manualSlots: MANUAL_SLOT_KEYS.map((key) => readSaveSlotSummary(key)),
   };
+}
+
+/**
+ * Memulihkan seluruh slot simpanan dan riwayat H2H dari Android Native Preferences
+ * ke localStorage saat aplikasi APK dibuka kembali.
+ */
+export async function hydrateAllSavesFromNative(): Promise<boolean> {
+  const keysToHydrate: string[] = [
+    ALL_TIME_H2H_KEY,
+    AUTOSAVE_KEY,
+    `${AUTOSAVE_KEY}${META_SUFFIX}`,
+    ...MANUAL_SLOT_KEYS,
+    ...MANUAL_SLOT_KEYS.map((k) => `${k}${META_SUFFIX}`),
+  ];
+
+  const results = await Promise.all(
+    keysToHydrate.map((key) => offlineSaveStorage.hydrateFromNative(key))
+  );
+  return results.some((val) => val !== null);
 }

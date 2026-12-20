@@ -95,7 +95,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <>
-      <header className="border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
+      <header className="safe-top border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
         <div className="mx-auto flex min-h-[56px] max-w-[1200px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
           {/* Left: Club Identity & Compact HUD Metrics */}
           <div className="flex min-w-0 items-center gap-2.5">
@@ -169,9 +169,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 type="button"
                 onClick={onOpenFyiModal}
                 aria-label="FYI Rahasia Sistem Simulasi"
-                className="inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
               >
-                <Lightbulb className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                <Lightbulb className="h-4 w-4 shrink-0 text-amber-300" />
                 <span className="hidden md:inline">FYI Sistem</span>
               </button>
             )}
@@ -183,7 +183,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 setMenuOpen(true);
               }}
               aria-label="Save / Load Karier"
-              className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
             >
               <Save className="h-4 w-4 text-emerald-400" />
               <span className="hidden lg:inline">Save / Load</span>
@@ -207,7 +207,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           onClick={() => setMenuOpen(false)}
         >
           <div
-            className="max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-t-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl sm:p-6 space-y-5"
+            className="safe-bottom max-h-[90vh] w-full max-w-xl overflow-y-auto rounded-t-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl sm:p-6 space-y-5"
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between">
@@ -258,7 +258,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     onLoadFromSlot(autoSaveSummary.slotKey, 'Auto-Save');
                     setMenuOpen(false);
                   }}
-                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   <span>Muat</span>
@@ -320,12 +320,12 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       </div>
                     </div>
 
-                    <div className="flex shrink-0 items-center gap-1.5">
+                    <div className="flex shrink-0 items-center gap-2">
                       {gamerClub && (
                         <button
                           type="button"
                           onClick={() => onSaveToManualSlot(idx)}
-                          className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
                         >
                           <Save className="h-3.5 w-3.5" />
                           <span>{slot ? 'Timpa' : 'Simpan'}</span>
@@ -339,7 +339,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                               onLoadFromSlot(slot.slotKey, `Slot ${slotNum}`);
                               setMenuOpen(false);
                             }}
-                            className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                             <span>Muat</span>
@@ -348,9 +348,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                             type="button"
                             onClick={() => onDeleteManualSlot(idx)}
                             aria-label={`Hapus Slot ${slotNum}`}
-                            className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
                           >
-                            <Trash2 className="h-3.5 w-3.5" />
+                            <Trash2 className="h-4 w-4" />
                           </button>
                         </>
                       )}
@@ -398,14 +398,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setMenuOpen(false);
                           onResetGame();
                         }}
-                        className="min-h-[42px] flex-1 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500"
+                        className="min-h-[44px] flex-1 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500"
                       >
                         Ya, Mulai Baru
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmReset(false)}
-                        className="min-h-[42px] flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                        className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                       >
                         Batal
                       </button>

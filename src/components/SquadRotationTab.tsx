@@ -172,7 +172,7 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                 setSwapSource(null);
                 onAutoArrangeBestXI();
               }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>Susun XI Terbaik Otomatis</span>
@@ -476,7 +476,7 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                       <button
                         type="button"
                         onClick={() => handleRowSwapClick(list, index, p.id)}
-                        className={`inline-flex min-h-[32px] items-center gap-1 rounded-lg border px-2.5 text-[11px] font-semibold transition-colors ${
+                        className={`inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border px-3 text-xs font-semibold transition-colors ${
                           isSwapping
                             ? 'border-amber-400 bg-amber-400 text-slate-950'
                             : swapSource

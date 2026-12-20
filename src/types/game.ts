@@ -15,6 +15,7 @@ import {
   LeagueHistoryState,
   OffseasonPreparationState,
   AiTransferLog,
+  WeeklyLeagueMediaDigest,
 } from '../engine/seasonEngine';
 
 export type GameScreen = 'SETUP' | 'INITIAL_DRAFT' | 'DASHBOARD' | 'OFFSEASON';
@@ -128,6 +129,7 @@ export interface GameState {
   unlockedFormationIds: string[];
   unlockedStrategyIds: string[];
   lastWeekResults: MatchSimulationResult[];
+  lastWeekMediaDigest?: WeeklyLeagueMediaDigest | null;
   gachaClubCandidateIds: string[];
   draftState: InitialDraftState | null;
   offseasonState: OffseasonPreparationState | null;

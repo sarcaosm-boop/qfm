@@ -230,7 +230,7 @@ export const ClubPhilosophyCard: React.FC<ClubPhilosophyCardProps> = ({
                 : 'border-slate-700 bg-slate-900 text-slate-300'
           }`}
         >
-          Fasa {fmtSigned(Number(phaseShiftMod.toFixed(2)))}
+          Ritme {fmtSigned(Number(phaseShiftMod.toFixed(2)))}
         </span>
         <span
           className={`rounded-md border px-2 py-0.5 font-mono font-semibold tabular-nums ${

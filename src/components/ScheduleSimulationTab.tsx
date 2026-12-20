@@ -9,13 +9,17 @@ import {
   Compass,
   Eye,
   Flame,
+  Heart,
   HeartPulse,
+  MessageSquare,
   Newspaper,
   Quote,
   RefreshCw,
+  Repeat2,
   ShieldAlert,
   Swords,
   X,
+  Zap,
 } from 'lucide-react';
 import {
   ClubRivalryInfo,
@@ -43,6 +47,7 @@ import {
   ChronologicalHighlightItem,
   ClubState,
   Fixture,
+  WeeklyLeagueMediaDigest,
   buildChronologicalMatchHighlights,
   computeOrganicTeamHarmony,
 } from '../engine/seasonEngine';
@@ -61,6 +66,7 @@ interface ScheduleSimulationTabProps {
   quantumMatrix: QuantumMatrix;
   fixtures: Fixture[];
   lastWeekResults: MatchSimulationResult[];
+  lastWeekMediaDigest?: WeeklyLeagueMediaDigest | null;
   viewMode?: 'ALL' | 'SCHEDULE' | 'REPORTS';
 }
 
@@ -75,6 +81,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
   quantumMatrix,
   fixtures,
   lastWeekResults,
+  lastWeekMediaDigest,
   viewMode = 'ALL',
 }) => {
   const [inspectWeek, setInspectWeek] = useState<number>(currentWeek);
@@ -1038,7 +1045,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <p className="text-xs text-slate-400">
                 {gamerLastMatchReport
                   ? `Pekan ${lastSimulatedWeek} · Ringkasan skor, statistik proporsional, linimasa momen, & rating pemain (1.0–10.0)`
-                  : 'Belum ada pertandingan dimainkan musim ini. Klik tombol "Mainkan Laga" di bilah atas untuk memulai siaran 3 fase.'}
+                  : 'Belum ada pertandingan dimainkan musim ini. Klik tombol "Mainkan Laga" di bilah atas untuk memulai siaran 4 fase.'}
               </p>
             </div>
             {gamerLastMatchReport && (
@@ -1368,6 +1375,112 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            </div>
+          )}
+
+          {lastWeekMediaDigest && (
+            <div className="space-y-4 border-t border-slate-800 pt-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Newspaper className="h-4 w-4 shrink-0 text-amber-400" />
+                  <h3 className="font-display text-base font-bold text-slate-50">
+                    {lastWeekMediaDigest.editionTitle}
+                  </h3>
+                </div>
+                <span className="text-xs text-slate-400 tabular-nums">
+                  {lastWeekMediaDigest.newsArticles.length} Berita ·{' '}
+                  {lastWeekMediaDigest.socialFeed.length} Unggahan Medsos
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 lg:grid-cols-12 lg:items-start">
+                <div className="space-y-2.5 lg:col-span-7">
+                  {lastWeekMediaDigest.newsArticles.map((article) => {
+                    const isClubEvent =
+                      article.categoryBadge === 'DINAMIKA KLUB' ||
+                      article.categoryBadge === 'MOMEN LANGKA' ||
+                      article.categoryBadge === 'KEJADIAN KUANTUM';
+                    const displayBadge =
+                      article.categoryBadge === 'KEJADIAN KUANTUM'
+                        ? 'DINAMIKA KLUB'
+                        : article.categoryBadge;
+                    return (
+                      <article
+                        key={`arch-${article.id}`}
+                        className={`space-y-1.5 rounded-xl border p-3.5 ${
+                          isClubEvent
+                            ? 'border-amber-400/55 bg-gradient-to-br from-amber-950/30 via-slate-950 to-violet-950/25'
+                            : 'border-slate-800 bg-slate-950/75'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                          <span
+                            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                              isClubEvent
+                                ? 'border-amber-400/60 bg-amber-500/20 text-amber-200'
+                                : article.categoryBadge === 'KABAR KLUB ANDA'
+                                  ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-slate-700 bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            {isClubEvent && (
+                              <Zap className="h-3 w-3 shrink-0 text-amber-300" />
+                            )}
+                            <span>{displayBadge}</span>
+                          </span>
+                          <span className="text-slate-400">
+                            {article.outletName}
+                          </span>
+                        </div>
+                        <h4 className="text-sm font-bold text-slate-100">
+                          {article.headline}
+                        </h4>
+                        <p className="text-xs leading-relaxed text-slate-300">
+                          {article.summary}
+                        </p>
+                      </article>
+                    );
+                  })}
+                </div>
+
+                <div className="space-y-2.5 lg:col-span-5">
+                  <div className="flex items-center gap-1.5 text-xs font-bold text-sky-300">
+                    <MessageSquare className="h-3.5 w-3.5 shrink-0" />
+                    <span>Linimasa Medsos Pekan {lastWeekMediaDigest.matchweek}</span>
+                  </div>
+                  {lastWeekMediaDigest.socialFeed.slice(0, 6).map((post) => (
+                    <article
+                      key={`arch-soc-${post.id}`}
+                      className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/75 p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2 text-[11px]">
+                        <span className="truncate font-bold text-slate-100">
+                          {post.authorName}{' '}
+                          <span className="font-normal text-slate-400">
+                            {post.handle}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-[10px] text-slate-400">
+                          {post.roleBadge}
+                        </span>
+                      </div>
+                      <p className="text-xs leading-relaxed text-slate-300">
+                        {post.content}
+                      </p>
+                      <div className="flex items-center gap-4 font-mono text-[10px] text-slate-400 tabular-nums">
+                        <span className="inline-flex items-center gap-1 text-rose-300">
+                          <Heart className="h-3 w-3 shrink-0" />
+                          <span>{post.likes.toLocaleString('id-ID')}</span>
+                        </span>
+                        <span className="inline-flex items-center gap-1 text-emerald-300">
+                          <Repeat2 className="h-3 w-3 shrink-0" />
+                          <span>{post.reposts.toLocaleString('id-ID')}</span>
+                        </span>
+                      </div>
+                    </article>
+                  ))}
                 </div>
               </div>
             </div>

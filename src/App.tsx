@@ -1,6 +1,6 @@
 // src/App.tsx
 
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   CheckCircle2,
   AlertCircle,
@@ -18,10 +18,11 @@ import {
   Coach,
   Formation,
   FormationSlot,
+  MatchPitchAndWeather,
   MatchSimulationResult,
   Player,
   PositionCode,
-  SYSTEM_MECHANICS_FYI_TIPS,
+  TriggeredQuantumSeasonEvent,
   computeMatchSupporterImpact,
   computeSquadPositionNeeds,
   evaluateClubPhilosophyAlignment,
@@ -32,9 +33,11 @@ import {
   simulateQuantumMatch,
   validateSelectedTacticalLoadout,
 } from './engine/quantumEngine';
+import { MANAGER_AUTO_TIPS_100 } from './data/autoTips100';
 import {
   ClubState,
   TRANSFER_CP_COSTS,
+  WeeklyLeagueMediaDigest,
   arrangeBestSymmetricClubSquad,
   attemptPlayerBarterWithProbability,
   autoSanitizeAiMatchdaySquad,
@@ -71,6 +74,7 @@ import {
   AUTOSAVE_KEY,
   MANUAL_SLOT_KEYS,
   deleteSaveSlot,
+  hydrateAllSavesFromNative,
   mergeAllTimeHeadToHeadMaps,
   normalizeLoadedGameState,
   readAllSaveSlotSummaries,
@@ -79,6 +83,14 @@ import {
   writeAllTimeHeadToHeadStorage,
   writeSaveSlot,
 } from './utils/saveStorage';
+import {
+  exitAndroidApp,
+  initAndroidStatusBar,
+  isRunningOnAndroidApk,
+  offlineSaveStorage,
+  registerAndroidAppStateListener,
+  registerAndroidBackButton,
+} from './utils/androidBridge';
 import { TopHeader } from './components/TopHeader';
 import { ClubSelectionScreen } from './components/ClubSelectionScreen';
 import { InitialDraftScreen } from './components/InitialDraftScreen';
@@ -92,7 +104,7 @@ import { OffseasonScreen } from './components/OffseasonScreen';
 import { getPhilosophyTierStyle } from './components/ClubPhilosophyCard';
 import { MatchdayBroadcastOverlay } from './components/MatchdayBroadcastOverlay';
 import {
-  FloatingTipToast,
+  FlashNewsTicker,
   SystemFyiModal,
 } from './components/SystemFyiGuide';
 
@@ -113,6 +125,7 @@ function createInitialState(): GameState {
     unlockedFormationIds: [],
     unlockedStrategyIds: [],
     lastWeekResults: [],
+    lastWeekMediaDigest: null,
     gachaClubCandidateIds: [],
     draftState: null,
     offseasonState: null,
@@ -254,14 +267,15 @@ type ActiveMatchdayBroadcast = {
   mergedAllTimeHeadToHead: Record<string, AllTimeHeadToHeadRecord>;
   allFormationIds: string[];
   allStrategyIds: string[];
+  pitchAndWeather?: MatchPitchAndWeather;
+  weeklyMediaDigest?: WeeklyLeagueMediaDigest;
+  triggeredQuantumEvents?: TriggeredQuantumSeasonEvent[];
   committed: boolean;
 };
 
 export function App() {
   const [state, setState] = useState<GameState>(createInitialState);
   const [activeTab, setActiveTab] = useState<DashboardTab>('LINEUP');
-  const [tipIndex, setTipIndex] = useState(0);
-  const [isTipPopupVisible, setIsTipPopupVisible] = useState(false);
   const [fyiModalOpen, setFyiModalOpen] = useState(false);
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
   const [activeMatchdayBroadcast, setActiveMatchdayBroadcast] =
@@ -273,13 +287,16 @@ export function App() {
     type: 'success' | 'error';
     message: string;
   } | null>(null);
+  const [broadcastPauseSignal, setBroadcastPauseSignal] = useState(0);
+  const [exitConfirmOpen, setExitConfirmOpen] = useState(false);
+
+  const broadcastBackHandlerRef = useRef<(() => boolean) | null>(null);
+  const latestStateRef = useRef<GameState>(state);
+  const latestGamerClubRef = useRef<ClubState | null>(null);
+  const backButtonHandlerRef = useRef<() => void>(() => {});
 
   const handleSelectTab = (nextTab: DashboardTab) => {
     setActiveTab(nextTab);
-    if (SYSTEM_MECHANICS_FYI_TIPS.length > 0) {
-      setTipIndex((prev) => (prev + 1) % SYSTEM_MECHANICS_FYI_TIPS.length);
-      setIsTipPopupVisible(true);
-    }
   };
 
   const gamerClub = useMemo(
@@ -442,6 +459,88 @@ export function App() {
     writeAllTimeHeadToHeadStorage(merged);
   }, [state.leagueHistory.allTimeHeadToHead]);
 
+  // Simpan referensi terbaru untuk listener native Android tanpa stale closure
+  useEffect(() => {
+    latestStateRef.current = state;
+    latestGamerClubRef.current = gamerClub;
+  }, [state, gamerClub]);
+
+  useEffect(() => {
+    backButtonHandlerRef.current = () => {
+      if (exitConfirmOpen) {
+        setExitConfirmOpen(false);
+        return;
+      }
+      if (fyiModalOpen) {
+        setFyiModalOpen(false);
+        return;
+      }
+      if (showAiTransferSummary) {
+        setShowAiTransferSummary(false);
+        return;
+      }
+      if (activeMatchdayBroadcast) {
+        const handledByOverlay = broadcastBackHandlerRef.current?.() ?? false;
+        if (!handledByOverlay) {
+          setToast({
+            type: 'success',
+            message: 'Selesaikan atau tutup siaran laga sebelum keluar.',
+          });
+        }
+        return;
+      }
+      if (state.screen === 'DASHBOARD' && activeTab !== 'LINEUP') {
+        setActiveTab('LINEUP');
+        return;
+      }
+
+      setExitConfirmOpen(true);
+    };
+  }, [
+    exitConfirmOpen,
+    fyiModalOpen,
+    showAiTransferSummary,
+    activeMatchdayBroadcast,
+    state.screen,
+    activeTab,
+  ]);
+
+  // Inisialisasi Android APK Native Bridge (Status Bar, Hydrate Offline Save, Lifecycle, Back Button)
+  useEffect(() => {
+    void initAndroidStatusBar('#020617');
+
+    if (isRunningOnAndroidApk()) {
+      void Promise.all([
+        offlineSaveStorage.hydrateFromNative(AUTOSAVE_KEY),
+        hydrateAllSavesFromNative(),
+      ]).then(([autoRestored, anyRestored]) => {
+        if (autoRestored || anyRestored) {
+          setSaveSummaries(readAllSaveSlotSummaries());
+        }
+      });
+    }
+
+    const cleanupBack = registerAndroidBackButton(() => {
+      backButtonHandlerRef.current();
+    });
+
+    const cleanupAppState = registerAndroidAppStateListener((isActive) => {
+      if (!isActive) {
+        // Jeda simulasi live dan pastikan progres tersimpan saat pindah aplikasi
+        setBroadcastPauseSignal((n) => n + 1);
+        const snap = latestStateRef.current;
+        if (snap.screen !== 'SETUP' && latestGamerClubRef.current) {
+          writeSaveSlot(AUTOSAVE_KEY, 0, snap);
+        }
+      }
+    });
+
+    return () => {
+      cleanupBack();
+      cleanupAppState();
+    };
+  }, []);
+
   // ============================================================================
   // SAVE / LOAD (LOCALSTORAGE SLOTS & JSON) + RESET
   // ============================================================================
@@ -509,7 +608,7 @@ export function App() {
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement('a');
       anchor.href = url;
-      anchor.download = `quantum-fm-musim${state.season}-pekan${state.currentWeek}.json`;
+      anchor.download = `euro-club-fm-musim${state.season}-pekan${state.currentWeek}.json`;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
@@ -1365,6 +1464,7 @@ export function App() {
         players: nextPlayers,
         fixtures,
         lastWeekResults: [],
+        lastWeekMediaDigest: null,
         draftState: null,
       };
     });
@@ -1946,6 +2046,10 @@ export function App() {
         allFormationIds: bundle.allFormationIds,
         allStrategyIds: bundle.allStrategyIds,
         committedMatchweekKeys: baseState.committedMatchweekKeys,
+        formations: baseState.formations,
+        strategies: baseState.strategies,
+        pitchAndWeather:
+          bundle.pitchAndWeather ?? bundle.gamerResult?.pitchAndWeather,
       });
 
       writeAllTimeHeadToHeadStorage(
@@ -1963,6 +2067,7 @@ export function App() {
         players: commitResult.players,
         fixtures: commitResult.fixtures,
         lastWeekResults: bundle.weekResults,
+        lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
         leagueHistory: commitResult.leagueHistory,
         committedMatchweekKeys: commitResult.committedMatchweekKeys,
       };
@@ -1980,7 +2085,7 @@ export function App() {
           )
         : undefined) ?? weekResults[0];
 
-    const draftBroadcast = {
+    const draftBroadcast: ActiveMatchdayBroadcast = {
       matchweek: prev.currentWeek,
       season: prev.season,
       gamerClubId: gClub?.id ?? '',
@@ -1991,11 +2096,11 @@ export function App() {
       mergedAllTimeHeadToHead,
       allFormationIds,
       allStrategyIds,
+      pitchAndWeather: gamerResult?.pitchAndWeather,
       committed: false,
     };
 
     if (gamerResult) {
-      setIsTipPopupVisible(false);
       // Anti-spoiler: jangan ubah state papan skor / klasemen selama Fase 1 & 2 berlangsung
       setActiveMatchdayBroadcast(draftBroadcast);
     } else {
@@ -2023,6 +2128,10 @@ export function App() {
       allFormationIds: bundle.allFormationIds,
       allStrategyIds: bundle.allStrategyIds,
       committedMatchweekKeys: state.committedMatchweekKeys,
+      formations: state.formations,
+      strategies: state.strategies,
+      pitchAndWeather:
+        bundle.pitchAndWeather ?? bundle.gamerResult?.pitchAndWeather,
     });
 
     writeAllTimeHeadToHeadStorage(
@@ -2039,6 +2148,7 @@ export function App() {
       players: commitResult.players,
       fixtures: commitResult.fixtures,
       lastWeekResults: bundle.weekResults,
+      lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
       leagueHistory: commitResult.leagueHistory,
       committedMatchweekKeys: commitResult.committedMatchweekKeys,
     };
@@ -2048,7 +2158,12 @@ export function App() {
     setSaveSummaries(readAllSaveSlotSummaries());
     setActiveMatchdayBroadcast((curr) =>
       curr && curr.matchweek === bundle.matchweek
-        ? { ...curr, committed: true }
+        ? {
+            ...curr,
+            committed: true,
+            weeklyMediaDigest: commitResult.weeklyMediaDigest,
+            triggeredQuantumEvents: commitResult.triggeredQuantumEvents,
+          }
         : curr
     );
   };
@@ -2408,6 +2523,7 @@ export function App() {
         clubs: balancedClubs,
         fixtures: newFixtures,
         lastWeekResults: [],
+        lastWeekMediaDigest: null,
         offseasonState: null,
         offseasonAwardsDisplay: null,
         offseasonStage: 'AWARDS_REPORT',
@@ -2426,7 +2542,7 @@ export function App() {
   // ============================================================================
 
   return (
-    <div className="min-h-screen bg-slate-950 text-slate-100 flex flex-col">
+    <div className="safe-bottom min-h-screen bg-slate-950 text-slate-100 flex flex-col">
       {/* Unified Sticky Top Shell: TopHeader + Single Persistent Matchday Action Bar */}
       <div className="sticky top-0 z-30">
         <TopHeader
@@ -2611,18 +2727,18 @@ export function App() {
                         </span>
                       </div>
                     </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <div className="flex shrink-0 flex-wrap items-center gap-2">
                       <button
                         type="button"
                         onClick={handleAutoReplaceUnavailableStarters}
-                        className="inline-flex min-h-[32px] items-center justify-center rounded-lg bg-rose-500 px-3 text-[11px] font-extrabold text-white transition-colors hover:bg-rose-400"
+                        className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-rose-500 px-3.5 text-[11px] font-extrabold text-white transition-colors hover:bg-rose-400"
                       >
                         Ganti Otomatis dengan Pemain Siap
                       </button>
                       <button
                         type="button"
                         onClick={() => handleSelectTab('LINEUP')}
-                        className="inline-flex min-h-[32px] items-center justify-center rounded-lg border border-rose-400/50 bg-slate-950/80 px-3 text-[11px] font-bold text-rose-200 transition-colors hover:bg-slate-900"
+                        className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-rose-400/50 bg-slate-950/80 px-3.5 text-[11px] font-bold text-rose-200 transition-colors hover:bg-slate-900"
                       >
                         Buka Lineup
                       </button>
@@ -2633,6 +2749,11 @@ export function App() {
           </div>
         )}
       </div>
+
+      {/* Flash News Auto-Tips Bar (Normal document flow, non-intrusive) */}
+      {state.screen === 'DASHBOARD' && !activeMatchdayBroadcast && (
+        <FlashNewsTicker onOpenAllTipsModal={() => setFyiModalOpen(true)} />
+      )}
 
       {/* Notification Banner */}
       {toast && (
@@ -2849,7 +2970,7 @@ export function App() {
             {/* 8 Focused Dashboard Navigation Tabs */}
             <nav
               aria-label="Navigasi Dasbor"
-              className="flex gap-1.5 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 lg:grid lg:grid-cols-8"
+              className="flex gap-2 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/90 p-2 lg:grid lg:grid-cols-8"
             >
               {(
                 [
@@ -2870,7 +2991,7 @@ export function App() {
                     key={tab.id}
                     type="button"
                     onClick={() => handleSelectTab(tab.id)}
-                    className={`inline-flex min-h-[42px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-3 text-[11px] font-bold transition-colors lg:whitespace-normal lg:px-2 lg:text-center lg:leading-tight ${
+                    className={`inline-flex min-h-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-3.5 text-[11px] font-bold transition-colors lg:whitespace-normal lg:px-2 lg:text-center lg:leading-tight ${
                       isActive
                         ? isGold
                           ? 'bg-amber-400 text-slate-950'
@@ -2997,6 +3118,7 @@ export function App() {
                 quantumMatrix={state.quantumMatrix}
                 fixtures={state.fixtures}
                 lastWeekResults={state.lastWeekResults}
+                lastWeekMediaDigest={state.lastWeekMediaDigest ?? null}
                 viewMode="REPORTS"
               />
             )}
@@ -3053,7 +3175,7 @@ export function App() {
         )}
       </main>
 
-      {/* Siaran & Berita Hari Pertandingan 3 Fase */}
+      {/* Siaran & Berita Hari Pertandingan 4 Fase */}
       {activeMatchdayBroadcast && (
         <MatchdayBroadcastOverlay
           matchResult={activeMatchdayBroadcast.gamerResult}
@@ -3062,34 +3184,67 @@ export function App() {
           players={state.players}
           preMatchPlayers={activeMatchdayBroadcast.preMatchPlayers}
           gamerClubId={activeMatchdayBroadcast.gamerClubId}
+          weeklyMediaDigest={activeMatchdayBroadcast.weeklyMediaDigest}
+          triggeredQuantumEvents={activeMatchdayBroadcast.triggeredQuantumEvents}
+          fixtures={state.fixtures}
+          pauseSignal={broadcastPauseSignal}
+          onRegisterBackHandler={(fn) => {
+            broadcastBackHandlerRef.current = fn;
+          }}
           onEnterPostMatch={handleEnterBroadcastPostMatch}
           onComplete={handleCompleteMatchdayBroadcast}
         />
       )}
 
-      {/* Pop-up Melayang 50 Tips Bergantian Setiap Berganti Tab */}
-      {state.screen === 'DASHBOARD' && (
-        <FloatingTipToast
-          tipIndex={tipIndex}
-          visible={
-            isTipPopupVisible && !fyiModalOpen && !activeMatchdayBroadcast
-          }
-          onClose={() => setIsTipPopupVisible(false)}
-          onNextTip={() =>
-            setTipIndex((prev) => (prev + 1) % SYSTEM_MECHANICS_FYI_TIPS.length)
-          }
-          onOpenAllTipsModal={() => {
-            setIsTipPopupVisible(false);
-            setFyiModalOpen(true);
-          }}
-        />
-      )}
-
-      {/* Modal Panduan Lengkap 50 Rahasia Sistem Simulasi */}
+      {/* Modal Panduan Lengkap 100 Auto-Tips Manajer */}
       <SystemFyiModal
-        open={fyiModalOpen && SYSTEM_MECHANICS_FYI_TIPS.length > 0}
+        open={fyiModalOpen && MANAGER_AUTO_TIPS_100.length > 0}
         onClose={() => setFyiModalOpen(false)}
       />
+
+      {/* Modal Konfirmasi Keluar (Tombol Back Fisik Android) */}
+      {exitConfirmOpen && (
+        <div
+          className="fixed inset-0 z-[70] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setExitConfirmOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Konfirmasi Keluar"
+            className="safe-bottom w-full max-w-sm space-y-5 rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="space-y-1.5 text-center">
+              <h2 className="font-display text-lg font-extrabold text-white">
+                Keluar dari Permainan?
+              </h2>
+              <p className="text-sm leading-relaxed text-slate-300">
+                Keluar dari permainan? Progres karier telah tersimpan otomatis.
+              </p>
+            </div>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={() => setExitConfirmOpen(false)}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-sm font-bold text-slate-100 transition-colors hover:bg-slate-700"
+              >
+                Batal
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setExitConfirmOpen(false);
+                  void exitAndroidApp();
+                }}
+                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white transition-colors hover:bg-rose-500"
+              >
+                Keluar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

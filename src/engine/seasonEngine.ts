@@ -10,24 +10,33 @@ import {
   GoalEvent,
   InjuryCauseType,
   InjurySeverityTier,
+  MatchPitchAndWeather,
   MatchSimulationResult,
+  MatchSimulationResultV3,
   Player,
   PlayerSeasonAwardCandidate,
   PlayerSeasonContext,
   PositionCode,
   PostMatchPlayerConsequence,
   QuantumMatrix,
+  QuantumSeasonEventClubInput,
   SeasonAwardKey,
   SeasonAwardResult,
   SeasonHeadToHeadMeeting,
   Strategy,
+  TriggeredQuantumSeasonEvent,
   computeBalancedSeasonAwards,
   evaluateClubPhilosophyAlignment,
+  evaluateClubRivalry,
   evaluateTacticalTriangle,
   getClubPhilosophyProfile,
+  getClubSupporterProfile,
   getCoachFormationMastery,
   getCoachTacticMastery,
   prepareSymmetricClubMatchSetup,
+  rollQuantumSeasonEvents,
+  rollRealisticMatchWeather,
+  toMatchSimulationResultV3,
   updateAllTimeHeadToHeadMap,
   updateCoachMasteryAfterMatch,
   validateSelectedTacticalLoadout,
@@ -75,6 +84,7 @@ export interface ClubState {
   selectedTacticIds?: string[];
   consecutiveStrategyWeeks?: number;
   lastStrategyId?: string;
+  previousStarterIds?: string[];
   tacticExposureScore?: Record<string, number>;
   reserveIds?: string[];
   captainId?: string;
@@ -86,6 +96,9 @@ export interface ClubState {
   initialOvrRank?: number;
   recentForm?: RecentFormEntry[];
   previousRank?: number;
+  nextMatchHarmonyBonus?: number;
+  nextMatchOvrTempBonus?: number;
+  weeksSinceLastEvent?: number;
 }
 
 export interface Fixture {
@@ -336,6 +349,9 @@ export interface LeagueHistoryState {
   headToHeadHistory?: SeasonHeadToHeadMeeting[];
   allTimeHeadToHead?: Record<string, AllTimeHeadToHeadRecord>;
   committedMatchweekKeys?: string[];
+  triggeredQuantumEventIds?: string[];
+  seasonSyncState?: SeasonLeagueSyncState;
+  allTimeHallOfFameMilestones?: HallOfFameMilestone[];
 }
 
 export interface RetiredPlayerRecord {
@@ -1726,6 +1742,9 @@ export function createEmptyLeagueHistory(
     headToHeadHistory: [],
     allTimeHeadToHead: {},
     committedMatchweekKeys: [],
+    triggeredQuantumEventIds: [],
+    seasonSyncState: createInitialSeasonLeagueSyncState(1, clubs),
+    allTimeHallOfFameMilestones: [],
   };
 }
 
@@ -1769,6 +1788,9 @@ export function prepareOffseasonTransition(
       reserveIds: [],
       recentForm: [],
       previousRank: undefined,
+      nextMatchHarmonyBonus: 0,
+      nextMatchOvrTempBonus: 0,
+      weeksSinceLastEvent: 2,
       startingXI: [...club.startingXI],
       bench: mergedBench,
       trophyCabinet: [...(club.trophyCabinet ?? [])],
@@ -2973,6 +2995,14 @@ export function buildClubSetupForMatch(params: {
     consecutiveStrategyWeeks: strategyStreak,
     captainId: club.captainId,
     viceCaptainId: club.viceCaptainId,
+    isGamer: club.isGamer,
+    previousStarterIds: club.previousStarterIds,
+    lastStrategyId: club.lastStrategyId,
+    tacticChangedThisWeek: Boolean(
+      club.lastStrategyId && club.lastStrategyId !== strategy.id
+    ),
+    nextMatchHarmonyBonus: club.nextMatchHarmonyBonus ?? 0,
+    nextMatchOvrTempBonus: club.nextMatchOvrTempBonus ?? 0,
   };
 
   return prepareSymmetricClubMatchSetup({
@@ -3794,6 +3824,41 @@ export function finalizeSeasonIntoLeagueHistory(params: {
     ]);
   }
 
+  const prevAllTimeMilestones = history.allTimeHallOfFameMilestones ?? [];
+  const endSeasonMilestones: HallOfFameMilestone[] = [];
+  if (champ) {
+    endSeasonMilestones.push({
+      id: `HOF-CHAMP-S${season}-${champ.clubId}`,
+      season,
+      matchweek: 38,
+      category: 'CHAMPION_DNA',
+      title: `Juara Liga Musim ${season}`,
+      holderName: champ.clubName,
+      clubName: champ.clubName,
+      valueLabel: `${champ.pts} Poin • ${champ.won}M-${champ.drawn}S-${champ.lost}K`,
+    });
+  }
+  if (awards.goldenBoot.playerId) {
+    endSeasonMilestones.push({
+      id: `HOF-BOOT-S${season}-${awards.goldenBoot.playerId}`,
+      season,
+      matchweek: 38,
+      category: 'GOLDEN_BOOT',
+      title: `Top Skor Musim ${season}`,
+      holderName: awards.goldenBoot.playerName,
+      clubName: awards.goldenBoot.clubName,
+      valueLabel: String(awards.goldenBoot.metricValue),
+    });
+  }
+  const mergedMilestonesMap = new Map<string, HallOfFameMilestone>();
+  for (const m of [
+    ...prevAllTimeMilestones,
+    ...(history.seasonSyncState?.hallOfFame ?? []),
+    ...endSeasonMilestones,
+  ]) {
+    mergedMilestonesMap.set(m.id, m);
+  }
+
   return {
     seasonArchives: [
       ...history.seasonArchives.filter((s) => s.season !== season),
@@ -3817,6 +3882,15 @@ export function finalizeSeasonIntoLeagueHistory(params: {
     currentSeasonHighestScoring: null,
     headToHeadHistory: [],
     allTimeHeadToHead: history.allTimeHeadToHead ?? {},
+    triggeredQuantumEventIds: [],
+    allTimeHallOfFameMilestones: Array.from(mergedMilestonesMap.values()),
+    seasonSyncState: {
+      seasonNumber: season + 1,
+      playerLedger: {},
+      clubFanaticism: { ...(history.seasonSyncState?.clubFanaticism ?? {}) },
+      hallOfFame: [],
+      committedMatchKeys: [],
+    },
   };
 }
 
@@ -4115,6 +4189,13 @@ export interface CommitMatchweekParams {
   allFormationIds: string[];
   allStrategyIds: string[];
   committedMatchweekKeys?: string[];
+  formations?: Record<string, Formation>;
+  strategies?: Record<string, Strategy>;
+  pitchAndWeather?: MatchPitchAndWeather;
+  triggeredQuantumEventIds?: string[];
+  totalMatchweeks?: number;
+  skipQuantumEvents?: boolean;
+  rng?: () => number;
 }
 
 export interface CommitMatchweekResult {
@@ -4126,6 +4207,9 @@ export interface CommitMatchweekResult {
   fixtures: Fixture[];
   leagueHistory: LeagueHistoryState;
   committedMatchweekKeys: string[];
+  triggeredQuantumEvents?: TriggeredQuantumSeasonEvent[];
+  triggeredQuantumEventIds?: string[];
+  weeklyMediaDigest?: WeeklyLeagueMediaDigest;
 }
 
 export function getMatchweekCommitKey(season: number, matchweek: number): string {
@@ -4143,6 +4227,8 @@ export function getMatchweekCommitKey(season: number, matchweek: number): string
  * Langkah 3: Perbarui `tacticExposureScore` (+1.0 dimainkan, -0.35 lainnya min 0), statistik
  *            musim lengkap (`seasonAppearances`, `seasonAvgRating`, defensif, disiplin), dan
  *            riwayat pertemuan (`headToHeadHistory` & `allTimeHeadToHead`).
+ * Langkah 4: Reset modifier sementara pekan sebelumnya (`nextMatchHarmonyBonus`/`nextMatchOvrTempBonus`),
+ *            jalankan `applyQuantumSeasonEventsToLeague`, dan bangun `WeeklyLeagueMediaDigest`.
  */
 export function commitMatchweekResultsToSeason(
   params: CommitMatchweekParams
@@ -4159,6 +4245,13 @@ export function commitMatchweekResultsToSeason(
     allFormationIds,
     allStrategyIds,
     committedMatchweekKeys,
+    formations,
+    strategies,
+    pitchAndWeather,
+    triggeredQuantumEventIds,
+    totalMatchweeks = 38,
+    skipQuantumEvents = false,
+    rng = Math.random,
   } = params;
 
   const matchweekKey = getMatchweekCommitKey(season, matchweek);
@@ -4166,6 +4259,12 @@ export function commitMatchweekResultsToSeason(
     new Set([
       ...(committedMatchweekKeys ?? []),
       ...(leagueHistory.committedMatchweekKeys ?? []),
+    ])
+  );
+  const existingTriggeredEventIds = Array.from(
+    new Set([
+      ...(triggeredQuantumEventIds ?? []),
+      ...(leagueHistory.triggeredQuantumEventIds ?? []),
     ])
   );
 
@@ -4179,6 +4278,8 @@ export function commitMatchweekResultsToSeason(
       fixtures,
       leagueHistory,
       committedMatchweekKeys: existingKeys,
+      triggeredQuantumEvents: [],
+      triggeredQuantumEventIds: existingTriggeredEventIds,
     };
   }
 
@@ -4201,6 +4302,9 @@ export function commitMatchweekResultsToSeason(
       tacticExposureScore: { ...(c.tacticExposureScore ?? {}) },
       stats: { ...c.stats },
       recentForm: c.recentForm ? [...c.recentForm] : [],
+      // Modifier sementara dari pekan sebelumnya telah dipakai pada laga Pekan N -> reset ke 0
+      nextMatchHarmonyBonus: 0,
+      nextMatchOvrTempBonus: 0,
     };
   }
 
@@ -4337,11 +4441,20 @@ export function commitMatchweekResultsToSeason(
     });
 
     if (homeClub && awayClub) {
+      const homeMatchStarterIds = res.homeEvaluatedXI
+        .map((s) => s.player.id)
+        .filter((pid) => !pid.startsWith('academy_'));
+      const awayMatchStarterIds = res.awayEvaluatedXI
+        .map((s) => s.player.id)
+        .filter((pid) => !pid.startsWith('academy_'));
+
       homeClub.consecutiveStrategyWeeks =
         homeClub.lastStrategyId === homeClub.tacticId
           ? (homeClub.consecutiveStrategyWeeks ?? 0) + 1
           : 0;
       homeClub.lastStrategyId = homeClub.tacticId;
+      homeClub.previousStarterIds =
+        homeMatchStarterIds.length > 0 ? homeMatchStarterIds : [...homeClub.startingXI];
       updateClubTacticExposure(homeClub, homeClub.tacticId);
 
       awayClub.consecutiveStrategyWeeks =
@@ -4349,7 +4462,33 @@ export function commitMatchweekResultsToSeason(
           ? (awayClub.consecutiveStrategyWeeks ?? 0) + 1
           : 0;
       awayClub.lastStrategyId = awayClub.tacticId;
+      awayClub.previousStarterIds =
+        awayMatchStarterIds.length > 0 ? awayMatchStarterIds : [...awayClub.startingXI];
       updateClubTacticExposure(awayClub, awayClub.tacticId);
+
+      for (const pid of homeMatchStarterIds) {
+        if (nextPlayers[pid]) {
+          nextPlayers[pid].consecutiveStarterWeeks =
+            (nextPlayers[pid].consecutiveStarterWeeks ?? 0) + 1;
+        }
+      }
+      for (const pid of awayMatchStarterIds) {
+        if (nextPlayers[pid]) {
+          nextPlayers[pid].consecutiveStarterWeeks =
+            (nextPlayers[pid].consecutiveStarterWeeks ?? 0) + 1;
+        }
+      }
+      const matchStarterSet = new Set([
+        ...homeMatchStarterIds,
+        ...awayMatchStarterIds,
+      ]);
+      for (const club of [homeClub, awayClub]) {
+        for (const sid of [...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])]) {
+          if (!matchStarterSet.has(sid) && nextPlayers[sid]) {
+            nextPlayers[sid].consecutiveStarterWeeks = 0;
+          }
+        }
+      }
 
       applyCoachMasteryEvolutionForMatch({
         coaches: nextCoaches,
@@ -4668,11 +4807,74 @@ export function commitMatchweekResultsToSeason(
     };
   });
 
+  const postMatchStandings = computeLeagueStandings(nextClubs, nextFixtures);
+  const resolvedWeekWeather =
+    pitchAndWeather ??
+    weekResults.find((r) => r.pitchAndWeather)?.pitchAndWeather ??
+    rollRealisticMatchWeather(rng);
+
+  let triggeredQuantumEvents: TriggeredQuantumSeasonEvent[] = [];
+  let nextTriggeredQuantumEventIds = existingTriggeredEventIds;
+
+  if (!skipQuantumEvents) {
+    const eventOutcome = applyQuantumSeasonEventsToLeague({
+      matchweek,
+      totalMatchweeks,
+      clubs: nextClubs,
+      players: nextPlayers,
+      coaches: nextCoaches,
+      formations,
+      strategies,
+      fixtures: nextFixtures,
+      standings: postMatchStandings,
+      triggeredQuantumEventIds: existingTriggeredEventIds,
+      pitchAndWeather: resolvedWeekWeather,
+      rng,
+    });
+    triggeredQuantumEvents = eventOutcome.triggeredEvents;
+    nextTriggeredQuantumEventIds = eventOutcome.nextTriggeredQuantumEventIds;
+  }
+
   const nextCommittedKeys = [...existingKeys, matchweekKey];
+
+  // Sinkronisasi Season Engine v3.0 (Player Ledger, Fanatisme Klub, & Hall of Fame Milestones)
+  const playerAgeLookup: Record<string, number> = {};
+  for (const p of Object.values(nextPlayers)) {
+    playerAgeLookup[p.id] = p.age;
+  }
+  let nextSyncState: SeasonLeagueSyncState =
+    leagueHistory.seasonSyncState &&
+    leagueHistory.seasonSyncState.seasonNumber === season
+      ? leagueHistory.seasonSyncState
+      : createInitialSeasonLeagueSyncState(season, nextClubs);
+  for (const res of weekResults) {
+    const v3Result = toMatchSimulationResultV3(res, {
+      matchweek,
+      homeClubName: nextClubs[res.homeClubId]?.name ?? res.homeClubId,
+      awayClubName: nextClubs[res.awayClubId]?.name ?? res.awayClubId,
+    });
+    nextSyncState = applyMatchResultToSeasonEngine(
+      nextSyncState,
+      v3Result,
+      playerAgeLookup
+    );
+  }
+  const mergedHofMap = new Map<string, HallOfFameMilestone>();
+  for (const m of [
+    ...(leagueHistory.allTimeHallOfFameMilestones ?? []),
+    ...nextSyncState.hallOfFame,
+  ]) {
+    mergedHofMap.set(m.id, m);
+  }
+  const nextAllTimeMilestones = Array.from(mergedHofMap.values());
+
   const updatedLeagueHistory = recordMatchdayIntoLeagueHistory({
     history: {
       ...leagueHistory,
       committedMatchweekKeys: nextCommittedKeys,
+      triggeredQuantumEventIds: nextTriggeredQuantumEventIds,
+      seasonSyncState: nextSyncState,
+      allTimeHallOfFameMilestones: nextAllTimeMilestones,
     },
     season,
     week: matchweek,
@@ -4681,6 +4883,22 @@ export function commitMatchweekResultsToSeason(
     players: nextPlayers,
   });
   updatedLeagueHistory.committedMatchweekKeys = nextCommittedKeys;
+  updatedLeagueHistory.triggeredQuantumEventIds = nextTriggeredQuantumEventIds;
+  updatedLeagueHistory.seasonSyncState = nextSyncState;
+  updatedLeagueHistory.allTimeHallOfFameMilestones = nextAllTimeMilestones;
+
+  const weeklyMediaDigest = buildWeeklyLeagueMediaDigest({
+    season,
+    matchweek,
+    clubs: nextClubs,
+    players: nextPlayers,
+    weekResults,
+    fixtures: nextFixtures,
+    triggeredEvents: triggeredQuantumEvents,
+    preMatchStandings,
+    postMatchStandings,
+    pitchAndWeather: resolvedWeekWeather,
+  });
 
   return {
     committed: true,
@@ -4691,6 +4909,9 @@ export function commitMatchweekResultsToSeason(
     fixtures: nextFixtures,
     leagueHistory: updatedLeagueHistory,
     committedMatchweekKeys: nextCommittedKeys,
+    triggeredQuantumEvents,
+    triggeredQuantumEventIds: nextTriggeredQuantumEventIds,
+    weeklyMediaDigest,
   };
 }
 
@@ -4758,6 +4979,1141 @@ export function buildPlayerSeasonContextMap(
 
   return result;
 }
+
+// ============================================================================
+// EKSEKUSI DAMPAK EVENT KUANTUM & GENERATOR FASE 4: SOROTAN MEDIA LIGA
+// ============================================================================
+
+export interface LeagueNewsArticle {
+  id: string;
+  categoryBadge:
+    | 'HEADLINE LIGA'
+    | 'KABAR KLUB ANDA'
+    | 'SOROTAN RIVAL AI'
+    | 'DINAMIKA KLUB'
+    | 'MOMEN LANGKA'
+    | 'KEJADIAN KUANTUM'
+    | 'DISIPLIN & MEDIS'
+    | 'BURSA STATISTIK';
+  outletName: string; // contoh: "Koran Olahraga Eropa", "Gazetta Taktik", "Radar Liga"
+  headline: string;
+  summary: string;
+  relatedClubNames: string[];
+  isImportant: boolean;
+}
+
+export interface LeagueSocialMediaPost {
+  id: string;
+  authorName: string;
+  handle: string;
+  roleBadge: 'Jurnalis' | 'Analis Taktik' | 'Akun Statistik' | 'Suporter' | 'Akun Klub';
+  content: string;
+  hashtags: string[];
+  likes: number;
+  reposts: number;
+  timestampLabel: string;
+}
+
+export interface WeeklyLeagueMediaDigest {
+  matchweek: number;
+  editionTitle: string;
+  allMatchResultsSummary: Array<{
+    homeClubName: string;
+    awayClubName: string;
+    homeGoals: number;
+    awayGoals: number;
+    isGamerMatch: boolean;
+    isDerby: boolean;
+    highlightNote: string;
+  }>;
+  newsArticles: LeagueNewsArticle[]; // 6 - 10 artikel komprehensif lintas klub gamer & AI
+  socialFeed: LeagueSocialMediaPost[]; // 8 - 12 postingan medsos hidup & variatif
+}
+
+export interface ApplyQuantumEventsToLeagueParams {
+  matchweek: number;
+  totalMatchweeks?: number;
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  coaches: Record<string, Coach>;
+  formations?: Record<string, Formation>;
+  strategies?: Record<string, Strategy>;
+  fixtures: Fixture[];
+  standings?: LeagueStandingRow[];
+  triggeredQuantumEventIds?: string[];
+  pitchAndWeather?: MatchPitchAndWeather;
+  rng?: () => number;
+}
+
+export interface ApplyQuantumEventsToLeagueResult {
+  triggeredEvents: TriggeredQuantumSeasonEvent[];
+  nextTriggeredQuantumEventIds: string[];
+}
+
+function buildFallbackFormation(formationId: string): Formation {
+  return {
+    id: formationId,
+    name: formationId,
+    category: 'Balanced',
+    hasWingPresence: !['4-1-2-1-2', '3-5-2', '5-3-2'].includes(formationId),
+    slots: [],
+  };
+}
+
+function buildFallbackStrategy(strategyId: string): Strategy {
+  return {
+    id: strategyId,
+    name: strategyId.replace(/_/g, ' '),
+    description: '',
+    staminaDrain: 8,
+    wingZoneBonus: 0,
+    strongAgainst: [],
+    weakAgainst: [],
+    idealFormations: [],
+    quantumParams: {
+      basePhaseRad: 0,
+      tunnelKappa: 1,
+      fermiTemp: 1,
+    },
+  };
+}
+
+/**
+ * Menjalankan `rollQuantumSeasonEvents` lintas seluruh 20 klub (1 gamer + 19 AI) dan
+ * menerapkan seluruh dampak event secara nyata ke state klub & pemain untuk pekan berikutnya.
+ */
+export function applyQuantumSeasonEventsToLeague(
+  params: ApplyQuantumEventsToLeagueParams
+): ApplyQuantumEventsToLeagueResult {
+  const {
+    matchweek,
+    totalMatchweeks = 38,
+    clubs,
+    players,
+    coaches,
+    formations,
+    strategies,
+    fixtures,
+    standings,
+    triggeredQuantumEventIds = [],
+    pitchAndWeather,
+    rng = Math.random,
+  } = params;
+
+  const currentStandings = standings ?? computeLeagueStandings(clubs, fixtures);
+  const rankByClubId = new Map<string, number>();
+  for (const row of currentStandings) {
+    rankByClubId.set(row.clubId, row.rank);
+  }
+
+  // Petakan calon lawan pekan berikutnya (atau pekan berjalan di pekan terakhir) untuk deteksi DERBY_WEEK
+  const targetWeek = matchweek < totalMatchweeks ? matchweek + 1 : matchweek;
+  const opponentByClubId = new Map<string, { id: string; name: string }>();
+  for (const f of fixtures) {
+    if (f.matchweek !== targetWeek) continue;
+    const h = clubs[f.homeClubId];
+    const a = clubs[f.awayClubId];
+    if (h && a) {
+      opponentByClubId.set(h.id, { id: a.id, name: a.name });
+      opponentByClubId.set(a.id, { id: h.id, name: h.name });
+    }
+  }
+
+  const clubInputs: QuantumSeasonEventClubInput[] = Object.values(clubs).map((club) => {
+    const coach = coaches[club.coachId] ?? Object.values(coaches)[0];
+    const formation =
+      formations?.[club.formationId] ?? buildFallbackFormation(club.formationId);
+    const strategy =
+      strategies?.[club.tacticId] ?? buildFallbackStrategy(club.tacticId);
+
+    const uniqueIds = Array.from(
+      new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+    );
+    const squad = uniqueIds.map((id) => players[id]).filter(Boolean);
+    const startingXI = club.startingXI.map((id) => players[id]).filter(Boolean);
+    const bench = club.bench.map((id) => players[id]).filter(Boolean);
+
+    return {
+      id: club.id,
+      name: club.name,
+      shortName: club.shortName,
+      isGamer: club.isGamer,
+      coach,
+      formation,
+      strategy,
+      squad,
+      startingXI,
+      bench,
+      captainId: club.captainId,
+      viceCaptainId: club.viceCaptainId,
+      recentForm: club.recentForm,
+      tacticExposureScore: club.tacticExposureScore,
+      leagueRank: rankByClubId.get(club.id) ?? 10,
+      weeksSinceLastClubEvent: club.weeksSinceLastEvent ?? 2,
+      opponentClub: opponentByClubId.get(club.id),
+    };
+  });
+
+  const rollResult = rollQuantumSeasonEvents({
+    clubs: clubInputs,
+    matchweek,
+    totalMatchweeks,
+    triggeredEventIds: triggeredQuantumEventIds,
+    pitchAndWeather,
+    rng,
+  });
+
+  const triggeredClubIds = new Set<string>();
+
+  for (const ev of rollResult.allEvents) {
+    const club = clubs[ev.clubId];
+    if (!club) continue;
+    triggeredClubIds.add(club.id);
+
+    const squadIds = Array.from(
+      new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+    );
+
+    if (typeof ev.moraleDelta === 'number' && ev.moraleDelta !== 0) {
+      for (const pid of squadIds) {
+        const p = players[pid];
+        if (!p || p.originClubId === 'academy') continue;
+        p.morale = Math.round(clamp((p.morale ?? 68) + ev.moraleDelta, 20, 100));
+      }
+    }
+
+    if (typeof ev.staminaDelta === 'number' && ev.staminaDelta !== 0) {
+      for (const pid of squadIds) {
+        const p = players[pid];
+        if (!p || p.originClubId === 'academy') continue;
+        p.stamina = Math.round(clamp((p.stamina ?? 100) + ev.staminaDelta, 20, 100));
+      }
+    }
+
+    if (typeof ev.harmonyDelta === 'number' && ev.harmonyDelta !== 0) {
+      club.nextMatchHarmonyBonus = Number(
+        clamp((club.nextMatchHarmonyBonus ?? 0) + ev.harmonyDelta, -12, 12).toFixed(2)
+      );
+    }
+
+    if (typeof ev.ovrTempDelta === 'number' && ev.ovrTempDelta !== 0) {
+      club.nextMatchOvrTempBonus = Number(
+        clamp((club.nextMatchOvrTempBonus ?? 0) + ev.ovrTempDelta, -4, 4).toFixed(2)
+      );
+    }
+
+    if (typeof ev.exposureDelta === 'number' && ev.exposureDelta !== 0) {
+      const prevMap = club.tacticExposureScore ?? {};
+      const curVal = prevMap[club.tacticId] ?? 0;
+      club.tacticExposureScore = {
+        ...prevMap,
+        [club.tacticId]: Number(Math.max(0, curVal + ev.exposureDelta).toFixed(2)),
+      };
+    }
+
+    if (ev.suspendTarget && ev.targetPlayerId && players[ev.targetPlayerId]) {
+      const target = players[ev.targetPlayerId];
+      const nextSusp = getPlayerSuspendedRemaining(target) + 1;
+      target.suspendedMatchesRemaining = nextSusp;
+      target.suspendedWeeks = nextSusp;
+      if (!target.activeSuspensionReason) {
+        target.activeSuspensionReason = `Sanksi Liga: ${ev.title}`;
+      }
+    }
+
+    if (
+      typeof ev.injureTargetDays === 'number' &&
+      ev.injureTargetDays > 0 &&
+      ev.targetPlayerId &&
+      players[ev.targetPlayerId]
+    ) {
+      const target = players[ev.targetPlayerId];
+      const addedDays = clamp(Math.round(ev.injureTargetDays), 1, 10);
+      const nextInj = getPlayerInjuredRemaining(target) + addedDays;
+      target.injuredMatchesRemaining = nextInj;
+      target.injuryWeeks = nextInj;
+      if (!target.activeInjuryDiagnosis) {
+        target.activeInjuryDiagnosis = ev.title;
+        target.activeInjuryCause = 'MUSCLE_OVEREXERTION';
+        target.activeInjurySeverity =
+          addedDays >= 5 ? 'SEVERE_5_10' : addedDays >= 2 ? 'MODERATE_2_4' : 'MINOR_1';
+      }
+    }
+  }
+
+  for (const club of Object.values(clubs)) {
+    if (triggeredClubIds.has(club.id)) {
+      club.weeksSinceLastEvent = 0;
+    } else {
+      club.weeksSinceLastEvent = (club.weeksSinceLastEvent ?? 1) + 1;
+    }
+  }
+
+  return {
+    triggeredEvents: rollResult.allEvents,
+    nextTriggeredQuantumEventIds: rollResult.nextTriggeredEventIds,
+  };
+}
+
+export interface BuildWeeklyLeagueMediaDigestParams {
+  season?: number;
+  matchweek: number;
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  weekResults: MatchSimulationResult[];
+  fixtures: Fixture[];
+  triggeredEvents?: TriggeredQuantumSeasonEvent[];
+  preMatchStandings?: LeagueStandingRow[];
+  postMatchStandings?: LeagueStandingRow[];
+  pitchAndWeather?: MatchPitchAndWeather;
+}
+
+/**
+ * Generator Fase 4: Sorotan Media & Medsos Liga (`buildWeeklyLeagueMediaDigest`).
+ * Merangkum seluruh 10 laga pekan ini, seluruh Quantum Random Events (gamer + AI),
+ * laporan disiplin/cedera, statistik pemimpin liga, serta linimasa medsos dari berbagai sudut pandang.
+ */
+export function buildWeeklyLeagueMediaDigest(
+  params: BuildWeeklyLeagueMediaDigestParams
+): WeeklyLeagueMediaDigest {
+  const {
+    season,
+    matchweek,
+    clubs,
+    players,
+    weekResults,
+    fixtures,
+    triggeredEvents = [],
+    preMatchStandings,
+    postMatchStandings,
+    pitchAndWeather,
+  } = params;
+
+  const standingsAfter =
+    postMatchStandings ?? computeLeagueStandings(clubs, fixtures);
+  const standingsBefore = preMatchStandings ?? standingsAfter;
+
+  const rankAfterMap = new Map<string, LeagueStandingRow>();
+  const rankBeforeMap = new Map<string, LeagueStandingRow>();
+  for (const row of standingsAfter) rankAfterMap.set(row.clubId, row);
+  for (const row of standingsBefore) rankBeforeMap.set(row.clubId, row);
+
+  const gamerClub = Object.values(clubs).find((c) => c.isGamer);
+
+  // 1. Ringkasan seluruh 10 hasil pertandingan pekan ini
+  const allMatchResultsSummary = weekResults.map((res) => {
+    const homeClub = clubs[res.homeClubId];
+    const awayClub = clubs[res.awayClubId];
+    const homeName = homeClub?.name ?? res.homeClubId;
+    const awayName = awayClub?.name ?? res.awayClubId;
+    const isGamerMatch = Boolean(
+      homeClub?.isGamer || awayClub?.isGamer || res.homeClubId === gamerClub?.id || res.awayClubId === gamerClub?.id
+    );
+    const rivalry =
+      res.rivalry ??
+      evaluateClubRivalry(
+        { id: res.homeClubId, name: homeName },
+        { id: res.awayClubId, name: awayName }
+      );
+    const isDerby = Boolean(rivalry.isRivalry);
+
+    const homePreRank = rankBeforeMap.get(res.homeClubId)?.rank ?? 10;
+    const awayPreRank = rankBeforeMap.get(res.awayClubId)?.rank ?? 10;
+    const totalGoals = res.homeGoals + res.awayGoals;
+    const margin = Math.abs(res.homeGoals - res.awayGoals);
+    const totalReds = (res.homeRedCards ?? 0) + (res.awayRedCards ?? 0);
+
+    const isGiantKilling =
+      (res.outcome === 'HOME_WIN' && homePreRank - awayPreRank >= 6) ||
+      (res.outcome === 'AWAY_WIN' && awayPreRank - homePreRank >= 6);
+
+    let highlightNote = '';
+    if (isGiantKilling) {
+      const underdog = res.outcome === 'HOME_WIN' ? homeName : awayName;
+      const giant = res.outcome === 'HOME_WIN' ? awayName : homeName;
+      highlightNote = `Kejutan Giant-Killing! ${underdog} tumbangkan ${giant} (MOTM: ${res.motmPlayerName} ${res.motmRating.toFixed(1)}).`;
+    } else if (res.pitchBrawl) {
+      highlightNote = `${isDerby ? rivalry.rivalryName : 'Laga Memanas'} diwarnai insiden kericuhan (${totalReds} kartu merah).`;
+    } else if (isDerby) {
+      highlightNote = `${rivalry.rivalryName} berlangsung sengit; ${res.motmPlayerName} tampil paling menonjol.`;
+    } else if (margin >= 3) {
+      const winner = res.outcome === 'HOME_WIN' ? homeName : awayName;
+      highlightNote = `Dominasi mutlak ${winner} dengan kemenangan selisih ${margin} gol.`;
+    } else if (totalGoals >= 5) {
+      highlightNote = `Hujan ${totalGoals} gol terbuka; duel penuh drama hingga peluit akhir.`;
+    } else if (totalReds > 0) {
+      highlightNote = `Laga keras berbuah ${totalReds} kartu merah; ${res.motmPlayerName} kunci poin penting.`;
+    } else if (res.blunder) {
+      highlightNote = `Kesalahan fatal ${res.blunder.playerName} menjadi titik balik pertandingan.`;
+    } else if (homePreRank <= 4 && awayPreRank <= 4) {
+      highlightNote = `Bentrokan langsung zona empat besar dengan tensi taktis tinggi.`;
+    } else if (homePreRank >= 16 && awayPreRank >= 16) {
+      highlightNote = `Duel enam poin krusial di zona papan bawah klasemen.`;
+    } else {
+      highlightNote = `${res.motmPlayerName} jadi pembeda dengan rating ${res.motmRating.toFixed(1)}.`;
+    }
+
+    return {
+      homeClubName: homeName,
+      awayClubName: awayName,
+      homeGoals: res.homeGoals,
+      awayGoals: res.awayGoals,
+      isGamerMatch,
+      isDerby,
+      highlightNote,
+    };
+  });
+
+  // 2. Artikel Berita Liga (6 - 10 artikel komprehensif lintas klub gamer & AI)
+  const newsArticles: LeagueNewsArticle[] = [];
+  const gamerResult = weekResults.find(
+    (r) => clubs[r.homeClubId]?.isGamer || clubs[r.awayClubId]?.isGamer
+  );
+
+  if (gamerResult && gamerClub) {
+    const isGamerHome = gamerResult.homeClubId === gamerClub.id;
+    const oppId = isGamerHome ? gamerResult.awayClubId : gamerResult.homeClubId;
+    const oppName = clubs[oppId]?.name ?? oppId;
+    const gamerGoals = isGamerHome ? gamerResult.homeGoals : gamerResult.awayGoals;
+    const oppGoals = isGamerHome ? gamerResult.awayGoals : gamerResult.homeGoals;
+    const gamerOutcomeLabel =
+      gamerGoals > oppGoals
+        ? 'Raih Kemenangan Penting'
+        : gamerGoals === oppGoals
+          ? 'Berbagi Poin Sengit'
+          : 'Telan Kekalahan Pahit';
+    const gamerRankNow = rankAfterMap.get(gamerClub.id)?.rank ?? 10;
+    const gamerRankPrev = rankBeforeMap.get(gamerClub.id)?.rank ?? gamerRankNow;
+    const rankShiftText =
+      gamerRankNow < gamerRankPrev
+        ? `naik ke posisi #${gamerRankNow}`
+        : gamerRankNow > gamerRankPrev
+          ? `turun ke peringkat #${gamerRankNow}`
+          : `bertahan di peringkat #${gamerRankNow}`;
+    const goalNames = gamerResult.goals
+      .filter((g) => !g.isOwnGoal && g.teamId === gamerClub.id)
+      .map((g) => `${g.scorerName} (${g.minute}')`)
+      .slice(0, 3);
+    const weatherText = pitchAndWeather
+      ? ` di atas kondisi ${pitchAndWeather.pitchConditionLabel.toLowerCase()} (${pitchAndWeather.weatherLabel})`
+      : '';
+
+    newsArticles.push({
+      id: `news_w${matchweek}_gamer`,
+      categoryBadge: 'KABAR KLUB ANDA',
+      outletName: 'Koran Olahraga Eropa',
+      headline: `${gamerClub.name} ${gamerOutcomeLabel} ${gamerGoals}-${oppGoals} Kontra ${oppName}`,
+      summary: `Bertanding${weatherText}, ${gamerClub.name} kini ${rankShiftText} klasemen sementara. ${
+        goalNames.length > 0
+          ? `Pencetak gol kubu Anda: ${goalNames.join(', ')}. `
+          : ''
+      }Pemain terbaik laga disematkan kepada ${gamerResult.motmPlayerName} (rating ${gamerResult.motmRating.toFixed(1)}).`,
+      relatedClubNames: [gamerClub.name, oppName],
+      isImportant: true,
+    });
+  }
+
+  // Headline Liga: Pergeseran puncak / giant-killing / rivalitas terbesar
+  const topLeaderAfter = standingsAfter[0];
+  const topLeaderBefore = standingsBefore[0];
+  const runnerUpAfter = standingsAfter[1];
+  const giantKillSummary = allMatchResultsSummary.find((m) =>
+    m.highlightNote.startsWith('Kejutan Giant-Killing!')
+  );
+  const biggestAiMatch = weekResults
+    .filter((r) => !clubs[r.homeClubId]?.isGamer && !clubs[r.awayClubId]?.isGamer)
+    .sort(
+      (a, b) =>
+        Math.abs(b.homeGoals - b.awayGoals) * 2 +
+        (b.homeGoals + b.awayGoals) -
+        (Math.abs(a.homeGoals - a.awayGoals) * 2 + (a.homeGoals + a.awayGoals))
+    )[0];
+
+  if (topLeaderAfter) {
+    const leadChanged = topLeaderBefore && topLeaderBefore.clubId !== topLeaderAfter.clubId;
+    const ptsGap = runnerUpAfter ? topLeaderAfter.pts - runnerUpAfter.pts : 0;
+    const relZoneClubs = standingsAfter.slice(-3).map((r) => r.shortName);
+    newsArticles.push({
+      id: `news_w${matchweek}_headline`,
+      categoryBadge: 'HEADLINE LIGA',
+      outletName: 'Radar Liga',
+      headline: leadChanged
+        ? `Kudeta Puncak! ${topLeaderAfter.clubName} Ambil Alih Takhta Pekan ${matchweek}`
+        : `${topLeaderAfter.clubName} Kokoh di Puncak Usai Pekan ${matchweek} (${topLeaderAfter.pts} Poin)`,
+      summary: `${
+        leadChanged && topLeaderBefore
+          ? `${topLeaderAfter.clubName} menggeser ${topLeaderBefore.clubName} ke luar posisi teratas dengan koleksi ${topLeaderAfter.pts} poin. `
+          : `${topLeaderAfter.clubName} memimpin klasemen dengan keunggulan ${ptsGap} poin atas ${runnerUpAfter?.clubName ?? 'pesaing terdekat'}. `
+      }${
+        giantKillSummary
+          ? `Di laga lain, ${giantKillSummary.homeClubName} vs ${giantKillSummary.awayClubName} (${giantKillSummary.homeGoals}-${giantKillSummary.awayGoals}) mencuri perhatian. `
+          : ''
+      }Sementara zona degradasi dihuni ${relZoneClubs.join(', ')}.`,
+      relatedClubNames: [
+        topLeaderAfter.clubName,
+        ...(runnerUpAfter ? [runnerUpAfter.clubName] : []),
+      ],
+      isImportant: true,
+    });
+  }
+
+  // Artikel Kejadian Kuantum Pekan Ini (gamer + AI)
+  for (let i = 0; i < triggeredEvents.length; i++) {
+    const ev = triggeredEvents[i];
+    newsArticles.push({
+      id: `news_w${matchweek}_qev_${ev.eventId}_${i}`,
+      categoryBadge: ev.isGamer
+        ? 'KABAR KLUB ANDA'
+        : ev.category === 'QUANTUM_ANOMALY'
+          ? 'MOMEN LANGKA'
+          : 'DINAMIKA KLUB',
+      outletName: ev.category === 'TACTICAL_LEAK' ? 'Gazetta Taktik' : 'Inside Liga Eropa',
+      headline: ev.newsHeadline,
+      summary: ev.newsBody,
+      relatedClubNames: [ev.clubName],
+      isImportant:
+        ev.isGamer ||
+        Boolean(ev.suspendTarget || ev.injureTargetDays) ||
+        Math.abs(ev.moraleDelta ?? 0) >= 5,
+    });
+  }
+
+  // Artikel Disiplin & Medis lintas 10 pertandingan
+  const redCardNotes: string[] = [];
+  const severeInjuryNotes: string[] = [];
+  const disciplineClubNames = new Set<string>();
+
+  for (const res of weekResults) {
+    for (const ev of res.events) {
+      const pClub = clubs[ev.teamId]?.name ?? '';
+      if (ev.type === 'RED_CARD') {
+        const reason = ev.cardIncident?.disciplineLabel ?? 'Pelanggaran Keras';
+        redCardNotes.push(`${ev.playerName} (${pClub} — ${reason})`);
+        if (pClub) disciplineClubNames.add(pClub);
+      } else if (
+        ev.type === 'INJURY' &&
+        ((ev.injuryWeeks ?? 1) >= 2 || ev.injuryReport?.severity !== 'MINOR_1')
+      ) {
+        const diag = ev.injuryReport?.diagnosisLabel ?? 'Cedera Otot';
+        const out = ev.injuryReport?.matchesOut ?? ev.injuryWeeks ?? 2;
+        severeInjuryNotes.push(`${ev.playerName} (${pClub}: ${diag}, absen ${out} laga)`);
+        if (pClub) disciplineClubNames.add(pClub);
+      }
+    }
+  }
+
+  newsArticles.push({
+    id: `news_w${matchweek}_discipline_med`,
+    categoryBadge: 'DISIPLIN & MEDIS',
+    outletName: 'Komite Medis & Disiplin',
+    headline:
+      redCardNotes.length > 0 || severeInjuryNotes.length > 0
+        ? `Laporan Medis & Komdis Pekan ${matchweek}: ${redCardNotes.length} Kartu Merah, ${severeInjuryNotes.length} Cedera Serius`
+        : `Pekan ${matchweek} Berjalan Bersih dan Sportif di Seluruh Stadion`,
+    summary:
+      redCardNotes.length > 0 || severeInjuryNotes.length > 0
+        ? `${
+            redCardNotes.length > 0
+              ? `Catatan kartu merah pekan ini menimpa ${redCardNotes.slice(0, 3).join('; ')}. `
+              : ''
+          }${
+            severeInjuryNotes.length > 0
+              ? `Ruang perawatan liga mencatat absennya ${severeInjuryNotes.slice(0, 3).join('; ')}.`
+              : ''
+          }`.trim()
+        : `Tidak ada insiden kartu merah maupun cedera parah sepanjang 10 pertandingan Pekan ${matchweek}, menjaga kedalaman skuad seluruh kontestan jelang pekan depan.`,
+    relatedClubNames: Array.from(disciplineClubNames).slice(0, 4),
+    isImportant: redCardNotes.length > 0 || severeInjuryNotes.length > 0,
+  });
+
+  // Artikel Bursa Statistik: Top Skor, Playmaker & Kiper Clean Sheet
+  const allRealPlayers = Object.values(players).filter(
+    (p) => p.originClubId !== 'academy'
+  );
+  const topScorer = [...allRealPlayers].sort(
+    (a, b) => b.seasonGoals - a.seasonGoals || b.seasonAssists - a.seasonAssists
+  )[0];
+  const topPlaymaker = [...allRealPlayers].sort(
+    (a, b) => b.seasonAssists - a.seasonAssists || b.seasonGoals - a.seasonGoals
+  )[0];
+  const topGk = [...allRealPlayers]
+    .filter((p) => p.primaryPos === 'GK')
+    .sort((a, b) => b.seasonCleanSheets - a.seasonCleanSheets || b.seasonSaves - a.seasonSaves)[0];
+
+  if (topScorer && topGk) {
+    const scorerClub = clubs[topScorer.currentClubId]?.shortName ?? topScorer.currentClubId;
+    const playClub = topPlaymaker
+      ? clubs[topPlaymaker.currentClubId]?.shortName ?? topPlaymaker.currentClubId
+      : '';
+    const gkClub = clubs[topGk.currentClubId]?.shortName ?? topGk.currentClubId;
+
+    newsArticles.push({
+      id: `news_w${matchweek}_stats`,
+      categoryBadge: 'BURSA STATISTIK',
+      outletName: 'Opta Nusantara',
+      headline: `Peta Statistik Pekan ${matchweek}: ${topScorer.name} Memimpin Perburuan Sepatu Emas`,
+      summary: `${topScorer.name} (${scorerClub}) memuncaki daftar top skor sementara dengan ${topScorer.seasonGoals} gol${
+        topPlaymaker
+          ? `, disokong bursa assist yang dipimpin ${topPlaymaker.name} (${playClub}, ${topPlaymaker.seasonAssists} assist)`
+          : ''
+      }. Di bawah mistar, ${topGk.name} (${gkClub}) membukukan ${topGk.seasonCleanSheets} clean sheet terbanyak di liga.`,
+      relatedClubNames: [
+        clubs[topScorer.currentClubId]?.name ?? scorerClub,
+        clubs[topGk.currentClubId]?.name ?? gkClub,
+      ],
+      isImportant: false,
+    });
+  }
+
+  // Sorotan Rival AI (pastikan artikel minimal 6 dan maksimal 10)
+  const aiFeaturedMatches = weekResults
+    .filter((r) => !clubs[r.homeClubId]?.isGamer && !clubs[r.awayClubId]?.isGamer)
+    .sort((a, b) => {
+      const scoreA =
+        Math.abs(a.homeGoals - a.awayGoals) * 2 +
+        (a.homeGoals + a.awayGoals) +
+        (a.rivalry?.isRivalry ? 4 : 0) +
+        (a.pitchBrawl ? 3 : 0);
+      const scoreB =
+        Math.abs(b.homeGoals - b.awayGoals) * 2 +
+        (b.homeGoals + b.awayGoals) +
+        (b.rivalry?.isRivalry ? 4 : 0) +
+        (b.pitchBrawl ? 3 : 0);
+      return scoreB - scoreA;
+    });
+
+  for (const aiRes of aiFeaturedMatches) {
+    if (newsArticles.length >= 9) break;
+    const hName = clubs[aiRes.homeClubId]?.name ?? aiRes.homeClubId;
+    const aName = clubs[aiRes.awayClubId]?.name ?? aiRes.awayClubId;
+    const summaryObj = allMatchResultsSummary.find(
+      (s) => s.homeClubName === hName && s.awayClubName === aName
+    );
+    const alreadyCovered = newsArticles.some(
+      (a) =>
+        a.categoryBadge === 'SOROTAN RIVAL AI' &&
+        a.relatedClubNames.includes(hName) &&
+        a.relatedClubNames.includes(aName)
+    );
+    if (alreadyCovered) continue;
+
+    newsArticles.push({
+      id: `news_w${matchweek}_ai_${aiRes.homeClubId}_${aiRes.awayClubId}`,
+      categoryBadge: 'SOROTAN RIVAL AI',
+      outletName: 'Gazetta Taktik',
+      headline: summaryObj?.isDerby
+        ? `Drama Derbi AI: ${hName} ${aiRes.homeGoals}-${aiRes.awayGoals} ${aName}`
+        : `Sorotan Rival: ${hName} ${aiRes.homeGoals}-${aiRes.awayGoals} ${aName}`,
+      summary: `${summaryObj?.highlightNote ?? `${aiRes.motmPlayerName} memimpin jalannya laga.`} ${hName} kini berada di posisi #${
+        rankAfterMap.get(aiRes.homeClubId)?.rank ?? '-'
+      }, sementara ${aName} menempati peringkat #${
+        rankAfterMap.get(aiRes.awayClubId)?.rank ?? '-'
+      }.`,
+      relatedClubNames: [hName, aName],
+      isImportant: Boolean(summaryObj?.isDerby || aiRes.pitchBrawl),
+    });
+  }
+
+  // Fallback jika masih < 6 artikel
+  if (newsArticles.length < 6 && biggestAiMatch) {
+    const hName = clubs[biggestAiMatch.homeClubId]?.name ?? biggestAiMatch.homeClubId;
+    const aName = clubs[biggestAiMatch.awayClubId]?.name ?? biggestAiMatch.awayClubId;
+    newsArticles.push({
+      id: `news_w${matchweek}_roundup`,
+      categoryBadge: 'HEADLINE LIGA',
+      outletName: 'Koran Olahraga Eropa',
+      headline: `Rangkuman Klasemen Pekan ${matchweek}: Persaingan Empat Besar Kian Ketat`,
+      summary: `Sepuluh laga pekan ${matchweek} menghasilkan ${weekResults.reduce(
+        (acc, r) => acc + r.homeGoals + r.awayGoals,
+        0
+      )} gol total, termasuk bentrokan ${hName} vs ${aName} (${biggestAiMatch.homeGoals}-${biggestAiMatch.awayGoals}).`,
+      relatedClubNames: [hName, aName],
+      isImportant: false,
+    });
+  }
+
+  const finalNewsArticles = newsArticles.slice(0, 10);
+
+  // 3. Linimasa Media Sosial Dinamis (8 - 12 postingan hidup & variatif)
+  const socialFeed: LeagueSocialMediaPost[] = [];
+  const timeLabels = [
+    'Baru saja',
+    '6 mnt lalu',
+    '14 mnt lalu',
+    '23 mnt lalu',
+    '37 mnt lalu',
+    '49 mnt lalu',
+    '1 jam lalu',
+    '2 jam lalu',
+    '3 jam lalu',
+    '4 jam lalu',
+    '5 jam lalu',
+    '6 jam lalu',
+  ];
+
+  const pushSocial = (
+    post: Omit<LeagueSocialMediaPost, 'id' | 'timestampLabel'>
+  ) => {
+    if (socialFeed.length >= 12) return;
+    const idx = socialFeed.length;
+    socialFeed.push({
+      ...post,
+      id: `soc_w${matchweek}_${idx + 1}`,
+      timestampLabel: timeLabels[idx % timeLabels.length],
+    });
+  };
+
+  // A. Postingan dari Quantum Events pekan ini (gamer + AI)
+  for (const ev of triggeredEvents) {
+    const roleBadge: LeagueSocialMediaPost['roleBadge'] = ev.socialHandle
+      .toLowerCase()
+      .includes('taktik') || ev.socialHandle.toLowerCase().includes('coach')
+      ? 'Analis Taktik'
+      : ev.socialHandle.toLowerCase().includes('opta') ||
+          ev.socialHandle.toLowerCase().includes('stat') ||
+          ev.socialHandle.toLowerCase().includes('data')
+        ? 'Akun Statistik'
+        : ev.socialHandle.toLowerCase().includes('ultra') ||
+            ev.socialHandle.toLowerCase().includes('fans') ||
+            ev.socialHandle.toLowerCase().includes('tribun')
+          ? 'Suporter'
+          : 'Jurnalis';
+
+    pushSocial({
+      authorName: ev.socialHandle.replace('@', '').replace(/([A-Z])/g, ' $1').trim(),
+      handle: ev.socialHandle.replace(/\s+/g, ''),
+      roleBadge,
+      content: ev.socialPost,
+      hashtags: [
+        `#Pekan${matchweek}`,
+        `#${clubs[ev.clubId]?.shortName ?? 'Liga'}`,
+      ],
+      likes: ev.isGamer ? 4280 : 1850 + Math.round(ev.baseAmplitude * 2400),
+      reposts: ev.isGamer ? 910 : 340 + Math.round(ev.baseAmplitude * 520),
+    });
+  }
+
+  // B. Suporter Klub Gamer bereaksi atas hasil laga
+  if (gamerResult && gamerClub) {
+    const isGamerHome = gamerResult.homeClubId === gamerClub.id;
+    const gGoals = isGamerHome ? gamerResult.homeGoals : gamerResult.awayGoals;
+    const oGoals = isGamerHome ? gamerResult.awayGoals : gamerResult.homeGoals;
+    const oppId = isGamerHome ? gamerResult.awayClubId : gamerResult.homeClubId;
+    const oppShort = clubs[oppId]?.shortName ?? oppId;
+    const gHomeName = clubs[gamerResult.homeClubId]?.name ?? gamerResult.homeClubId;
+    const gAwayName = clubs[gamerResult.awayClubId]?.name ?? gamerResult.awayClubId;
+
+    pushSocial({
+      authorName: `Tribun ${gamerClub.shortName}`,
+      handle: `@Tribun${gamerClub.shortName.replace(/[^A-Za-z0-9]/g, '')}`,
+      roleBadge: 'Suporter',
+      content:
+        gGoals > oGoals
+          ? `Tiga poin penuh dari laga kontra ${oppShort}! ${gamerResult.motmPlayerName} tampil menggila sepanjang 90 menit. Jalan terus, ${gamerClub.name}!`
+          : gGoals === oGoals
+            ? `Skor ${gGoals}-${oGoals} lawan ${oppShort} terasa menegangkan sampai akhir. Apresiasi kerja keras skuad ${gamerClub.name}, pekan depan wajib menang!`
+            : `Kecewa berat kalah ${gGoals}-${oGoals} dari ${oppShort}. Lini tengah dan penyelesaian akhir ${gamerClub.name} harus segera dievaluasi sebelum pekan berikutnya!`,
+      hashtags: [`#${gamerClub.shortName}`, `#Pekan${matchweek}`],
+      likes: gGoals > oGoals ? 6420 : gGoals === oGoals ? 3190 : 4870,
+      reposts: gGoals > oGoals ? 1420 : 680,
+    });
+
+    // Analis Taktik membahas laga gamer (termasuk prinsip kuantum/cuaca jika muncul)
+    const qSum = gamerResult.quantumPrinciplesSummary;
+    const tacticalAngle = qSum?.homeTunnelBreakthrough || qSum?.awayTunnelBreakthrough
+      ? 'Terobosan sudut sempit lewat celah pertahanan sukses membongkar barikade rapat lawan.'
+      : qSum?.homeSuperpositionActive || qSum?.awaySuperpositionActive
+        ? 'Pemain serbabisa di Starting XI memberi keluwesan transisi bentuk yang menyulitkan pressing lawan.'
+        : pitchAndWeather
+          ? `Faktor ${pitchAndWeather.weatherLabel.toLowerCase()} sangat memengaruhi tempo aliran bola di babak kedua.`
+          : 'Kedisiplinan jarak antar-lini menentukan kontrol ruang di sektor tengah.';
+
+    pushSocial({
+      authorName: 'Papan Taktik ID',
+      handle: '@PapanTaktikID',
+      roleBadge: 'Analis Taktik',
+      content: `Bedah laga ${gHomeName} ${gamerResult.homeGoals}-${gamerResult.awayGoals} ${gAwayName}: ${tacticalAngle} Rating ${gamerResult.motmRating.toFixed(1)} milik ${gamerResult.motmPlayerName} pantas jadi sorotan utama.`,
+      hashtags: ['#BedahTaktik', `#Pekan${matchweek}`],
+      likes: 2740,
+      reposts: 615,
+    });
+  }
+
+  // C. Akun Statistik Liga
+  if (topScorer && topLeaderAfter) {
+    pushSocial({
+      authorName: 'Opta Liga Eropa',
+      handle: '@OptaLigaID',
+      roleBadge: 'Akun Statistik',
+      content: `Pekan ${matchweek} dalam angka: ${topLeaderAfter.clubName} puncaki klasemen (${topLeaderAfter.pts} pts, GD ${topLeaderAfter.gd >= 0 ? '+' : ''}${topLeaderAfter.gd}). Top Skor: ${topScorer.name} (${topScorer.seasonGoals} gol). Clean Sheet terbanyak: ${topGk?.name ?? '-'} (${topGk?.seasonCleanSheets ?? 0}).`,
+      hashtags: ['#StatistikLiga', '#DataPertandingan'],
+      likes: 5120,
+      reposts: 1640,
+    });
+  }
+
+  // D. Jurnalis Liga menyoroti kejutan / rivalitas pekan ini
+  const highlightedMatch =
+    weekResults.find((r) => {
+      const sum = allMatchResultsSummary.find(
+        (m) =>
+          m.homeClubName === (clubs[r.homeClubId]?.name ?? r.homeClubId) &&
+          m.awayClubName === (clubs[r.awayClubId]?.name ?? r.awayClubId)
+      );
+      return Boolean(sum && !sum.isGamerMatch && (sum.isDerby || sum.highlightNote.includes('Giant-Killing')));
+    }) ?? biggestAiMatch;
+
+  if (highlightedMatch) {
+    const hName = clubs[highlightedMatch.homeClubId]?.name ?? highlightedMatch.homeClubId;
+    const aName = clubs[highlightedMatch.awayClubId]?.name ?? highlightedMatch.awayClubId;
+    pushSocial({
+      authorName: 'Koridor Liga Eropa',
+      handle: '@KoridorLigaID',
+      roleBadge: 'Jurnalis',
+      content: `Tensi luar biasa di laga ${hName} ${highlightedMatch.homeGoals}-${highlightedMatch.awayGoals} ${aName}! ${
+        highlightedMatch.pitchBrawl
+          ? 'Komite Disiplin dipastikan turun tangan meninjau keributan di lapangan.'
+          : `${highlightedMatch.motmPlayerName} mencuri panggung utama pekan ini.`
+      }`,
+      hashtags: [`#Pekan${matchweek}`, '#LigaEropa'],
+      likes: 3490,
+      reposts: 830,
+    });
+  }
+
+  // E. Suporter Klub AI yang menang & yang kalah/terpukul
+  const aiWinResults = weekResults.filter(
+    (r) =>
+      !clubs[r.homeClubId]?.isGamer &&
+      !clubs[r.awayClubId]?.isGamer &&
+      r.outcome !== 'DRAW'
+  );
+  if (aiWinResults[0]) {
+    const r = aiWinResults[0];
+    const winner = r.outcome === 'HOME_WIN' ? clubs[r.homeClubId] : clubs[r.awayClubId];
+    const loser = r.outcome === 'HOME_WIN' ? clubs[r.awayClubId] : clubs[r.homeClubId];
+    if (winner && loser) {
+      pushSocial({
+        authorName: `Curva ${winner.shortName}`,
+        handle: `@Curva${winner.shortName.replace(/[^A-Za-z0-9]/g, '')}`,
+        roleBadge: 'Suporter',
+        content: `Malam sempurna! Menumbangkan ${loser.name} (${r.homeGoals}-${r.awayGoals}) membuktikan mentalitas ${winner.name} sedang berada di jalur yang tepat!`,
+        hashtags: [`#${winner.shortName}`, '#Matchday'],
+        likes: 2890,
+        reposts: 590,
+      });
+
+      pushSocial({
+        authorName: `Suara Fans ${loser.shortName}`,
+        handle: `@Fans${loser.shortName.replace(/[^A-Za-z0-9]/g, '')}`,
+        roleBadge: 'Suporter',
+        content: `Penampilan mengecewakan kontra ${winner.shortName}. Kalau permainan tidak segera diperbaiki, ${loser.name} bakal makin tertinggal di klasemen!`,
+        hashtags: [`#${loser.shortName}`, '#Evaluasi'],
+        likes: 1940,
+        reposts: 410,
+      });
+    }
+  }
+
+  // F. Akun Resmi Klub Pemuncak Klasemen & Akun Resmi Klub Gamer
+  if (topLeaderAfter) {
+    pushSocial({
+      authorName: `${topLeaderAfter.clubName} Official`,
+      handle: `@${topLeaderAfter.shortName.replace(/[^A-Za-z0-9]/g, '')}Official`,
+      roleBadge: 'Akun Klub',
+      content: `Terima kasih atas dukungan luar biasa hingga Pekan ${matchweek}. Posisi #1 dengan ${topLeaderAfter.pts} poin adalah hasil kerja keras seluruh elemen klub. Tetap rendah hati dan fokus ke laga berikutnya!`,
+      hashtags: [`#${topLeaderAfter.shortName}`, `#MW${matchweek}`],
+      likes: 8450,
+      reposts: 2110,
+    });
+  }
+
+  if (gamerClub && (!topLeaderAfter || topLeaderAfter.clubId !== gamerClub.id)) {
+    const gRank = rankAfterMap.get(gamerClub.id)?.rank ?? 10;
+    pushSocial({
+      authorName: `${gamerClub.name} Official`,
+      handle: `@${gamerClub.shortName.replace(/[^A-Za-z0-9]/g, '')}Official`,
+      roleBadge: 'Akun Klub',
+      content: `Pekan ${matchweek} tuntas. Kami kini duduk di peringkat #${gRank}. Terima kasih kepada seluruh pendukung yang selalu mengawal ${gamerClub.name} di dalam maupun luar kandang!`,
+      hashtags: [`#${gamerClub.shortName}`, `#Pekan${matchweek}`],
+      likes: 5890,
+      reposts: 1290,
+    });
+  }
+
+  // G. Tambahan pengisi agar linimasa selalu minimal 8 postingan hidup & variatif
+  const extraAiFixtures = weekResults.filter(
+    (r) => !clubs[r.homeClubId]?.isGamer && !clubs[r.awayClubId]?.isGamer
+  );
+  for (let idx = 1; idx < extraAiFixtures.length && socialFeed.length < 9; idx++) {
+    const r = extraAiFixtures[idx];
+    const hClub = clubs[r.homeClubId];
+    const aClub = clubs[r.awayClubId];
+    if (!hClub || !aClub) continue;
+    pushSocial({
+      authorName: idx % 2 === 0 ? 'Jurnalis Tribun' : 'Radar Taktik',
+      handle: idx % 2 === 0 ? '@JurnalisTribun' : '@RadarTaktik',
+      roleBadge: idx % 2 === 0 ? 'Jurnalis' : 'Analis Taktik',
+      content: `Catatan Pekan ${matchweek}: ${hClub.name} bermain ${r.homeGoals}-${r.awayGoals} melawan ${aClub.name}. ${r.motmPlayerName} mencatat rating ${r.motmRating.toFixed(1)} dan menjaga ritme permainan timnya.`,
+      hashtags: [`#${hClub.shortName}vs${aClub.shortName}`, `#Pekan${matchweek}`],
+      likes: 1320 + idx * 175,
+      reposts: 210 + idx * 35,
+    });
+  }
+
+  return {
+    matchweek,
+    editionTitle: `Edisi Pekan ${matchweek}${season ? ` • Musim ${season}` : ''} — Sorotan Media & Linimasa Liga`,
+    allMatchResultsSummary,
+    newsArticles: finalNewsArticles,
+    socialFeed: socialFeed.slice(0, 12),
+  };
+}
+
+// ============================================================================
+// INTEGRASI SEASON ENGINE v3.0: AWARDS, TOP SCORER/ASSIST, FANATICISM & HOF
+// ============================================================================
+
+export interface SeasonPlayerCareerLedger {
+  playerId: string;
+  playerName: string;
+  clubId: string;
+  clubName: string;
+  position: string;
+  age: number;
+  appearances: number;
+  minutesPlayed: number;
+  goals: number;
+  assists: number;
+  cleanSheets: number;
+  tackles: number;
+  saves: number;
+  yellowCards: number;
+  redCards: number;
+  motmCount: number;
+  ratingSum: number;
+  avgRating: number;
+}
+
+export interface HallOfFameMilestone {
+  id: string;
+  season: number;
+  matchweek: number;
+  category: 'RECORD_WIN' | 'INDIVIDUAL_MASTERCLASS' | 'GOLDEN_BOOT' | 'CHAMPION_DNA';
+  title: string;
+  holderName: string;
+  clubName: string;
+  valueLabel: string;
+}
+
+export interface EndOfSeasonAwardsBundle {
+  goldenBoot: SeasonPlayerCareerLedger | null;
+  playmakerAward: SeasonPlayerCareerLedger | null;
+  goldenGlove: SeasonPlayerCareerLedger | null;
+  bestDefender: SeasonPlayerCareerLedger | null;
+  playerOfTheSeason: SeasonPlayerCareerLedger | null;
+  youngPlayerOfTheSeason: SeasonPlayerCareerLedger | null;
+}
+
+export interface SeasonLeagueSyncState {
+  seasonNumber: number;
+  playerLedger: Record<string, SeasonPlayerCareerLedger>;
+  clubFanaticism: Record<string, number>; // 0 - 100
+  hallOfFame: HallOfFameMilestone[];
+  committedMatchKeys: string[];
+}
+
+export function createInitialSeasonLeagueSyncState(
+  seasonNumber: number,
+  clubs: Record<string, ClubState>
+): SeasonLeagueSyncState {
+  const clubFanaticism: Record<string, number> = {};
+  for (const club of Object.values(clubs)) {
+    const profile = getClubSupporterProfile(club.id, club.name);
+    clubFanaticism[club.id] = profile?.fanaticismIndex ?? 70;
+  }
+  return {
+    seasonNumber,
+    playerLedger: {},
+    clubFanaticism,
+    hallOfFame: [],
+    committedMatchKeys: [],
+  };
+}
+
+export function applyMatchResultToSeasonEngine(
+  state: SeasonLeagueSyncState,
+  result: MatchSimulationResultV3,
+  playerAgeLookup: Record<string, number>
+): SeasonLeagueSyncState {
+  const matchKey = `S${state.seasonNumber}-W${result.matchweek}-${result.homeClubId}-vs-${result.awayClubId}`;
+  if (state.committedMatchKeys.includes(matchKey)) {
+    return state; // Proteksi idempoten agar tidak terhitung ganda
+  }
+
+  const nextPlayerLedger: Record<string, SeasonPlayerCareerLedger> = { ...state.playerLedger };
+  const nextClubFanaticism: Record<string, number> = { ...state.clubFanaticism };
+  const nextHallOfFame: HallOfFameMilestone[] = [...state.hallOfFame];
+
+  // 1. Perbarui Fanatisme Suporter kedua klub (clamped 10 - 100)
+  const prevHomeFan = nextClubFanaticism[result.homeClubId] ?? 70;
+  const prevAwayFan = nextClubFanaticism[result.awayClubId] ?? 70;
+  nextClubFanaticism[result.homeClubId] = Math.max(
+    10,
+    Math.min(100, prevHomeFan + result.homeFanaticismDelta)
+  );
+  nextClubFanaticism[result.awayClubId] = Math.max(
+    10,
+    Math.min(100, prevAwayFan + result.awayFanaticismDelta)
+  );
+
+  // 2. Sinkronisasi statistik & rating setiap pemain yang tampil
+  for (const pr of result.playerRatings) {
+    const isHome = pr.clubId === result.homeClubId;
+    const clubName = isHome ? result.homeClubName : result.awayClubName;
+    const conceded = isHome ? result.awayGoals : result.homeGoals;
+    const earnedCleanSheet =
+      conceded === 0 &&
+      pr.minutesPlayed >= 60 &&
+      (pr.position === 'GK' || ['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(pr.position))
+        ? 1
+        : 0;
+
+    const existing = nextPlayerLedger[pr.playerId];
+    const appearances = (existing?.appearances ?? 0) + 1;
+    const ratingSum = (existing?.ratingSum ?? 0) + pr.rating;
+
+    nextPlayerLedger[pr.playerId] = {
+      playerId: pr.playerId,
+      playerName: pr.playerName,
+      clubId: pr.clubId,
+      clubName,
+      position: pr.position,
+      age: playerAgeLookup[pr.playerId] ?? existing?.age ?? 25,
+      appearances,
+      minutesPlayed: (existing?.minutesPlayed ?? 0) + pr.minutesPlayed,
+      goals: (existing?.goals ?? 0) + pr.goals,
+      assists: (existing?.assists ?? 0) + pr.assists,
+      cleanSheets: (existing?.cleanSheets ?? 0) + earnedCleanSheet,
+      tackles: (existing?.tackles ?? 0) + pr.tackles,
+      saves: (existing?.saves ?? 0) + pr.saves,
+      yellowCards: (existing?.yellowCards ?? 0) + pr.yellowCards,
+      redCards: (existing?.redCards ?? 0) + pr.redCards,
+      motmCount: (existing?.motmCount ?? 0) + (pr.isManOfTheMatch ? 1 : 0),
+      ratingSum,
+      avgRating: Math.round((ratingSum / appearances) * 100) / 100,
+    };
+
+    // Catat Hall of Fame jika terjadi hat-trick atau rating masterclass >= 9.6
+    if (pr.goals >= 3 || pr.rating >= 9.6) {
+      nextHallOfFame.push({
+        id: `HOF-${matchKey}-${pr.playerId}`,
+        season: state.seasonNumber,
+        matchweek: result.matchweek,
+        category: 'INDIVIDUAL_MASTERCLASS',
+        title: pr.goals >= 3 ? 'Hat-Trick Bersejarah' : 'Performa Sempurna Laga',
+        holderName: pr.playerName,
+        clubName,
+        valueLabel: `${pr.goals} Gol • ${pr.assists} Assist • Rating ${pr.rating.toFixed(1)}`,
+      });
+    }
+  }
+
+  // 3. Catat kemenangan besar (>= 4 selisih gol) ke Hall of Fame
+  const goalDiff = Math.abs(result.homeGoals - result.awayGoals);
+  if (goalDiff >= 4) {
+    const winnerName =
+      result.homeGoals > result.awayGoals ? result.homeClubName : result.awayClubName;
+    nextHallOfFame.push({
+      id: `HOF-WIN-${matchKey}`,
+      season: state.seasonNumber,
+      matchweek: result.matchweek,
+      category: 'RECORD_WIN',
+      title: 'Kemenangan Telak Liga',
+      holderName: winnerName,
+      clubName: winnerName,
+      valueLabel: `${result.homeClubName} ${result.homeGoals} - ${result.awayGoals} ${result.awayClubName}`,
+    });
+  }
+
+  return {
+    ...state,
+    playerLedger: nextPlayerLedger,
+    clubFanaticism: nextClubFanaticism,
+    hallOfFame: nextHallOfFame,
+    committedMatchKeys: [...state.committedMatchKeys, matchKey],
+  };
+}
+
+export function computeEndOfSeasonAwardsV3(
+  playerLedger: Record<string, SeasonPlayerCareerLedger>,
+  totalMatchweeks = 38
+): EndOfSeasonAwardsBundle {
+  const allPlayers = Object.values(playerLedger);
+  const minAppsGeneral = Math.max(10, Math.ceil(totalMatchweeks * 0.6)); // minimal 60% laga (23/38)
+  const minAppsYouth = Math.max(8, Math.ceil(totalMatchweeks * 0.5)); // minimal 50% laga (19/38)
+
+  const reliabilityScore = (p: SeasonPlayerCareerLedger): number => {
+    const ratio = Math.min(1, p.appearances / (totalMatchweeks * 0.85));
+    return 0.82 + 0.18 * ratio;
+  };
+
+  const qualifiedGeneral = allPlayers.filter((p) => p.appearances >= minAppsGeneral);
+  const poolGeneral = qualifiedGeneral.length > 0 ? qualifiedGeneral : allPlayers;
+
+  const goldenBoot =
+    [...allPlayers].sort(
+      (a, b) => b.goals - a.goals || b.assists - a.assists || a.minutesPlayed - b.minutesPlayed
+    )[0] ?? null;
+
+  const playmakerAward =
+    [...allPlayers].sort(
+      (a, b) => b.assists - a.assists || b.goals - a.goals || a.minutesPlayed - b.minutesPlayed
+    )[0] ?? null;
+
+  const gkPool = poolGeneral.filter((p) => p.position === 'GK');
+  const goldenGlove =
+    [...gkPool].sort(
+      (a, b) =>
+        b.cleanSheets * reliabilityScore(b) - a.cleanSheets * reliabilityScore(a) ||
+        b.saves - a.saves
+    )[0] ?? null;
+
+  const defPool = poolGeneral.filter((p) =>
+    ['CB', 'LB', 'RB', 'LWB', 'RWB', 'CDM'].includes(p.position)
+  );
+  const bestDefender =
+    [...defPool].sort(
+      (a, b) =>
+        b.avgRating * reliabilityScore(b) +
+        b.cleanSheets * 0.04 -
+        (a.avgRating * reliabilityScore(a) + a.cleanSheets * 0.04)
+    )[0] ?? null;
+
+  const playerOfTheSeason =
+    [...poolGeneral].sort(
+      (a, b) =>
+        b.avgRating * reliabilityScore(b) +
+        b.motmCount * 0.05 -
+        (a.avgRating * reliabilityScore(a) + a.motmCount * 0.05)
+    )[0] ?? null;
+
+  const youthPool = allPlayers.filter((p) => p.age <= 21 && p.appearances >= minAppsYouth);
+  const youngPlayerOfTheSeason =
+    [...(youthPool.length > 0 ? youthPool : allPlayers.filter((p) => p.age <= 21))].sort(
+      (a, b) => b.avgRating * reliabilityScore(b) - a.avgRating * reliabilityScore(a)
+    )[0] ?? null;
+
+  return {
+    goldenBoot,
+    playmakerAward,
+    goldenGlove,
+    bestDefender,
+    playerOfTheSeason,
+    youngPlayerOfTheSeason,
+  };
+}
+
 
 
 

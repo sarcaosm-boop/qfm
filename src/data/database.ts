@@ -402,7 +402,7 @@ export function createInitialGameDatabase(): GameDatabase {
       shortName: String(
         rawClub.shortName || rawClub.name.slice(0, 3).toUpperCase()
       ),
-      league: String(rawClub.league || 'Quantum Premier League'),
+      league: String(rawClub.league || 'Euro Premier League'),
       isGamer: false,
       coachId,
       formationId: formations[rawFormationId] ? rawFormationId : '4-3-3-attack',

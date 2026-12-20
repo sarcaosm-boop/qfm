@@ -650,6 +650,59 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
               </div>
             ))}
           </div>
+
+          {(() => {
+            const milestones = [
+              ...(leagueHistory.allTimeHallOfFameMilestones ??
+                leagueHistory.seasonSyncState?.hallOfFame ??
+                []),
+            ].sort((a, b) => b.season - a.season || b.matchweek - a.matchweek);
+            return (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="flex items-center gap-2 font-display text-sm font-bold text-amber-300">
+                    <Sparkles className="h-4 w-4 shrink-0 text-amber-400" />
+                    <span>Momen Bersejarah Liga (Hall of Fame Milestones)</span>
+                  </h3>
+                  <span className="font-mono text-[11px] text-slate-400 tabular-nums">
+                    {milestones.length} Catatan
+                  </span>
+                </div>
+                {milestones.length === 0 ? (
+                  <p className="text-xs text-slate-500">
+                    Belum ada hat-trick, performa rating 9.6+, atau kemenangan selisih 4+ gol yang tercatat.
+                  </p>
+                ) : (
+                  <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+                    {milestones.slice(0, 12).map((ms) => (
+                      <div
+                        key={ms.id}
+                        className="flex items-start justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 px-3.5 py-2.5 text-xs"
+                      >
+                        <div className="min-w-0 space-y-0.5">
+                          <div className="font-semibold text-amber-300">
+                            {ms.title}
+                          </div>
+                          <div className="truncate font-bold text-slate-100">
+                            {ms.holderName} ·{' '}
+                            <span className="font-medium text-slate-400">
+                              {ms.clubName}
+                            </span>
+                          </div>
+                          <div className="text-[11px] text-slate-300">
+                            {ms.valueLabel}
+                          </div>
+                        </div>
+                        <span className="shrink-0 font-mono text-[10px] font-semibold text-slate-400 tabular-nums">
+                          M{ms.season} P{ms.matchweek}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            );
+          })()}
         </div>
       )}
 

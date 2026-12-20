@@ -98,6 +98,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     'PITCH'
   );
   const [showLoadoutEditor, setShowLoadoutEditor] = useState(false);
+  const [tacticalAnalysisOpen, setTacticalAnalysisOpen] = useState(false);
   const [inspected, setInspected] = useState<SquadSelection | null>(null);
   const [swapSource, setSwapSource] = useState<SquadSelection | null>(null);
   const [blockedSwapNotice, setBlockedSwapNotice] = useState<string | null>(null);
@@ -252,6 +253,18 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     const sum = evaluatedXI.reduce((acc, s) => acc + s.effectiveOvr, 0);
     return sum / evaluatedXI.length;
   }, [evaluatedXI]);
+
+  const avgChemistry = useMemo(() => {
+    if (evaluatedXI.length === 0) return 0;
+    const sum = evaluatedXI.reduce((acc, s) => acc + (s.harmonyScore ?? 65), 0);
+    return Math.round(sum / evaluatedXI.length);
+  }, [evaluatedXI]);
+
+  const avgStaminaXI = useMemo(() => {
+    if (xiPlayers.length === 0) return 100;
+    const sum = xiPlayers.reduce((acc, p) => acc + p.stamina, 0);
+    return Math.round(sum / xiPlayers.length);
+  }, [xiPlayers]);
 
   const unavailableStartersCount = useMemo(
     () =>
@@ -478,40 +491,96 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     <div className="space-y-5 pb-20 sm:pb-0">
       {/* Compact Lineup Header Bar (shown in LINEUP mode only) */}
       {mode === 'LINEUP' && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex flex-wrap items-center gap-2.5">
+        <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-display text-base font-bold text-slate-100">
                 Lapangan &amp; Lineup
               </span>
               <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-xs font-semibold text-emerald-300">
                 {formation.name}
               </span>
-              <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-0.5 text-xs text-slate-300">
-                Kekuatan XI:{' '}
-                <strong className="font-mono text-emerald-300 tabular-nums">
-                  {Math.round(avgEffectiveOvr)}
-                </strong>
-              </span>
               {unavailableStartersCount > 0 && (
-                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/40 bg-rose-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-rose-300">
+                <span className="inline-flex items-center gap-1 rounded-md border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] font-semibold text-rose-300">
                   <AlertTriangle className="h-3.5 w-3.5" />
                   {unavailableStartersCount} Starter Absen
                 </span>
               )}
             </div>
 
-            <button
-              type="button"
-              onClick={() => {
-                setSwapSource(null);
-                setInspected(null);
-                onAutoArrangeBestXI();
-              }}
-              className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
-            >
-              <span>⚡ Susun XI Terbaik</span>
-            </button>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setTacticalAnalysisOpen(true)}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300"
+              >
+                <span>Lihat Analisis Taktik &amp; Kecocokan Formasi →</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setSwapSource(null);
+                  setInspected(null);
+                  onAutoArrangeBestXI();
+                }}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+              >
+                <span>⚡ Susun XI Terbaik</span>
+              </button>
+            </div>
+          </div>
+
+          {/* 4 Core Squad Metrics Only */}
+          <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                OVR Tim
+              </div>
+              <div className="mt-0.5 font-mono text-xl font-extrabold text-emerald-300 tabular-nums">
+                {Math.round(avgEffectiveOvr)}
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Kekompakan
+              </div>
+              <div className="mt-0.5 font-mono text-xl font-extrabold text-sky-300 tabular-nums">
+                {avgChemistry}%
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Kebugaran Rata-rata
+              </div>
+              <div
+                className={`mt-0.5 font-mono text-xl font-extrabold tabular-nums ${
+                  avgStaminaXI >= 80
+                    ? 'text-emerald-300'
+                    : avgStaminaXI >= 65
+                      ? 'text-amber-300'
+                      : 'text-rose-300'
+                }`}
+              >
+                {avgStaminaXI}%
+              </div>
+            </div>
+            <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+              <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+                Kesesuaian DNA Klub
+              </div>
+              <div
+                className={`mt-0.5 font-mono text-sm font-extrabold tabular-nums sm:text-base ${
+                  philosophyEval.tier === 'DNA_SEMPURNA' ||
+                  philosophyEval.tier === 'SELARAS'
+                    ? 'text-emerald-300'
+                    : philosophyEval.tier === 'BENTURAN_FILOSOFI'
+                      ? 'text-rose-300'
+                      : 'text-amber-300'
+                }`}
+              >
+                {philosophyEval.alignmentScore}% · {philosophyEval.tierLabel}
+              </div>
+            </div>
           </div>
 
           {/* Quick-Switch 3 Formasi & 2 Taktik Terpilih sebelum laga */}
@@ -593,7 +662,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               </span>
             </div>
             <span
-              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+              className={`rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${
                 liveLeadership.role === 'CAPTAIN'
                   ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                   : liveLeadership.role === 'VICE_CAPTAIN'
@@ -608,8 +677,6 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   : 'Tanpa Pemimpin di XI (-1.1 Ketenangan)'}
             </span>
           </div>
-
-          <ClubPhilosophyCard evaluation={philosophyEval} compact />
         </div>
       )}
 
@@ -623,28 +690,77 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               {coach.name}
             </span>
             <span
-              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${coachHarmony.cls}`}
+              className={`rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${coachHarmony.cls}`}
             >
               {coachHarmony.label}
             </span>
-            <span className="rounded-full border border-slate-700 bg-slate-950 px-2.5 py-0.5 font-mono text-[11px] text-slate-300 tabular-nums">
-              Formasi {Math.round(triangle.formationMastery)}% · Taktik {Math.round(triangle.tacticMastery)}%
-            </span>
-          </div>
-
-          <div className="flex items-center gap-4 text-xs">
-            <span className="text-slate-400">
-              Kekuatan XI:{' '}
-              <strong className="font-mono text-sm text-emerald-300 tabular-nums">
-                {Math.round(avgEffectiveOvr)}
-              </strong>
-            </span>
             {unavailableStartersCount > 0 && (
-              <span className="inline-flex items-center gap-1 font-medium text-rose-300">
+              <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-300">
                 <AlertTriangle className="h-3.5 w-3.5" />
                 {unavailableStartersCount} Starter Absen
               </span>
             )}
+          </div>
+
+          <button
+            type="button"
+            onClick={() => setTacticalAnalysisOpen(true)}
+            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+          >
+            <span>Lihat Analisis Taktik &amp; Kecocokan Formasi →</span>
+          </button>
+        </div>
+
+        {/* 4 Core Squad Metrics Summary */}
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              OVR Tim
+            </div>
+            <div className="mt-0.5 font-mono text-xl font-extrabold text-emerald-300 tabular-nums">
+              {Math.round(avgEffectiveOvr)}
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Kekompakan
+            </div>
+            <div className="mt-0.5 font-mono text-xl font-extrabold text-sky-300 tabular-nums">
+              {avgChemistry}%
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Kebugaran Rata-rata
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-xl font-extrabold tabular-nums ${
+                avgStaminaXI >= 80
+                  ? 'text-emerald-300'
+                  : avgStaminaXI >= 65
+                    ? 'text-amber-300'
+                    : 'text-rose-300'
+              }`}
+            >
+              {avgStaminaXI}%
+            </div>
+          </div>
+          <div className="rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2.5">
+            <div className="text-[10px] font-semibold uppercase tracking-wide text-slate-400">
+              Kesesuaian DNA Klub
+            </div>
+            <div
+              className={`mt-0.5 font-mono text-sm font-extrabold tabular-nums sm:text-base ${
+                philosophyEval.tier === 'DNA_SEMPURNA' ||
+                philosophyEval.tier === 'SELARAS'
+                  ? 'text-emerald-300'
+                  : philosophyEval.tier === 'BENTURAN_FILOSOFI'
+                    ? 'text-rose-300'
+                    : 'text-amber-300'
+              }`}
+            >
+              {philosophyEval.alignmentScore}% · {philosophyEval.tierLabel}
+            </div>
           </div>
         </div>
 
@@ -867,186 +983,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </p>
         )}
 
-        {/* Coach Mastery & Club Aggression Progress Bars */}
-        <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800/80 bg-slate-950/60 p-3.5 sm:grid-cols-3">
-          {(() => {
-            const formMastery = Math.round(triangle.formationMastery);
-            const tacMastery = Math.round(triangle.tacticMastery);
-            const aggro = clubAggression.overallAggression;
-            const aggroLabel =
-              aggro >= 75 ? 'Tinggi' : aggro >= 55 ? 'Sedang' : 'Terkontrol';
-            return (
-              <>
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-300">
-                      Penguasaan Formasi
-                    </span>
-                    <span className="font-mono font-bold text-emerald-300 tabular-nums">
-                      {formMastery}%
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-emerald-500 transition-all"
-                      style={{ width: `${Math.min(100, Math.max(0, formMastery))}%` }}
-                    />
-                  </div>
-                  <p className="text-[10px] text-slate-500">
-                    Naik tiap pekan dipakai · turun jika jarang dipakai
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-300">
-                      Penguasaan Taktik
-                    </span>
-                    <span className="font-mono font-bold text-sky-300 tabular-nums">
-                      {tacMastery}%
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className="h-full rounded-full bg-sky-500 transition-all"
-                      style={{ width: `${Math.min(100, Math.max(0, tacMastery))}%` }}
-                    />
-                  </div>
-                  <p className="text-[10px] text-slate-500">
-                    Naik saat rutin dimainkan · meluruh jika diganti
-                  </p>
-                </div>
-
-                <div className="space-y-1.5">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-medium text-slate-300">
-                      Agresivitas Klub
-                    </span>
-                    <span className="font-mono font-bold text-amber-300 tabular-nums">
-                      {aggro} ({aggroLabel})
-                    </span>
-                  </div>
-                  <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
-                    <div
-                      className={`h-full rounded-full transition-all ${
-                        aggro >= 75
-                          ? 'bg-rose-500'
-                          : aggro >= 55
-                            ? 'bg-amber-500'
-                            : 'bg-emerald-500'
-                      }`}
-                      style={{ width: `${Math.min(100, Math.max(0, aggro))}%` }}
-                    />
-                  </div>
-                  <p className="text-[10px] text-slate-500">
-                    Taktik {clubAggression.strategyAggression} · Pelatih{' '}
-                    {clubAggression.coachAggression} · Skuad{' '}
-                    {clubAggression.squadAggression}
-                  </p>
-                </div>
-              </>
-            );
-          })()}
-        </div>
-
-        {/* Club Philosophy & DNA Alignment Card */}
-        <ClubPhilosophyCard
-          evaluation={philosophyEval}
-          formations={formations}
-          strategies={strategies}
-        />
-
-        {/* Supporter Fanaticism & Stadium Profile Strip */}
-        <div className="flex flex-col justify-between gap-2 rounded-xl border border-orange-500/25 bg-orange-950/15 px-3.5 py-2.5 text-xs sm:flex-row sm:items-center">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="inline-flex items-center gap-1 font-bold text-orange-300">
-                <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
-                {supporterProfile.stadiumName}
-              </span>
-              <span className="text-slate-600">·</span>
-              <span className="truncate font-medium text-slate-200">
-                {supporterProfile.ultrasGroup}
-              </span>
-            </div>
-            <p className="text-[11px] leading-snug text-slate-400">
-              {supporterProfile.atmosphereNote}
-            </p>
-          </div>
-          <div className="flex shrink-0 items-center gap-2">
-            <span className="rounded-full border border-orange-500/40 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-bold text-orange-200">
-              {supporterProfile.tierLabel}
-            </span>
-            <span className="rounded-lg border border-orange-500/40 bg-slate-950 px-2.5 py-1 font-mono text-xs font-extrabold text-orange-300 tabular-nums">
-              {supporterProfile.fanaticismIndex}/100
-            </span>
-          </div>
-        </div>
-
-        {/* Leadership Status Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/80 bg-slate-950/70 px-3.5 py-2.5 text-xs">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <span className="inline-flex h-5 w-5 items-center justify-center rounded bg-amber-500/20 font-mono text-[10px] font-extrabold text-amber-300 ring-1 ring-amber-500/40">
-                C
-              </span>
-              <strong className="text-slate-100">
-                {designatedCaptain?.name ?? 'Belum dipilih'}
-              </strong>
-            </span>
-            <span className="text-slate-600">·</span>
-            <span className="inline-flex items-center gap-1.5 text-slate-300">
-              <span className="inline-flex h-5 w-6 items-center justify-center rounded bg-sky-500/20 font-mono text-[10px] font-extrabold text-sky-300 ring-1 ring-sky-500/40">
-                VC
-              </span>
-              <strong className="text-slate-100">
-                {designatedViceCaptain?.name ?? 'Belum dipilih'}
-              </strong>
-            </span>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <span
-              className={`rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
-                liveLeadership.role === 'CAPTAIN'
-                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                  : liveLeadership.role === 'VICE_CAPTAIN'
-                    ? 'border-sky-500/40 bg-sky-500/15 text-sky-300'
-                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-              }`}
-            >
-              {liveLeadership.role === 'CAPTAIN'
-                ? `Kapten Aktif (${liveLeadership.composureBonus >= 0 ? '+' : ''}${liveLeadership.composureBonus.toFixed(1)} Ketenangan)`
-                : liveLeadership.role === 'VICE_CAPTAIN'
-                  ? `Wakil Kapten Aktif (+${liveLeadership.composureBonus.toFixed(1)} Ketenangan)`
-                  : 'Tanpa Pemimpin di XI (-1.1 Ketenangan)'}
-            </span>
-
-            {lastMatchLeadership && (
-              <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 text-[11px] text-slate-300">
-                Laga Lalu:{' '}
-                <strong className="text-slate-100">
-                  {lastMatchLeadership.activeLeaderName ?? 'Tanpa Pemimpin'}
-                </strong>{' '}
-                (
-                {lastMatchLeadership.role === 'CAPTAIN'
-                  ? 'Kapten'
-                  : lastMatchLeadership.role === 'VICE_CAPTAIN'
-                    ? 'Wakil Kapten'
-                    : 'Absen'}
-                )
-              </span>
-            )}
-          </div>
-        </div>
-
-        {/* Squad View Mode Switcher (only shown in ALL mode) */}
+        {/* Modal Trigger Notice for Detailed Analysis */}
         {mode === 'ALL' && (
-          <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 sm:inline-grid sm:w-auto sm:min-w-[320px]">
+          <div className="grid grid-cols-2 gap-2 rounded-xl border border-slate-800 bg-slate-950 p-1 sm:inline-grid sm:w-auto sm:min-w-[320px]">
             <button
               type="button"
               onClick={() => setSquadViewMode('PITCH')}
-              className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+              className={`min-h-[44px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
                 squadViewMode === 'PITCH'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -1057,7 +1000,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <button
               type="button"
               onClick={() => setSquadViewMode('SEASON_STATS')}
-              className={`min-h-[38px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+              className={`min-h-[44px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
                 squadViewMode === 'SEASON_STATS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -1067,110 +1010,282 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             </button>
           </div>
         )}
+      </div>
+      )}
 
-        {/* Formation-Tactic Matchup & Decoherence Card (shown in TACTICS mode) */}
-        {mode === 'TACTICS' && (
-          <div className="grid grid-cols-1 gap-3 border-t border-slate-800 pt-4 sm:grid-cols-2">
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-2.5 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-100">
-                  Karakter Strategi: {strategy.name}
-                </span>
-                <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300">
-                  Lelah {strategy.staminaDrain}%
-                </span>
+      {/* Modal Detail Analisis Taktik, DNA Klub, & Kecocokan Formasi */}
+      {tacticalAnalysisOpen && (
+        <div
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+          onClick={() => setTacticalAnalysisOpen(false)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Analisis Taktik dan Kecocokan Formasi"
+            className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-t-3xl border border-slate-800 bg-slate-900 p-5 shadow-2xl sm:rounded-2xl sm:p-6 space-y-5"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+              <div>
+                <h2 className="font-display text-lg font-bold text-slate-100">
+                  Analisis Taktik &amp; Kecocokan Formasi
+                </h2>
+                <p className="text-xs text-slate-400">
+                  {coach.name} · {formation.name} · {strategy.name}
+                </p>
               </div>
-              <p className="text-[11px] leading-relaxed text-slate-400">
-                {strategy.description}
-              </p>
-              <div className="grid grid-cols-2 gap-2 pt-1">
-                <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/20 p-2.5">
-                  <div className="text-[10px] font-bold text-emerald-400">
-                    Unggul Melawan
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-200">
-                    {strategy.strongAgainst.length > 0
-                      ? strategy.strongAgainst
-                          .map((id) => strategies[id]?.name ?? id)
-                          .join(', ')
-                      : 'Seimbang'}
-                  </div>
+              <button
+                type="button"
+                onClick={() => setTacticalAnalysisOpen(false)}
+                aria-label="Tutup analisis taktik"
+                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Coach Mastery & Club Aggression Progress Bars */}
+            <div className="grid grid-cols-1 gap-3 rounded-xl border border-slate-800/80 bg-slate-950/60 p-4 sm:grid-cols-3">
+              {(() => {
+                const formMastery = Math.round(triangle.formationMastery);
+                const tacMastery = Math.round(triangle.tacticMastery);
+                const aggro = clubAggression.overallAggression;
+                const aggroLabel =
+                  aggro >= 75 ? 'Tinggi' : aggro >= 55 ? 'Sedang' : 'Terkontrol';
+                return (
+                  <>
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-300">
+                          Penguasaan Formasi
+                        </span>
+                        <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                          {formMastery}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-emerald-500 transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, formMastery))}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Naik tiap pekan dipakai · turun jika jarang dipakai
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-300">
+                          Penguasaan Taktik
+                        </span>
+                        <span className="font-mono font-bold text-sky-300 tabular-nums">
+                          {tacMastery}%
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className="h-full rounded-full bg-sky-500 transition-all"
+                          style={{ width: `${Math.min(100, Math.max(0, tacMastery))}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Naik saat rutin dimainkan · meluruh jika diganti
+                      </p>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-medium text-slate-300">
+                          Agresivitas Klub
+                        </span>
+                        <span className="font-mono font-bold text-amber-300 tabular-nums">
+                          {aggro} ({aggroLabel})
+                        </span>
+                      </div>
+                      <div className="h-2 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full rounded-full transition-all ${
+                            aggro >= 75
+                              ? 'bg-rose-500'
+                              : aggro >= 55
+                                ? 'bg-amber-500'
+                                : 'bg-emerald-500'
+                          }`}
+                          style={{ width: `${Math.min(100, Math.max(0, aggro))}%` }}
+                        />
+                      </div>
+                      <p className="text-[10px] text-slate-500">
+                        Taktik {clubAggression.strategyAggression} · Pelatih{' '}
+                        {clubAggression.coachAggression} · Skuad{' '}
+                        {clubAggression.squadAggression}
+                      </p>
+                    </div>
+                  </>
+                );
+              })()}
+            </div>
+
+            {/* Club Philosophy & DNA Alignment Card */}
+            <ClubPhilosophyCard
+              evaluation={philosophyEval}
+              formations={formations}
+              strategies={strategies}
+            />
+
+            {/* Supporter Fanaticism & Stadium Profile Strip */}
+            <div className="flex flex-col justify-between gap-2 rounded-xl border border-orange-500/25 bg-orange-950/15 px-4 py-3 text-xs sm:flex-row sm:items-center">
+              <div className="min-w-0 space-y-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="inline-flex items-center gap-1 font-bold text-orange-300">
+                    <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
+                    {supporterProfile.stadiumName}
+                  </span>
+                  <span className="text-slate-600">·</span>
+                  <span className="truncate font-medium text-slate-200">
+                    {supporterProfile.ultrasGroup}
+                  </span>
                 </div>
-                <div className="rounded-lg border border-rose-500/25 bg-rose-950/20 p-2.5">
-                  <div className="text-[10px] font-bold text-rose-400">
-                    Rentan Melawan
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-slate-200">
-                    {strategy.weakAgainst.length > 0
-                      ? strategy.weakAgainst
-                          .map((id) => strategies[id]?.name ?? id)
-                          .join(', ')
-                      : 'Seimbang'}
-                  </div>
-                </div>
+                <p className="text-[11px] leading-snug text-slate-400">
+                  {supporterProfile.atmosphereNote}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="rounded-md border border-orange-500/40 bg-orange-500/15 px-2.5 py-0.5 text-[11px] font-bold text-orange-200">
+                  {supporterProfile.tierLabel}
+                </span>
+                <span className="rounded-lg border border-orange-500/40 bg-slate-950 px-2.5 py-1 font-mono text-xs font-extrabold text-orange-300 tabular-nums">
+                  {supporterProfile.fanaticismIndex}/100
+                </span>
               </div>
             </div>
 
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3 text-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="font-bold text-slate-100">
-                  Kecocokan &amp; Variasi Taktik
-                </span>
-                <span
-                  className={`rounded-full border px-2 py-0.5 font-mono text-[10px] font-bold ${
-                    consecutiveWeeks >= 9
-                      ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                      : consecutiveWeeks >= 3
-                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
-                  }`}
-                >
-                  {consecutiveWeeks >= 9
-                    ? 'Mulai Terbaca'
-                    : consecutiveWeeks >= 3
-                      ? 'Kompak Optimal'
-                      : 'Adaptasi Awal'}
-                </span>
+            {/* Strategy Matchup & Tactical Variation */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-2.5 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-100">
+                    Karakter Strategi: {strategy.name}
+                  </span>
+                  <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-300">
+                    Lelah {strategy.staminaDrain}%
+                  </span>
+                </div>
+                <p className="text-[11px] leading-relaxed text-slate-400">
+                  {strategy.description}
+                </p>
+                <div className="grid grid-cols-2 gap-2 pt-1">
+                  <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/20 p-2.5">
+                    <div className="text-[10px] font-bold text-emerald-400">
+                      Unggul Melawan
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-200">
+                      {strategy.strongAgainst.length > 0
+                        ? strategy.strongAgainst
+                            .map((id) => strategies[id]?.name ?? id)
+                            .join(', ')
+                        : 'Seimbang'}
+                    </div>
+                  </div>
+                  <div className="rounded-lg border border-rose-500/25 bg-rose-950/20 p-2.5">
+                    <div className="text-[10px] font-bold text-rose-400">
+                      Rentan Melawan
+                    </div>
+                    <div className="mt-0.5 text-[11px] text-slate-200">
+                      {strategy.weakAgainst.length > 0
+                        ? strategy.weakAgainst
+                            .map((id) => strategies[id]?.name ?? id)
+                            .join(', ')
+                        : 'Seimbang'}
+                    </div>
+                  </div>
+                </div>
               </div>
-              <div className="space-y-1.5 text-[11px] text-slate-300">
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Pekan Beruntun Taktik Ini</span>
-                  <span className="font-mono font-bold text-white tabular-nums">
-                    {consecutiveWeeks} pekan
+
+              <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-slate-100">
+                    Kecocokan &amp; Variasi Taktik
                   </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Pengali Harmoni Pelatih</span>
-                  <span className="font-mono font-bold text-emerald-300 tabular-nums">
-                    ×{triangle.coachMultiplier.toFixed(2)}
-                  </span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Kehadiran Sayap Formasi</span>
                   <span
-                    className={`font-semibold ${
-                      formation.hasWingPresence
-                        ? 'text-emerald-300'
-                        : 'text-amber-300'
+                    className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${
+                      consecutiveWeeks >= 9
+                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                        : consecutiveWeeks >= 3
+                          ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                          : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
                     }`}
                   >
-                    {formation.hasWingPresence ? 'Aktif (Cocok Wing Play)' : 'Fokus Tengah'}
+                    {consecutiveWeeks >= 9
+                      ? 'Mulai Terbaca'
+                      : consecutiveWeeks >= 3
+                        ? 'Kompak Optimal'
+                        : 'Adaptasi Awal'}
                   </span>
                 </div>
-                <div className="flex justify-between">
-                  <span className="text-slate-400">Disiplin Taktis Skuad</span>
-                  <span className="font-mono font-bold text-sky-300 tabular-nums">
-                    {clubAggression.tacticalDiscipline}/100
-                  </span>
+                <div className="space-y-1.5 text-[11px] text-slate-300">
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Pekan Beruntun Taktik Ini</span>
+                    <span className="font-mono font-bold text-white tabular-nums">
+                      {consecutiveWeeks} pekan
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Pengali Harmoni Pelatih</span>
+                    <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                      ×{triangle.coachMultiplier.toFixed(2)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Kehadiran Sayap Formasi</span>
+                    <span
+                      className={`font-semibold ${
+                        formation.hasWingPresence
+                          ? 'text-emerald-300'
+                          : 'text-amber-300'
+                      }`}
+                    >
+                      {formation.hasWingPresence ? 'Aktif (Cocok Wing Play)' : 'Fokus Tengah'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between">
+                    <span className="text-slate-400">Disiplin Taktis Skuad</span>
+                    <span className="font-mono font-bold text-sky-300 tabular-nums">
+                      {clubAggression.tacticalDiscipline}/100
+                    </span>
+                  </div>
                 </div>
+                {lastMatchLeadership && (
+                  <div className="rounded-lg border border-slate-800 bg-slate-900/70 px-3 py-2 text-[11px] text-slate-300">
+                    Pemimpin Laga Lalu:{' '}
+                    <strong className="text-slate-100">
+                      {lastMatchLeadership.activeLeaderName ?? 'Tanpa Pemimpin'}
+                    </strong>{' '}
+                    (
+                    {lastMatchLeadership.role === 'CAPTAIN'
+                      ? 'Kapten'
+                      : lastMatchLeadership.role === 'VICE_CAPTAIN'
+                        ? 'Wakil Kapten'
+                        : 'Absen'}
+                    )
+                  </div>
+                )}
+                <p className="text-[10px] leading-snug text-slate-500">
+                  Taktik mencapai puncak kekompakan pada pekan ke-3 hingga ke-8. Variasikan strategi bila lawan mulai membaca pola permainan.
+                </p>
               </div>
-              <p className="text-[10px] leading-snug text-slate-500">
-                Taktik mencapai puncak kekompakan pada pekan ke-3 hingga ke-8. Variasikan strategi bila lawan mulai membaca pola permainan.
-              </p>
             </div>
+
+            <button
+              type="button"
+              onClick={() => setTacticalAnalysisOpen(false)}
+              className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+            >
+              Tutup Analisis
+            </button>
           </div>
-        )}
-      </div>
+        </div>
       )}
 
       {mode === 'TACTICS' && onOpenAllFyiModal && (
