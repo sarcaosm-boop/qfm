@@ -36,6 +36,12 @@ import {
   getPlayerSuspendedRemaining,
   getShortInjuryLabel,
 } from '../engine/seasonEngine';
+import {
+  CBA_CONSTANTS,
+  isTwoWayPlayerMatchdayEligible,
+  type DynastyPlayer,
+  type SquadSizeComplianceReport,
+} from '../engine/cbaCapAndDraftEngine';
 import { getPositionGroupColor } from '../utils/clubVisuals';
 import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
@@ -63,6 +69,12 @@ interface TacticsSquadTabProps {
   onSetCaptain: (playerId: string) => void;
   onSetViceCaptain: (playerId: string) => void;
   onOpenAllFyiModal?: () => void;
+  suspendedPlayerIds?: string[];
+  twoWayPlayers?: DynastyPlayer[];
+  squadCompliance?: SquadSizeComplianceReport;
+  onPromoteTwoWay?: (playerId: string) => void;
+  onCallUpTwoWayToMatchday?: (playerId: string) => void;
+  onRecallTwoWayFromMatchday?: (playerId: string) => void;
   mode?: 'LINEUP' | 'TACTICS' | 'ALL';
 }
 
@@ -92,8 +104,22 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   onSetCaptain,
   onSetViceCaptain,
   onOpenAllFyiModal,
+  suspendedPlayerIds,
+  twoWayPlayers = [],
+  squadCompliance,
+  onPromoteTwoWay,
+  onCallUpTwoWayToMatchday,
+  onRecallTwoWayFromMatchday,
   mode = 'ALL',
 }) => {
+  const adapterSuspendedSet = useMemo(
+    () => new Set(suspendedPlayerIds ?? []),
+    [suspendedPlayerIds]
+  );
+  const getEffectiveSuspendedRemaining = (player: Player): number => {
+    const base = getPlayerSuspendedRemaining(player);
+    return base > 0 ? base : adapterSuspendedSet.has(player.id) ? 1 : 0;
+  };
   const [squadViewMode, setSquadViewMode] = useState<'PITCH' | 'SEASON_STATS'>(
     'PITCH'
   );
@@ -160,6 +186,41 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
         .map((id) => players[id])
         .filter((p): p is Player => Boolean(p)),
     [gamerClub.bench, players]
+  );
+
+  const matchdayBenchPlayers = useMemo(
+    () => benchPlayers.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+    [benchPlayers]
+  );
+
+  const reserveBenchPlayers = useMemo(
+    () => benchPlayers.slice(CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+    [benchPlayers]
+  );
+
+  const reserveIdPlayers = useMemo(() => {
+    const activeIds = new Set([...gamerClub.startingXI, ...gamerClub.bench]);
+    return (gamerClub.reserveIds ?? [])
+      .filter((id) => !activeIds.has(id))
+      .map((id) => players[id])
+      .filter((p): p is Player => Boolean(p));
+  }, [gamerClub.startingXI, gamerClub.bench, gamerClub.reserveIds, players]);
+
+  const twoWayById = useMemo(() => {
+    const map = new Map<string, DynastyPlayer>();
+    for (const tw of twoWayPlayers) {
+      map.set(tw.id, tw);
+    }
+    return map;
+  }, [twoWayPlayers]);
+
+  const matchday18IdSet = useMemo(
+    () =>
+      new Set([
+        ...gamerClub.startingXI.slice(0, 11),
+        ...gamerClub.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+      ]),
+    [gamerClub.startingXI, gamerClub.bench]
   );
 
   const philosophyEval = useMemo(
@@ -320,6 +381,44 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           setSwapSource(null);
           setInspected({ list, index, playerId });
           return;
+        }
+        const twMeta = twoWayById.get(playerEnteringXI.id);
+        if (twMeta) {
+          const twCheck = isTwoWayPlayerMatchdayEligible(twMeta);
+          if (!twCheck.eligible) {
+            const msg =
+              twCheck.reason ??
+              `${playerEnteringXI.name} tidak memenuhi syarat panggilan Two-Way.`;
+            setBlockedSwapNotice(msg);
+            onBlockedSwapWarning?.(msg);
+            setSwapSource(null);
+            setInspected({ list, index, playerId });
+            return;
+          }
+        }
+      }
+
+      const playerEnteringMatchdayBench =
+        list === 'bench' && index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX
+          ? srcPlayer
+          : swapSource.list === 'bench' &&
+              swapSource.index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX
+            ? tgtPlayer
+            : null;
+      if (playerEnteringMatchdayBench) {
+        const twMeta = twoWayById.get(playerEnteringMatchdayBench.id);
+        if (twMeta) {
+          const twCheck = isTwoWayPlayerMatchdayEligible(twMeta);
+          if (!twCheck.eligible) {
+            const msg =
+              twCheck.reason ??
+              `${playerEnteringMatchdayBench.name} tidak memenuhi syarat panggilan Two-Way.`;
+            setBlockedSwapNotice(msg);
+            onBlockedSwapWarning?.(msg);
+            setSwapSource(null);
+            setInspected({ list, index, playerId });
+            return;
+          }
         }
       }
 
@@ -868,7 +967,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </div>
         </div>
 
-        {/* Direct Loadout Picker (Bebas pilih 3 Formasi & 2 Taktik tanpa Gacha) */}
+        {/* Direct Loadout Picker (Bebas pilih 3 Formasi & 2 Taktik) */}
         {showLoadoutEditor &&
           onToggleSelectedFormation &&
           onToggleSelectedStrategy && (
@@ -876,7 +975,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div>
                   <h3 className="font-display text-sm font-bold text-amber-300">
-                    Pilih Langsung 3 Formasi &amp; 2 Taktik (Tanpa Gacha)
+                    Pilih Langsung 3 Formasi &amp; 2 Taktik
                   </h3>
                   <p className="text-[11px] text-slate-400">
                     Ketuk formasi/taktik lain untuk mengganti slot tertua atau toggle pilihan langsung.
@@ -1512,7 +1611,42 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
         </div>
       )}
 
-      {/* Main Split: Green Pitch + Selected Player Info (Left) & Bench (Right) */}
+      {/* Squad Size & Two-Way Compliance Strip */}
+      {squadCompliance && (
+        <div
+          className={`flex flex-wrap items-center justify-between gap-2 rounded-2xl border px-4 py-2.5 text-xs ${
+            squadCompliance.isCompliant
+              ? 'border-emerald-500/30 bg-emerald-950/20 text-emerald-100'
+              : 'border-rose-500/50 bg-rose-950/40 text-rose-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="rounded-md border border-slate-700 bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200">
+              Skuad Utama: {squadCompliance.mainCount}/{CBA_CONSTANTS.ROSTER_MAX} (Min {CBA_CONSTANTS.ROSTER_MIN})
+            </span>
+            <span
+              className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-bold ${
+                squadCompliance.pureGkCount >= CBA_CONSTANTS.MIN_PURE_GK
+                  ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-200'
+                  : 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+              }`}
+            >
+              Kiper Murni (GK): {squadCompliance.pureGkCount}/{CBA_CONSTANTS.MIN_PURE_GK} min
+            </span>
+            <span className="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-200">
+              Akademi Two-Way U-21: {squadCompliance.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX}
+            </span>
+          </div>
+          {!squadCompliance.isCompliant && squadCompliance.errors[0] && (
+            <span className="inline-flex items-center gap-1.5 font-semibold text-rose-200">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>{squadCompliance.errors[0]}</span>
+            </span>
+          )}
+        </div>
+      )}
+
+      {/* Main Split: Green Pitch + Selected Player Info (Left) & 3-Group Squad Panel (Right) */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left: Spacious Football Pitch & Compact Player Info Card */}
         <div className="space-y-4 xl:col-span-7">
@@ -1610,7 +1744,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               const swapPreview = getSwapPreviewDot(player, 'startingXI', idx);
               const isInspected =
                 inspected?.list === 'startingXI' && inspected.index === idx;
-              const suspRem = getPlayerSuspendedRemaining(player);
+              const suspRem = getEffectiveSuspendedRemaining(player);
               const injRem = getPlayerInjuredRemaining(player);
               const isUnavailable = suspRem > 0 || injRem > 0;
               const isRhythmRecovering =
@@ -1818,7 +1952,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     {(() => {
                       const ip = inspectedDetails.player;
                       const injRem = getPlayerInjuredRemaining(ip);
-                      const suspRem = getPlayerSuspendedRemaining(ip);
+                      const suspRem = getEffectiveSuspendedRemaining(ip);
                       const isRhythmRecovering =
                         injRem === 0 &&
                         suspRem === 0 &&
@@ -1978,14 +2112,14 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             </p>
           )}
 
-          {/* Quick Captain / Vice-Captain Assignment Strip for Starting XI */}
+          {/* Group 1: Quick Captain / Vice-Captain Assignment Strip for Starting XI */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
-              <h3 className="text-xs font-bold text-slate-200">
-                Daftar Starting XI &amp; Penunjukan Pemimpin
+              <h3 className="text-xs font-bold text-slate-100">
+                1. 11 Pemain Inti (Starting XI) — {evaluatedXI.length}/11
               </h3>
               <span className="text-[11px] text-slate-400">
-                Ketuk C / VC untuk menunjuk
+                Ketuk pemain untuk tukar • C / VC
               </span>
             </div>
             <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
@@ -1993,7 +2127,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const p = slot.player;
                 const isCap = gamerClub.captainId === p.id;
                 const isVice = gamerClub.viceCaptainId === p.id;
-                const suspRem = getPlayerSuspendedRemaining(p);
+                const suspRem = getEffectiveSuspendedRemaining(p);
                 const injRem = getPlayerInjuredRemaining(p);
                 const injShort = getShortInjuryLabel(
                   p.activeInjuryDiagnosis,
@@ -2083,27 +2217,30 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           </div>
         </div>
 
-        {/* Right: Bench */}
-        <div className="xl:col-span-5">
+        {/* Right: Group 2 (7 Matchday Bench) & Group 3 (Reserves + Two-Way U-21) */}
+        <div className="xl:col-span-5 space-y-4">
+          {/* Group 2: 7 Pemain Cadangan Hari Laga */}
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">
-            <div className="mb-3 flex items-center justify-between gap-2">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h2 className="font-display text-base font-bold text-slate-100">
-                Bangku Cadangan ({benchPlayers.length})
+                2. 7 Pemain Cadangan Hari Laga ({matchdayBenchPlayers.length}/
+                {CBA_CONSTANTS.MATCHDAY_BENCH_MAX})
               </h2>
-              <span className="text-xs text-emerald-300/90">
-                Pulih +20–25% stamina jika tak bermain
+              <span className="text-[11px] text-emerald-300/90">
+                Masuk daftar 18 pemain laga
               </span>
             </div>
 
             <div className="divide-y divide-slate-800/70">
-              {benchPlayers.map((p, idx) => {
+              {matchdayBenchPlayers.map((p, idx) => {
                 const isSwapActive =
                   swapSource?.list === 'bench' && swapSource.index === idx;
-                const isOtherSwapTarget = Boolean(selectedSwapPlayerId) && !isSwapActive;
+                const isOtherSwapTarget =
+                  Boolean(selectedSwapPlayerId) && !isSwapActive;
                 const swapPreview = getSwapPreviewDot(p, 'bench', idx);
                 const isInspected =
                   inspected?.list === 'bench' && inspected.index === idx;
-                const suspRem = getPlayerSuspendedRemaining(p);
+                const suspRem = getEffectiveSuspendedRemaining(p);
                 const injRem = getPlayerInjuredRemaining(p);
                 const isUnavailable = suspRem > 0 || injRem > 0;
                 const isRhythmRecovering =
@@ -2116,6 +2253,10 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   isUnavailable && swapSource?.list === 'startingXI';
                 const isCap = gamerClub.captainId === p.id;
                 const isVice = gamerClub.viceCaptainId === p.id;
+                const twMeta = twoWayById.get(p.id);
+                const twStatus = twMeta
+                  ? isTwoWayPlayerMatchdayEligible(twMeta)
+                  : null;
 
                 return (
                   <div
@@ -2134,7 +2275,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         ? 'scale-[1.01] bg-amber-500/20 ring-2 ring-amber-400'
                         : isInspected
                           ? 'bg-emerald-500/15 ring-1 ring-emerald-400/50'
-                          : isUnavailable
+                          : isUnavailable || (twStatus && !twStatus.eligible)
                             ? 'bg-rose-950/15 hover:bg-rose-950/30'
                             : 'hover:bg-slate-800/60'
                     }`}
@@ -2157,6 +2298,17 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                             {p.name}
                           </span>
                           {renderFormTrend(p.form)}
+                          {twMeta && twStatus && (
+                            <span
+                              className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                twStatus.eligible
+                                  ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                                  : 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+                              }`}
+                            >
+                              TWO-WAY (Sisa: {twStatus.remainingCallUps}/12 Laga)
+                            </span>
+                          )}
                           {suspRem > 0 && (
                             <span
                               title={
@@ -2206,6 +2358,18 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                           <span className="text-[11px] text-slate-400">
                             {p.age} thn
                           </span>
+                          {twMeta && onRecallTwoWayFromMatchday && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                onRecallTwoWayFromMatchday(p.id);
+                              }}
+                              className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] font-bold text-slate-300 hover:border-amber-400/60 hover:text-amber-200"
+                            >
+                              Kembalikan ke Akademi
+                            </button>
+                          )}
                         </div>
                       </div>
                     </div>
@@ -2261,6 +2425,326 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   </div>
                 );
               })}
+            </div>
+          </div>
+
+          {/* Group 3: Pemain Rotasi & Akademi (Reserves & Two-Way U-21) */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div>
+                <h2 className="font-display text-base font-bold text-slate-100">
+                  3. Pemain Rotasi &amp; Akademi ({reserveBenchPlayers.length + reserveIdPlayers.length} Reserves · {twoWayPlayers.length}/{CBA_CONSTANTS.TWO_WAY_MAX} Two-Way)
+                </h2>
+                <p className="text-[11px] text-slate-400">
+                  Pemain di luar 18 pemain hari laga mendapat bonus pemulihan stamina ekstra.
+                </p>
+              </div>
+              <span className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono text-[10px] font-bold text-emerald-300">
+                +6% Stamina Ekstra
+              </span>
+            </div>
+
+            {/* Sub-group A: Reserves Skuad Utama */}
+            <div className="space-y-1.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                Reserves Skuad Utama ({reserveBenchPlayers.length + reserveIdPlayers.length})
+              </div>
+              {reserveBenchPlayers.length === 0 && reserveIdPlayers.length === 0 ? (
+                <p className="rounded-xl border border-slate-800/70 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-500">
+                  Semua pemain skuad utama saat ini berada di daftar 18 pemain hari laga.
+                </p>
+              ) : (
+                <div className="divide-y divide-slate-800/70">
+                  {reserveBenchPlayers.map((p, localIdx) => {
+                    const realBenchIdx = CBA_CONSTANTS.MATCHDAY_BENCH_MAX + localIdx;
+                    const isSwapActive =
+                      swapSource?.list === 'bench' &&
+                      swapSource.index === realBenchIdx;
+                    const isOtherSwapTarget =
+                      Boolean(selectedSwapPlayerId) && !isSwapActive;
+                    const swapPreview = getSwapPreviewDot(
+                      p,
+                      'bench',
+                      realBenchIdx
+                    );
+                    const isInspected =
+                      inspected?.list === 'bench' &&
+                      inspected.index === realBenchIdx;
+                    const suspRem = getEffectiveSuspendedRemaining(p);
+                    const injRem = getPlayerInjuredRemaining(p);
+                    const isUnavailable = suspRem > 0 || injRem > 0;
+                    const injShort = getShortInjuryLabel(
+                      p.activeInjuryDiagnosis,
+                      p.activeInjuryCause
+                    );
+                    const swapBlockedIntoXI =
+                      isUnavailable && swapSource?.list === 'startingXI';
+
+                    return (
+                      <div
+                        key={`res-${p.id}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() =>
+                          handleTapPlayer('bench', realBenchIdx, p.id)
+                        }
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleTapPlayer('bench', realBenchIdx, p.id);
+                          }
+                        }}
+                        className={`flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                          isSwapActive
+                            ? 'scale-[1.01] bg-amber-500/20 ring-2 ring-amber-400'
+                            : isInspected
+                              ? 'bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                              : 'hover:bg-slate-800/60'
+                        }`}
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={`w-10 shrink-0 rounded-lg border py-1 text-center font-mono text-[11px] font-bold ${getPositionGroupColor(
+                              p.primaryPos
+                            )}`}
+                          >
+                            {p.primaryPos}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-slate-200">
+                                {p.name}
+                              </span>
+                              <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-300">
+                                RESERVE
+                              </span>
+                              {suspRem > 0 && (
+                                <span className="rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200">
+                                  🟥 Skorsing • {suspRem}L
+                                </span>
+                              )}
+                              {injRem > 0 && (
+                                <span className="rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200">
+                                  🏥 {injShort} • {injRem}L
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 flex items-center gap-2">
+                              <div className="h-1 w-16 overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className="h-full rounded-full bg-emerald-400"
+                                  style={{ width: `${p.stamina}%` }}
+                                />
+                              </div>
+                              <span className="text-[11px] text-slate-400">
+                                {p.age} thn · {p.stamina}%
+                              </span>
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-2">
+                          {isOtherSwapTarget && !swapBlockedIntoXI && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-slate-700 bg-slate-950 px-2 py-0.5 text-xs font-bold text-amber-300">
+                              <span>⇄</span>
+                              {swapPreview && (
+                                <span
+                                  className={`h-2 w-2 rounded-full ${swapPreview.dotCls}`}
+                                />
+                              )}
+                            </span>
+                          )}
+                          <span className="font-mono text-base font-bold text-amber-300 tabular-nums">
+                            {p.baseOvr}
+                          </span>
+                        </div>
+                      </div>
+                    );
+                  })}
+
+                  {reserveIdPlayers.map((p) => {
+                    const suspRem = getEffectiveSuspendedRemaining(p);
+                    const injRem = getPlayerInjuredRemaining(p);
+                    const injShort = getShortInjuryLabel(
+                      p.activeInjuryDiagnosis,
+                      p.activeInjuryCause
+                    );
+                    return (
+                      <div
+                        key={`res-unavail-${p.id}`}
+                        className="flex min-h-[54px] items-center justify-between gap-3 rounded-xl bg-rose-950/15 px-3 py-2 text-left"
+                      >
+                        <div className="flex min-w-0 items-center gap-3">
+                          <span
+                            className={`w-10 shrink-0 rounded-lg border py-1 text-center font-mono text-[11px] font-bold ${getPositionGroupColor(
+                              p.primaryPos
+                            )}`}
+                          >
+                            {p.primaryPos}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="truncate text-sm font-semibold text-slate-300">
+                                {p.name}
+                              </span>
+                              {suspRem > 0 && (
+                                <span className="rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200">
+                                  🟥 Skorsing • {suspRem}L
+                                </span>
+                              )}
+                              {injRem > 0 && (
+                                <span className="rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200">
+                                  🏥 {injShort} • {injRem}L
+                                </span>
+                              )}
+                            </div>
+                            <span className="text-[11px] text-slate-400">
+                              {p.age} thn · Stamina {p.stamina}%
+                            </span>
+                          </div>
+                        </div>
+                        <span className="font-mono text-base font-bold text-slate-300 tabular-nums">
+                          {p.baseOvr}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+            {/* Sub-group B: Slot Akademi Two-Way U-21 */}
+            <div className="space-y-2 border-t border-slate-800/80 pt-3">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  Akademi Two-Way U-21 ({twoWayPlayers.length}/
+                  {CBA_CONSTANTS.TWO_WAY_MAX})
+                </span>
+                <span className="text-[10px] text-slate-400">
+                  €0,45M (Bebas Cap) · Maks 12 laga/musim
+                </span>
+              </div>
+
+              {twoWayPlayers.length === 0 ? (
+                <p className="rounded-xl border border-slate-800/70 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-500">
+                  Tidak ada pemain kontrak Two-Way U-21 aktif. Rekrut talenta muda di tab Manajemen Skuad.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {twoWayPlayers.map((tw) => {
+                    const twCheck = isTwoWayPlayerMatchdayEligible(tw);
+                    const isCalledUp = matchday18IdSet.has(tw.id);
+                    const mainCount =
+                      squadCompliance?.mainCount ??
+                      xiPlayers.length + benchPlayers.length;
+                    const canPromoteMain = mainCount < CBA_CONSTANTS.ROSTER_MAX;
+
+                    return (
+                      <div
+                        key={`tw-card-${tw.id}`}
+                        className={`rounded-xl border p-3 space-y-2.5 ${
+                          !twCheck.eligible
+                            ? 'border-amber-500/45 bg-amber-950/20'
+                            : isCalledUp
+                              ? 'border-sky-500/50 bg-sky-950/25'
+                              : 'border-slate-800 bg-slate-950/70'
+                        }`}
+                      >
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[10px] font-bold ${getPositionGroupColor(
+                                  tw.position as Player['primaryPos']
+                                )}`}
+                              >
+                                {tw.position}
+                              </span>
+                              <span className="truncate text-sm font-bold text-slate-100">
+                                {tw.name}
+                              </span>
+                              <span
+                                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold ${
+                                  twCheck.eligible
+                                    ? 'border-sky-500/45 bg-sky-500/15 text-sky-200'
+                                    : 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+                                }`}
+                              >
+                                TWO-WAY (Sisa: {twCheck.remainingCallUps}/12 Laga)
+                              </span>
+                              {isCalledUp && (
+                                <span className="rounded-md border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200">
+                                  DI SKUAD HARI LAGA
+                                </span>
+                              )}
+                            </div>
+                            <div className="mt-1 text-[11px] text-slate-400">
+                              Usia {tw.age} thn · OVR {tw.overall} · POT{' '}
+                              {tw.potential} · Stamina {tw.stamina}%
+                            </div>
+                            {!twCheck.eligible && twCheck.reason && (
+                              <p className="mt-1 text-[11px] font-semibold text-amber-300">
+                                {twCheck.reason}
+                              </p>
+                            )}
+                          </div>
+                          <span className="font-mono text-base font-bold text-amber-300 tabular-nums">
+                            {tw.overall}
+                          </span>
+                        </div>
+
+                        <div className="flex flex-wrap gap-2">
+                          {onPromoteTwoWay && (
+                            <button
+                              type="button"
+                              disabled={!canPromoteMain}
+                              onClick={() => onPromoteTwoWay(tw.id)}
+                              className={`inline-flex min-h-[38px] flex-1 items-center justify-center rounded-xl px-3 text-xs font-extrabold transition-colors ${
+                                canPromoteMain
+                                  ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                                  : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
+                              }`}
+                            >
+                              {canPromoteMain
+                                ? 'Promosikan ke Skuad Utama'
+                                : 'Skuad Utama Penuh (23/23)'}
+                            </button>
+                          )}
+
+                          {isCalledUp
+                            ? onRecallTwoWayFromMatchday && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    onRecallTwoWayFromMatchday(tw.id)
+                                  }
+                                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                                >
+                                  Kembalikan ke Akademi
+                                </button>
+                              )
+                            : onCallUpTwoWayToMatchday && (
+                                <button
+                                  type="button"
+                                  disabled={!twCheck.eligible}
+                                  onClick={() =>
+                                    onCallUpTwoWayToMatchday(tw.id)
+                                  }
+                                  className={`inline-flex min-h-[38px] items-center justify-center rounded-xl px-3 text-xs font-bold transition-colors ${
+                                    twCheck.eligible
+                                      ? 'border border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
+                                      : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'
+                                  }`}
+                                >
+                                  Panggil ke 18 Laga
+                                </button>
+                              )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           </div>
         </div>

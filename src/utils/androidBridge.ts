@@ -3,6 +3,21 @@
 // Aman untuk preview Google AI Studio & aktif penuh saat dibuild ke APK
 // ============================================================================
 
+import {
+  assignProportionalClubCbaContracts,
+  buildClubProportionalFinances,
+  CBA_CONSTANTS,
+  createDefaultDraftPicks,
+  enrichCoachBaselineFields,
+  enrichPlayerBaselineFields,
+  resolveClubMarketTier,
+} from '../engine/cbaCapAndDraftEngine';
+import {
+  ensureClubAtmosphereState,
+  type ClubAtmosphereState,
+} from '../engine/narrativeAdapter';
+import type { Player } from '../engine/quantumEngine';
+
 interface CapacitorGlobal {
   isNativePlatform?: () => boolean;
   Plugins?: {
@@ -37,6 +52,8 @@ export type CommentaryVoiceEmotion =
   | 'URGENT_CARD'
   | 'ANALYTICAL_TACTICS'
   | 'CALM_FLOW';
+
+export type MatchAudioMode = 'LENGKAP' | 'SUPORTER_SAJA' | 'SENYAP';
 
 export type StadiumSfxType =
   | 'WHISTLE_SHORT'
@@ -147,8 +164,7 @@ export async function exitAndroidApp(): Promise<void> {
 }
 
 // ============================================================================
-// EXPRESSIVE MALE COMMENTATOR + AUDIBLE STADIUM CROWD, CHANTS & WHISTLE SFX
-// Fixed for Android Chrome/WebView Autoplay Unlock & Voice Reset Bug
+// NATURAL MALE COMMENTATOR (1x ONLY) + SPEED-AWARE SUPPORTER & SFX (2x / 3x)
 // ============================================================================
 
 const VERIFIED_MALE_KEYWORDS = [
@@ -160,8 +176,6 @@ const VERIFIED_MALE_KEYWORDS = [
   'en-us-x-tpd',
   'en-us-x-iol',
   'en-us-x-iom',
-  'en-au-x-aub',
-  'en-au-x-aud',
   'daniel',
   'arthur',
   'oliver',
@@ -192,8 +206,7 @@ const KNOWN_FEMALE_KEYWORDS = [
 let cachedNativeMaleVoiceIndex: number | undefined;
 let nativeVoiceChecked = false;
 let cachedWebMaleVoice: SpeechSynthesisVoice | null = null;
-let isConfirmedMaleVoice = false;
-let activeDramaSequenceToken = 0;
+let activeSpeechToken = 0;
 
 async function resolveNativeMaleVoiceIndex(): Promise<number | undefined> {
   if (nativeVoiceChecked) return cachedNativeMaleVoiceIndex;
@@ -215,7 +228,6 @@ async function resolveNativeMaleVoiceIndex(): Promise<number | undefined> {
       });
       if (idx !== -1) {
         cachedNativeMaleVoiceIndex = idx;
-        isConfirmedMaleVoice = true;
         return idx;
       }
     }
@@ -232,7 +244,6 @@ export function initCommentatorMaleVoicePool(): void {
     const voices = window.speechSynthesis.getVoices();
     if (!voices || voices.length === 0) return;
 
-    // 1. Cari suara pria terverifikasi (Google UK/US Male)
     for (const kw of VERIFIED_MALE_KEYWORDS) {
       const found = voices.find((v) => {
         const sig = `${v.name} ${v.voiceURI}`.toLowerCase();
@@ -242,12 +253,10 @@ export function initCommentatorMaleVoicePool(): void {
       });
       if (found) {
         cachedWebMaleVoice = found;
-        isConfirmedMaleVoice = true;
         return;
       }
     }
 
-    // 2. Cari suara Inggris apa pun yang tidak berlabel wanita
     const neutralEn = voices.find((v) => {
       const lang = v.lang.toLowerCase();
       const sig = `${v.name} ${v.voiceURI}`.toLowerCase();
@@ -257,15 +266,7 @@ export function initCommentatorMaleVoicePool(): void {
       );
     });
 
-    if (neutralEn) {
-      cachedWebMaleVoice = neutralEn;
-      // Di Android WebView, suara tanpa label 'male' sering kali adalah default wanita OS
-      isConfirmedMaleVoice = false;
-      return;
-    }
-
-    cachedWebMaleVoice = voices[0] ?? null;
-    isConfirmedMaleVoice = false;
+    cachedWebMaleVoice = neutralEn || voices[0] || null;
   };
 
   pickMaleVoice();
@@ -273,7 +274,7 @@ export function initCommentatorMaleVoicePool(): void {
 }
 
 // ============================================================================
-// SINGLETON STADIUM AUDIO ENGINE (AUTO-UNLOCK ON TOUCH + SPEAKER CALIBRATED)
+// STADIUM AUDIO ENGINE (SUPORTER, DRUM TRIBUN, PELUIT, & SORAK GOL)
 // ============================================================================
 
 class StadiumAudioController {
@@ -284,13 +285,12 @@ class StadiumAudioController {
   private chantTimerId: number | null = null;
   private isAmbienceActive = false;
   private isSpeaking = false;
-  private crowdBaseGain = 0.24; // Dikalibrasi agar terdengar jelas di speaker HP
+  private crowdBaseGain = 0.25;
   private chantTick = 0;
   private isDerbyMatch = false;
+  private currentSpeed = 1;
+  private activeTimerSpeed = 0;
 
-  /**
-   * Membuka kunci hardware AudioContext Android (wajib dipanggil saat sentuhan jari)
-   */
   public unlockAudioContext(): AudioContext | null {
     if (typeof window === 'undefined') return null;
     const AudioCtx =
@@ -306,7 +306,6 @@ class StadiumAudioController {
       this.ctx.resume().catch(() => {});
     }
 
-    // Putar buffer senyap 1 sample untuk membuka kunci audio WebView Android
     try {
       const silentBuf = this.ctx.createBuffer(1, 1, 22050);
       const src = this.ctx.createBufferSource();
@@ -320,16 +319,26 @@ class StadiumAudioController {
     return this.ctx;
   }
 
-  public startStadiumAmbience(fanaticism = 75, isDerby = false): void {
+  public startStadiumAmbience(
+    fanaticism = 75,
+    isDerby = false,
+    playbackSpeed = 1
+  ): void {
     const ctx = this.unlockAudioContext();
     if (!ctx) return;
 
     this.isDerbyMatch = isDerby;
+    const nextSpeed = Math.max(1, playbackSpeed);
+    const speedChanged = nextSpeed !== this.currentSpeed;
+    this.currentSpeed = nextSpeed;
     const fanNorm = Math.max(20, Math.min(100, fanaticism)) / 100;
-    this.crowdBaseGain = 0.20 + fanNorm * 0.12 + (isDerby ? 0.06 : 0);
+    this.crowdBaseGain = 0.22 + fanNorm * 0.12 + (isDerby ? 0.06 : 0);
 
     if (this.isAmbienceActive) {
       this.updateDucking();
+      if (speedChanged || this.activeTimerSpeed !== this.currentSpeed) {
+        this.restartChantTimer();
+      }
       return;
     }
 
@@ -340,7 +349,7 @@ class StadiumAudioController {
     this.masterGain.gain.setValueAtTime(1.0, now);
     this.masterGain.connect(ctx.destination);
 
-    // 1. Gemuruh Puluhan Ribu Penonton Stadion (4 detik loop mulus)
+    // Loop gemuruh penonton stadion (4 detik seamless)
     const sampleRate = ctx.sampleRate;
     const length = sampleRate * 4;
     const buffer = ctx.createBuffer(1, length, sampleRate);
@@ -365,9 +374,8 @@ class StadiumAudioController {
       const pink = b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362;
       b6 = white * 0.115926;
 
-      // Gelombang pasang-surut suara tribun
       const swell = 0.78 + 0.22 * Math.sin((i / sampleRate) * Math.PI * 1.2);
-      data[i] = Math.max(-1, Math.min(1, pink * 0.16 * swell));
+      data[i] = Math.max(-1, Math.min(1, pink * 0.17 * swell));
     }
 
     const src = ctx.createBufferSource();
@@ -388,24 +396,38 @@ class StadiumAudioController {
     src.start(now);
     this.crowdSource = src;
 
-    // 2. Koor Suporter Pria & Ketukan Drum Tribun setiap 2.4 detik
     this.chantTick = 0;
     this.playSupporterChantAndDrum();
-    this.chantTimerId = window.setInterval(() => {
-      if (!this.isAmbienceActive) return;
-      this.playSupporterChantAndDrum();
-    }, 2400);
+    this.restartChantTimer();
   }
 
-  public startAmbience(fanaticism = 75, isDerby = false): void {
-    this.startStadiumAmbience(fanaticism, isDerby);
+  public startAmbience(
+    fanaticism = 75,
+    isDerby = false,
+    playbackSpeed = 1
+  ): void {
+    this.startStadiumAmbience(fanaticism, isDerby, playbackSpeed);
   }
 
   public updateCrowdIntensity(fanaticism: number, isDerby: boolean): void {
     this.isDerbyMatch = isDerby;
     const fanNorm = Math.max(20, Math.min(100, fanaticism)) / 100;
-    this.crowdBaseGain = 0.20 + fanNorm * 0.12 + (isDerby ? 0.06 : 0);
+    this.crowdBaseGain = 0.22 + fanNorm * 0.12 + (isDerby ? 0.06 : 0);
     this.updateDucking();
+  }
+
+  private restartChantTimer(): void {
+    if (this.chantTimerId !== null) {
+      window.clearInterval(this.chantTimerId);
+      this.chantTimerId = null;
+    }
+    this.activeTimerSpeed = this.currentSpeed;
+    const intervalMs =
+      this.currentSpeed >= 3 ? 1250 : this.currentSpeed >= 2 ? 1700 : 2400;
+    this.chantTimerId = window.setInterval(() => {
+      if (!this.isAmbienceActive) return;
+      this.playSupporterChantAndDrum();
+    }, intervalMs);
   }
 
   public setCommentatorSpeaking(speaking: boolean): void {
@@ -432,24 +454,24 @@ class StadiumAudioController {
     const dest = this.masterGain ?? ctx.destination;
     const now = ctx.currentTime;
 
-    const scale = this.isSpeaking ? 0.55 : this.isDerbyMatch ? 1.2 : 1.0;
+    const scale = this.isSpeaking ? 0.55 : this.isDerbyMatch ? 1.25 : 1.05;
 
-    // Ketukan Drum Stadion ("DUM - DUM - DUM")
-    [0, 0.34, 0.68].forEach((offset, idx) => {
+    // Ketukan Drum Stadion
+    [0, 0.32, 0.64].forEach((offset, idx) => {
       const drum = ctx.createOscillator();
       const gain = ctx.createGain();
       drum.type = 'sine';
       drum.frequency.setValueAtTime(idx === 2 ? 125 : 108, now + offset);
-      drum.frequency.exponentialRampToValueAtTime(44, now + offset + 0.18);
+      drum.frequency.exponentialRampToValueAtTime(44, now + offset + 0.17);
 
       gain.gain.setValueAtTime(0.001, now + offset);
-      gain.gain.exponentialRampToValueAtTime(0.24 * scale, now + offset + 0.02);
-      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.24);
+      gain.gain.exponentialRampToValueAtTime(0.26 * scale, now + offset + 0.02);
+      gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.23);
 
       drum.connect(gain);
       gain.connect(dest);
       drum.start(now + offset);
-      drum.stop(now + offset + 0.26);
+      drum.stop(now + offset + 0.25);
     });
 
     // Koor Vokal Suporter Pria Bariton ("O-LE! O-LE!")
@@ -463,24 +485,24 @@ class StadiumAudioController {
       const vGain = ctx.createGain();
 
       osc.type = 'sawtooth';
-      osc.frequency.setValueAtTime(baseHz, now + 0.15);
-      osc.detune.setValueAtTime(detune, now + 0.15);
+      osc.frequency.setValueAtTime(baseHz, now + 0.14);
+      osc.detune.setValueAtTime(detune, now + 0.14);
 
       formant.type = 'bandpass';
-      formant.frequency.setValueAtTime(510, now + 0.15);
-      formant.Q.setValueAtTime(2.6, now + 0.15);
+      formant.frequency.setValueAtTime(510, now + 0.14);
+      formant.Q.setValueAtTime(2.6, now + 0.14);
 
-      vGain.gain.setValueAtTime(0.001, now + 0.15);
-      vGain.gain.exponentialRampToValueAtTime(0.075 * scale, now + 0.28);
-      vGain.gain.exponentialRampToValueAtTime(0.055 * scale, now + 0.72);
-      vGain.gain.exponentialRampToValueAtTime(0.001, now + 1.05);
+      vGain.gain.setValueAtTime(0.001, now + 0.14);
+      vGain.gain.exponentialRampToValueAtTime(0.085 * scale, now + 0.26);
+      vGain.gain.exponentialRampToValueAtTime(0.06 * scale, now + 0.68);
+      vGain.gain.exponentialRampToValueAtTime(0.001, now + 1.0);
 
       osc.connect(formant);
       formant.connect(vGain);
       vGain.connect(dest);
 
-      osc.start(now + 0.15);
-      osc.stop(now + 1.08);
+      osc.start(now + 0.14);
+      osc.stop(now + 1.03);
     });
   }
 
@@ -494,8 +516,7 @@ class StadiumAudioController {
 
     try {
       if (kind === 'WHISTLE_SHORT' || kind === 'WHISTLE_LONG') {
-        const dur = kind === 'WHISTLE_LONG' ? 0.65 : 0.28;
-        // Peluit ganda realistis (pea whistle trill)
+        const dur = kind === 'WHISTLE_LONG' ? 0.62 : 0.26;
         [2780, 2940].forEach((freq) => {
           const osc = ctx.createOscillator();
           const lfo = ctx.createOscillator();
@@ -533,7 +554,7 @@ class StadiumAudioController {
           osc.frequency.setValueAtTime(idx === 0 ? 64 : 52, now + offset);
           osc.frequency.exponentialRampToValueAtTime(34, now + offset + 0.16);
           g.gain.setValueAtTime(0.001, now + offset);
-          g.gain.exponentialRampToValueAtTime(0.32, now + offset + 0.03);
+          g.gain.exponentialRampToValueAtTime(0.3, now + offset + 0.03);
           g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.21);
           osc.connect(g);
           g.connect(dest);
@@ -543,9 +564,8 @@ class StadiumAudioController {
         return;
       }
 
-      // GOAL_ROAR / NEAR_MISS_GASP / TENSION_SWELL
       const isGoal = kind === 'GOAL_ROAR';
-      const dur = isGoal ? 2.1 : 0.95;
+      const dur = isGoal ? 1.9 : 0.85;
       const bufSize = Math.floor(ctx.sampleRate * dur);
       const buf = ctx.createBuffer(1, bufSize, ctx.sampleRate);
       const ch = buf.getChannelData(0);
@@ -572,7 +592,6 @@ class StadiumAudioController {
       noise.start(now);
       noise.stop(now + dur);
 
-      // Tambahan teriakan suporter pria saat GOL
       if (isGoal) {
         [130.8, 164.8, 196.0].forEach((hz) => {
           const osc = ctx.createOscillator();
@@ -584,13 +603,13 @@ class StadiumAudioController {
           f.frequency.setValueAtTime(540, now);
           f.Q.setValueAtTime(2.2, now);
           vg.gain.setValueAtTime(0.001, now);
-          vg.gain.exponentialRampToValueAtTime(0.14, now + 0.16);
-          vg.gain.exponentialRampToValueAtTime(0.001, now + 1.6);
+          vg.gain.exponentialRampToValueAtTime(0.15, now + 0.16);
+          vg.gain.exponentialRampToValueAtTime(0.001, now + 1.5);
           osc.connect(f);
           f.connect(vg);
           vg.connect(dest);
           osc.start(now);
-          osc.stop(now + 1.65);
+          osc.stop(now + 1.55);
         });
       }
     } catch {
@@ -609,6 +628,7 @@ class StadiumAudioController {
   public stopAmbience(): void {
     this.isAmbienceActive = false;
     this.isSpeaking = false;
+    this.activeTimerSpeed = 0;
     if (this.chantTimerId !== null) {
       window.clearInterval(this.chantTimerId);
       this.chantTimerId = null;
@@ -627,7 +647,6 @@ class StadiumAudioController {
 
 export const stadiumAudioEngine = new StadiumAudioController();
 
-// Buka kunci audio otomatis pada sentuhan pertama di layar HP
 if (typeof window !== 'undefined') {
   initCommentatorMaleVoicePool();
   const autoUnlock = () => {
@@ -649,7 +668,7 @@ export function playStadiumTensionEffect(
 }
 
 export function stopEnglishCommentaryVoice(): void {
-  activeDramaSequenceToken += 1;
+  activeSpeechToken += 1;
   stadiumAudioEngine.setCommentatorSpeaking(false);
   const nativeTts = getNativeTtsPlugin();
   if (nativeTts) {
@@ -669,205 +688,558 @@ export function stopAllMatchAudio(): void {
   stadiumAudioEngine.stopAmbience();
 }
 
-interface DramaticSpeechBeat {
-  text: string;
-  pitch: number;
-  rate: number;
-  pauseAfterMs: number;
+/**
+ * Membersihkan pemisah '||' dan menormalkan teks agar terdengar alami (tidak aneh)
+ */
+function normalizeCleanBroadcastScript(rawText: string): string {
+  return rawText
+    .replace(/\|\|/g, ', ')
+    .replace(/GOOOAAALLL!!/gi, 'GOAL!')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => window.setTimeout(resolve, ms));
-}
-
-function parseDramaticBeats(
-  rawText: string,
-  emotion: CommentaryVoiceEmotion
-): DramaticSpeechBeat[] {
-  const parts = rawText
-    .split('||')
-    .map((s) => s.trim())
-    .filter(Boolean);
-
-  if (parts.length >= 3) {
-    return [
-      { text: parts[0], pitch: 0.92, rate: 1.16, pauseAfterMs: 95 },
-      {
-        text: parts[1],
-        pitch: emotion === 'EXCITED_GOAL' ? 1.08 : 1.04,
-        rate: 1.03,
-        pauseAfterMs: 150,
-      },
-      {
-        text: parts.slice(2).join(' '),
-        pitch: 0.80,
-        rate: 0.96,
-        pauseAfterMs: 0,
-      },
-    ];
-  }
-
-  if (parts.length === 2) {
-    return [
-      { text: parts[0], pitch: 0.92, rate: 1.14, pauseAfterMs: 100 },
-      {
-        text: parts[1],
-        pitch: emotion === 'EXCITED_GOAL' ? 1.06 : 0.98,
-        rate: 1.01,
-        pauseAfterMs: 0,
-      },
-    ];
-  }
-
-  const singleProsody: Record<
-    CommentaryVoiceEmotion,
-    { pitch: number; rate: number }
-  > = {
-    EXCITED_GOAL: { pitch: 1.05, rate: 1.12 },
-    DRAMATIC_SAVE: { pitch: 1.02, rate: 1.14 },
-    URGENT_CARD: { pitch: 0.92, rate: 1.07 },
-    ANALYTICAL_TACTICS: { pitch: 0.80, rate: 1.00 },
-    CALM_FLOW: { pitch: 0.84, rate: 1.04 },
-  };
-
-  const p = singleProsody[emotion];
-  return [
-    {
-      text: rawText.replace(/\.\s+/g, '... '),
-      pitch: p.pitch,
-      rate: p.rate,
-      pauseAfterMs: 0,
-    },
-  ];
-}
-
-function speakSingleBeatPromise(
-  text: string,
-  basePitch: number,
-  rate: number,
-  nativeMaleIdx?: number
-): Promise<void> {
-  return new Promise((resolve) => {
-    const nativeTts = getNativeTtsPlugin();
-    if (nativeTts) {
-      // Jika Android tidak punya voice male terpisah, turunkan pitch ke bariton dalam (0.58+)
-      const finalPitch =
-        nativeMaleIdx !== undefined
-          ? basePitch
-          : Math.max(0.58, basePitch - 0.28);
-
-      nativeTts
-        .speak({
-          text,
-          lang: 'en-GB',
-          rate,
-          pitch: finalPitch,
-          volume: 1.0,
-          ...(nativeMaleIdx !== undefined ? { voice: nativeMaleIdx } : {}),
-          category: 'playback',
-        })
-        .then(() => resolve())
-        .catch(() => resolve());
-      return;
-    }
-
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      if (!cachedWebMaleVoice) {
-        initCommentatorMaleVoicePool();
-      }
-      try {
-        const utterance = new SpeechSynthesisUtterance(text);
-
-        // PENTING: JANGAN set utterance.lang setelah utterance.voice (mencegah reset ke wanita di Android!)
-        if (cachedWebMaleVoice) {
-          utterance.voice = cachedWebMaleVoice;
-        } else {
-          utterance.lang = 'en-GB';
-        }
-
-        // Jika Android WebView mengunci suara default wanita, turunkan pitch ke bariton pria (0.58 - 0.72)
-        utterance.pitch = isConfirmedMaleVoice
-          ? basePitch
-          : Math.max(0.58, basePitch - 0.28);
-        utterance.rate = rate;
-        utterance.volume = 1.0;
-
-        const guardTimer = window.setTimeout(
-          () => resolve(),
-          Math.max(1600, text.length * 80)
-        );
-        utterance.onend = () => {
-          window.clearTimeout(guardTimer);
-          resolve();
-        };
-        utterance.onerror = () => {
-          window.clearTimeout(guardTimer);
-          resolve();
-        };
-
-        window.speechSynthesis.speak(utterance);
-      } catch {
-        resolve();
-      }
-    } else {
-      resolve();
-    }
-  });
-}
-
+/**
+ * Membacakan komentar Inggris dengan intonasi vokal alami (pitch 0.88 - 1.02)
+ */
 export async function speakEnglishCommentaryVoice(
   englishText: string,
   emotion: CommentaryVoiceEmotion = 'CALM_FLOW'
 ): Promise<void> {
-  const cleanText = englishText.trim();
+  const cleanText = normalizeCleanBroadcastScript(englishText);
   if (!cleanText) return;
 
-  const myToken = ++activeDramaSequenceToken;
-  const nativeTts = getNativeTtsPlugin();
-  if (nativeTts) nativeTts.stop().catch(() => {});
-  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-    try {
-      window.speechSynthesis.cancel();
-    } catch {
-      // Abaikan
-    }
-  }
+  // Rentang pitch alami manusia (0.88 - 1.02) agar tidak terdengar aneh/terdistorsi
+  const naturalProsody: Record<
+    CommentaryVoiceEmotion,
+    { pitch: number; rate: number }
+  > = {
+    EXCITED_GOAL: { pitch: 1.02, rate: 1.08 },
+    DRAMATIC_SAVE: { pitch: 1.0, rate: 1.1 },
+    URGENT_CARD: { pitch: 0.94, rate: 1.04 },
+    ANALYTICAL_TACTICS: { pitch: 0.88, rate: 0.98 },
+    CALM_FLOW: { pitch: 0.9, rate: 1.02 },
+  };
 
+  const { pitch, rate } = naturalProsody[emotion];
+  stopEnglishCommentaryVoice();
+  const myToken = activeSpeechToken;
   stadiumAudioEngine.setCommentatorSpeaking(true);
-  const beats = parseDramaticBeats(cleanText, emotion);
-  const nativeMaleIdx = await resolveNativeMaleVoiceIndex();
 
-  for (let i = 0; i < beats.length; i++) {
-    if (myToken !== activeDramaSequenceToken) break;
-    const beat = beats[i];
-    if (i === 1 && (emotion === 'EXCITED_GOAL' || emotion === 'DRAMATIC_SAVE')) {
-      stadiumAudioEngine.playSfx('TENSION_SWELL');
-    }
-    await speakSingleBeatPromise(beat.text, beat.pitch, beat.rate, nativeMaleIdx);
-    if (myToken !== activeDramaSequenceToken) break;
-    if (beat.pauseAfterMs > 0) {
-      await sleepMs(beat.pauseAfterMs);
-    }
+  const nativeTts = getNativeTtsPlugin();
+  if (nativeTts) {
+    const nativeMaleIdx = await resolveNativeMaleVoiceIndex();
+    if (myToken !== activeSpeechToken) return;
+    nativeTts
+      .speak({
+        text: cleanText,
+        lang: 'en-GB',
+        rate,
+        pitch,
+        volume: 1.0,
+        ...(nativeMaleIdx !== undefined ? { voice: nativeMaleIdx } : {}),
+        category: 'playback',
+      })
+      .finally(() => {
+        if (myToken === activeSpeechToken) {
+          stadiumAudioEngine.setCommentatorSpeaking(false);
+        }
+      })
+      .catch(() => {
+        if (myToken === activeSpeechToken) {
+          stadiumAudioEngine.setCommentatorSpeaking(false);
+        }
+      });
+    return;
   }
 
-  if (myToken === activeDramaSequenceToken) {
-    stadiumAudioEngine.setCommentatorSpeaking(false);
+  if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    if (!cachedWebMaleVoice) {
+      initCommentatorMaleVoicePool();
+    }
+    try {
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      if (cachedWebMaleVoice) {
+        utterance.voice = cachedWebMaleVoice;
+      } else {
+        utterance.lang = 'en-GB';
+      }
+      utterance.pitch = pitch;
+      utterance.rate = rate;
+      utterance.volume = 1.0;
+
+      utterance.onend = () => {
+        if (myToken === activeSpeechToken) {
+          stadiumAudioEngine.setCommentatorSpeaking(false);
+        }
+      };
+      utterance.onerror = () => {
+        if (myToken === activeSpeechToken) {
+          stadiumAudioEngine.setCommentatorSpeaking(false);
+        }
+      };
+      window.speechSynthesis.speak(utterance);
+    } catch {
+      if (myToken === activeSpeechToken) {
+        stadiumAudioEngine.setCommentatorSpeaking(false);
+      }
+    }
+  } else {
+    if (myToken === activeSpeechToken) {
+      stadiumAudioEngine.setCommentatorSpeaking(false);
+    }
   }
 }
 
 /**
- * Tombol uji instan untuk memastikan suara komentator pria, peluit, dan koor suporter berbunyi
+ * Pengendali Audio Terpusat per Kejadian:
+ * - Kecepatan 1x: Komentator + Suporter + Efek Stadion
+ * - Kecepatan 2x & 3x: Hanya Suara Suporter + Efek Stadion (Komentator otomatis diam)
  */
+export function processMatchEventAudio(params: {
+  eventType: string;
+  voiceCueEn?: string;
+  voiceEmotion?: CommentaryVoiceEmotion;
+  playbackSpeed: number;
+  audioMode: MatchAudioMode;
+  minute: number;
+  scoreDiff: number;
+}): void {
+  const {
+    eventType,
+    voiceCueEn,
+    voiceEmotion = 'CALM_FLOW',
+    playbackSpeed,
+    audioMode,
+    minute,
+    scoreDiff,
+  } = params;
+
+  if (audioMode === 'SENYAP') {
+    stopAllMatchAudio();
+    return;
+  }
+
+  // 1. Efek Suara Stadion & Wasit (selalu aktif di 1x, 2x, maupun 3x)
+  const isTenseLate = minute >= 80 && Math.abs(scoreDiff) <= 1 && playbackSpeed === 1;
+  if (eventType === 'GOAL_OPEN_PLAY' || eventType === 'GOAL_SET_PIECE') {
+    playMatchStadiumSfx('GOAL_ROAR');
+  } else if (
+    eventType === 'BIG_CHANCE_SAVED' ||
+    eventType === 'BIG_CHANCE_MISSED' ||
+    eventType === 'WOODWORK'
+  ) {
+    playMatchStadiumSfx('NEAR_MISS_GASP');
+    if (isTenseLate) {
+      playStadiumTensionEffect('HEARTBEAT');
+    }
+  } else if (
+    eventType === 'YELLOW_CARD' ||
+    eventType === 'RED_CARD' ||
+    eventType === 'KICKOFF'
+  ) {
+    playMatchStadiumSfx('WHISTLE_SHORT');
+    if (isTenseLate && eventType === 'RED_CARD') {
+      playStadiumTensionEffect('HEARTBEAT');
+    }
+  } else if (eventType === 'HALFTIME' || eventType === 'FULLTIME') {
+    playMatchStadiumSfx('WHISTLE_LONG');
+  } else if (isTenseLate) {
+    playStadiumTensionEffect('HEARTBEAT');
+  }
+
+  // 2. Jika kecepatan 2x/3x atau mode SUPORTER_SAJA -> HANYA SUARA SUPORTER
+  if (playbackSpeed >= 2 || audioMode === 'SUPORTER_SAJA') {
+    stopEnglishCommentaryVoice();
+    return;
+  }
+
+  // 3. Jika kecepatan 1x dan mode LENGKAP -> Nyalakan Komentator
+  if (voiceCueEn) {
+    void speakEnglishCommentaryVoice(voiceCueEn, voiceEmotion);
+  }
+}
+
 export function testMatchAudioSuite(): void {
   stadiumAudioEngine.unlockAudioContext();
-  stadiumAudioEngine.startStadiumAmbience(85, true);
-  stadiumAudioEngine.playSfx('WHISTLE_SHORT');
+  stadiumAudioEngine.startStadiumAmbience(85, true, 1);
+  playMatchStadiumSfx('WHISTLE_SHORT');
   window.setTimeout(() => {
     void speakEnglishCommentaryVoice(
-      'Space opens up on the edge of the box... || GOOOAAALLL!! WHAT A THUNDERBOLT!! || The home supporters erupt in pure ecstasy!',
+      'What a brilliant move through midfield, and it is a sensational finish into the top corner!',
       'EXCITED_GOAL'
     );
-  }, 350);
+  }, 300);
+}
+
+const LEGACY_REMOVED_SAVE_KEYS = [
+  'cp',
+  'clubPoints',
+  'gachaTickets',
+  'gachaHistory',
+  'gachaClubCandidateIds',
+  'scoutingDraw',
+  'lockedSlot',
+] as const;
+
+function isPlainRecord(val: unknown): val is Record<string, unknown> {
+  return Boolean(val) && typeof val === 'object' && !Array.isArray(val);
+}
+
+/**
+ * Normalisasi lengkap data klub (mendukung save lama maupun model ClubEntity)
+ * agar attributes, potential, secondaryPositions, contract, finances, dan coach.tacticalRating selalu lengkap.
+ */
+export function normalizeDynastyClubData<T>(
+  rawClub: T,
+  options?: {
+    playersRecord?: Record<string, Player> | null;
+    coachesRecord?: Record<string, Record<string, unknown>> | null;
+    seasonYear?: number;
+  }
+): T {
+  if (!isPlainRecord(rawClub)) {
+    return rawClub;
+  }
+
+  const seasonYear = options?.seasonYear ?? 1;
+  const playersRecord = options?.playersRecord ?? null;
+  const clubCopy: Record<string, unknown> = { ...rawClub };
+  const clubId = String(clubCopy.id ?? 'club');
+  const clubName = String(clubCopy.name ?? clubId);
+  const rank =
+    typeof clubCopy.initialOvrRank === 'number' ? clubCopy.initialOvrRank : 10;
+
+  clubCopy.atmosphere = ensureClubAtmosphereState(
+    clubCopy.atmosphere as Partial<ClubAtmosphereState> | null | undefined
+  );
+  if (typeof clubCopy.marketTier !== 'string') {
+    clubCopy.marketTier = resolveClubMarketTier(rank);
+  }
+  if (
+    typeof clubCopy.supporterFanaticism !== 'number' ||
+    !Number.isFinite(clubCopy.supporterFanaticism)
+  ) {
+    clubCopy.supporterFanaticism = 78;
+  }
+
+  // Normalisasi coach tertanam bila ada (model ClubEntity)
+  if (isPlainRecord(clubCopy.coach)) {
+    clubCopy.coach = enrichCoachBaselineFields(
+      clubCopy.coach as Record<string, unknown> & { id: string; name: string }
+    );
+  }
+
+  // Normalisasi roster tertanam bila ada (model ClubEntity / DynastyPlayerEntity)
+  if (Array.isArray(clubCopy.roster)) {
+    const usedNumbers = new Set<number>();
+    const normalizedRoster = clubCopy.roster.map((rawMember) => {
+      if (!isPlainRecord(rawMember)) return rawMember;
+      const memberAttrs = isPlainRecord(rawMember.attributes)
+        ? rawMember.attributes
+        : {};
+      const enriched = enrichPlayerBaselineFields(
+        {
+          ...memberAttrs,
+          ...rawMember,
+        } as Record<string, unknown> & {
+          id: string;
+          name: string;
+          age: number;
+        },
+        usedNumbers
+      ) as Record<string, unknown>;
+      return {
+        ...enriched,
+        attributes: {
+          pace: Number(enriched.pace ?? 72),
+          shooting: Number(enriched.shooting ?? 70),
+          passing: Number(enriched.passing ?? 72),
+          dribbling: Number(enriched.dribbling ?? 72),
+          defending: Number(enriched.defending ?? 65),
+          physical: Number(enriched.physical ?? 72),
+          vision: Number(enriched.vision ?? 72),
+          heading: Number(enriched.heading ?? 68),
+          goalkeeping: Number(enriched.goalkeeping ?? 18),
+        },
+      };
+    });
+
+    const needsRosterContracts = normalizedRoster.some(
+      (p) => isPlainRecord(p) && !isPlainRecord(p.contract)
+    );
+    const missingFinances = !isPlainRecord(clubCopy.finances);
+    if (
+      normalizedRoster.length > 0 &&
+      (needsRosterContracts || missingFinances)
+    ) {
+      const allocated = assignProportionalClubCbaContracts({
+        club: {
+          id: clubId,
+          name: clubName,
+          marketTier: clubCopy.marketTier as
+            | 'ELITE'
+            | 'CONTENDER'
+            | 'MID_TABLE'
+            | 'CHALLENGER',
+        },
+        clubPlayers: normalizedRoster as unknown as Player[],
+        clubOvrRank: rank,
+        seasonYear,
+      });
+      clubCopy.roster = normalizedRoster.map((p) =>
+        isPlainRecord(p) && !isPlainRecord(p.contract)
+          ? {
+              ...p,
+              contract: allocated.contractsByPlayerId[String(p.id)] ?? p.contract,
+            }
+          : p
+      );
+      if (missingFinances) {
+        clubCopy.finances = allocated.finances;
+      }
+    } else {
+      clubCopy.roster = normalizedRoster;
+    }
+  }
+
+  // Normalisasi klub berbasis GameState (startingXI + bench + playersRecord)
+  const startingXI = Array.isArray(clubCopy.startingXI)
+    ? clubCopy.startingXI.map(String)
+    : [];
+  const bench = Array.isArray(clubCopy.bench)
+    ? clubCopy.bench.map(String)
+    : [];
+  const squadIds = Array.from(new Set([...startingXI, ...bench]));
+
+  const clubPlayers = playersRecord
+    ? squadIds
+        .map((pid) => playersRecord[pid])
+        .filter((p): p is Player => Boolean(p))
+    : [];
+
+  const anyMissingContract = clubPlayers.some((p) => !p.contract);
+  const missingFinances = !isPlainRecord(clubCopy.finances);
+
+  if (clubPlayers.length > 0 && (anyMissingContract || missingFinances)) {
+    const allocated = assignProportionalClubCbaContracts({
+      club: {
+        id: clubId,
+        name: clubName,
+        marketTier: clubCopy.marketTier as
+          | 'ELITE'
+          | 'CONTENDER'
+          | 'MID_TABLE'
+          | 'CHALLENGER',
+      },
+      clubPlayers,
+      clubOvrRank: rank,
+      seasonYear,
+    });
+
+    if (playersRecord) {
+      for (const [pid, contract] of Object.entries(
+        allocated.contractsByPlayerId
+      )) {
+        if (playersRecord[pid] && !playersRecord[pid].contract) {
+          playersRecord[pid] = {
+            ...playersRecord[pid],
+            contract,
+          };
+        }
+      }
+    }
+
+    if (missingFinances) {
+      clubCopy.finances = allocated.finances;
+    }
+  } else if (missingFinances) {
+    clubCopy.finances = buildClubProportionalFinances(
+      {
+        id: clubId,
+        name: clubName,
+        marketTier: clubCopy.marketTier as
+          | 'ELITE'
+          | 'CONTENDER'
+          | 'MID_TABLE'
+          | 'CHALLENGER',
+      },
+      rank,
+      seasonYear
+    );
+  }
+
+  if (isPlainRecord(clubCopy.finances)) {
+    const fin = { ...clubCopy.finances };
+    if (
+      typeof fin.treasuryCash !== 'number' ||
+      !Number.isFinite(fin.treasuryCash)
+    ) {
+      fin.treasuryCash = 45.0;
+    }
+    if (
+      typeof fin.deadCapPenalty !== 'number' ||
+      !Number.isFinite(fin.deadCapPenalty)
+    ) {
+      fin.deadCapPenalty = 0;
+    }
+    if (
+      typeof fin.mleRemaining !== 'number' ||
+      !Number.isFinite(fin.mleRemaining)
+    ) {
+      fin.mleRemaining = CBA_CONSTANTS.MLE_NON_TAXPAYER;
+    }
+    if (!Array.isArray(fin.draftPicks) || fin.draftPicks.length === 0) {
+      fin.draftPicks = createDefaultDraftPicks(
+        { id: clubId, name: clubName },
+        seasonYear
+      );
+    }
+    clubCopy.finances = fin;
+  }
+
+  return clubCopy as T;
+}
+
+/**
+ * Sanitasi & migrasi otomatis save data lama:
+ * - Menghapus properti usang (CP / Gacha)
+ * - Mengisi atribut pemain, potential, nomor punggung, & kontrak CBA yang hilang
+ * - Mengisi rating taktikal, pengembangan pemain, & filosofi pelatih yang hilang
+ * - Mengisi finances, atmosphere, & supporterFanaticism klub yang hilang
+ */
+export function sanitizeLegacySaveObject<T>(value: T): T {
+  if (!isPlainRecord(value)) {
+    return value;
+  }
+  const cloned: Record<string, unknown> = { ...value };
+  let hadLegacyKeys = false;
+  for (const key of LEGACY_REMOVED_SAVE_KEYS) {
+    if (key in cloned) {
+      delete cloned[key];
+      hadLegacyKeys = true;
+    }
+  }
+
+  // Jika objek berupa sheet/state CBA (memiliki finances)
+  if (isPlainRecord(cloned.finances)) {
+    const fin = { ...cloned.finances };
+    if (
+      typeof fin.treasuryCash !== 'number' ||
+      !Number.isFinite(fin.treasuryCash)
+    ) {
+      fin.treasuryCash = 45.0;
+    }
+    if (
+      typeof fin.deadCapPenalty !== 'number' ||
+      !Number.isFinite(fin.deadCapPenalty)
+    ) {
+      fin.deadCapPenalty = 0;
+    }
+    if (
+      typeof fin.mleRemaining !== 'number' ||
+      !Number.isFinite(fin.mleRemaining)
+    ) {
+      fin.mleRemaining = CBA_CONSTANTS.MLE_NON_TAXPAYER;
+    }
+    if (!Array.isArray(fin.draftPicks)) {
+      fin.draftPicks = [];
+    }
+    cloned.finances = fin;
+  } else if (hadLegacyKeys && typeof cloned.treasuryCash !== 'number') {
+    cloned.treasuryCash = 45.0;
+  }
+
+  // Jika objek berupa ClubAtmosphereState langsung
+  if (
+    'squadMorale' in cloned ||
+    'boardConfidence' in cloned ||
+    'supporterMood' in cloned
+  ) {
+    const atm = ensureClubAtmosphereState(cloned as Record<string, unknown>);
+    cloned.squadMorale = atm.squadMorale;
+    cloned.boardConfidence = atm.boardConfidence;
+    cloned.supporterMood = atm.supporterMood;
+    cloned.suspendedPlayerIds = atm.suspendedPlayerIds;
+    cloned.recentFormStreak = atm.recentFormStreak;
+  }
+
+  // Migrasi coaches pada save GameState lama
+  if (isPlainRecord(cloned.coaches)) {
+    const nextCoaches: Record<string, unknown> = {};
+    for (const [cid, rawCoach] of Object.entries(cloned.coaches)) {
+      if (isPlainRecord(rawCoach)) {
+        nextCoaches[cid] = enrichCoachBaselineFields(
+          rawCoach as Record<string, unknown> & { id: string; name: string }
+        );
+      } else {
+        nextCoaches[cid] = rawCoach;
+      }
+    }
+    cloned.coaches = nextCoaches;
+  }
+
+  // Migrasi players pada save GameState lama (atribut, potential, nomor punggung)
+  if (isPlainRecord(cloned.players)) {
+    const usedNumbersByClub: Record<string, Set<number>> = {};
+    const nextPlayers: Record<string, unknown> = {};
+    for (const [pid, rawPlayer] of Object.entries(cloned.players)) {
+      if (isPlainRecord(rawPlayer)) {
+        const clubKey = String(rawPlayer.currentClubId ?? 'unassigned');
+        if (!usedNumbersByClub[clubKey]) {
+          usedNumbersByClub[clubKey] = new Set<number>();
+        }
+        nextPlayers[pid] = enrichPlayerBaselineFields(
+          rawPlayer as Record<string, unknown> & {
+            id: string;
+            name: string;
+            age: number;
+          },
+          usedNumbersByClub[clubKey]
+        );
+      } else {
+        nextPlayers[pid] = rawPlayer;
+      }
+    }
+    cloned.players = nextPlayers;
+  }
+
+  // Migrasi clubs, finances, atmosphere, dan kontrak pemain yang hilang pada save lama
+  if (isPlainRecord(cloned.clubs)) {
+    const seasonYear =
+      typeof cloned.season === 'number' && Number.isFinite(cloned.season)
+        ? cloned.season
+        : 1;
+    const playersRecord = isPlainRecord(cloned.players)
+      ? (cloned.players as Record<string, Player>)
+      : null;
+    const nextClubs: Record<string, unknown> = {};
+
+    for (const [clubId, rawClub] of Object.entries(cloned.clubs)) {
+      nextClubs[clubId] = normalizeDynastyClubData(rawClub, {
+        playersRecord,
+        seasonYear,
+      });
+    }
+
+    cloned.clubs = nextClubs;
+  }
+
+  return cloned as T;
+}
+
+/**
+ * Pembacaan data simpanan karier offline dengan sanitasi migrasi otomatis
+ */
+export function loadOfflineSave<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(key);
+    if (!raw) return fallback;
+    const parsed = JSON.parse(raw) as T;
+    return sanitizeLegacySaveObject(parsed);
+  } catch {
+    return fallback;
+  }
 }
 
 /**
@@ -876,7 +1248,8 @@ export function testMatchAudioSuite(): void {
  */
 export const offlineSaveStorage = {
   save(key: string, data: unknown): void {
-    const serialized = JSON.stringify(data);
+    const sanitized = sanitizeLegacySaveObject(data);
+    const serialized = JSON.stringify(sanitized);
     try {
       localStorage.setItem(key, serialized);
     } catch {
@@ -889,13 +1262,7 @@ export const offlineSaveStorage = {
   },
 
   loadSync<T>(key: string, fallback: T): T {
-    try {
-      const raw = localStorage.getItem(key);
-      if (raw) return JSON.parse(raw) as T;
-    } catch {
-      // Fallback jika JSON korup
-    }
-    return fallback;
+    return loadOfflineSave(key, fallback);
   },
 
   async hydrateFromNative<T>(key: string): Promise<T | null> {
@@ -904,8 +1271,9 @@ export const offlineSaveStorage = {
     try {
       const res = await prefs.get({ key });
       if (res.value) {
-        localStorage.setItem(key, res.value);
-        return JSON.parse(res.value) as T;
+        const sanitized = sanitizeLegacySaveObject(JSON.parse(res.value) as T);
+        localStorage.setItem(key, JSON.stringify(sanitized));
+        return sanitized;
       }
     } catch {
       // Abaikan error baca native

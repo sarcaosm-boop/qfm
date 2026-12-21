@@ -7,8 +7,16 @@ import {
   Strategy,
   QuantumMatrix,
   PositionCode,
+  getClubPhilosophyProfile,
+  getClubSupporterProfile,
 } from '../engine/quantumEngine';
 import { ClubState, pickDefaultClubCaptains } from '../engine/seasonEngine';
+import { ensureClubAtmosphereState } from '../engine/narrativeAdapter';
+import {
+  enrichCoachBaselineFields,
+  enrichPlayerBaselineFields,
+  initializeLeagueRosterContracts,
+} from '../engine/cbaCapAndDraftEngine';
 
 import clubsPart1Raw from './clubsPart1.json';
 import clubsPart2Raw from './clubsPart2.json';
@@ -184,14 +192,18 @@ function resolveTransfermarktDiscipline(
   };
 }
 
-function normalizePlayer(raw: any, fallbackClubId: string): Player {
+function normalizePlayer(
+  raw: any,
+  fallbackClubId: string,
+  usedShirtNumbers?: Set<number>
+): Player {
   const clubId = raw.currentClubId || raw.clubId || fallbackClubId;
   const name = String(raw.name);
   const age = Number(raw.age ?? 24);
   const primaryPos = (raw.primaryPos || raw.position || 'CM') as PositionCode;
   const tm = resolveTransfermarktDiscipline(name, primaryPos, age);
 
-  return {
+  const basePlayer: Player = {
     id: String(raw.id),
     name,
     age,
@@ -199,8 +211,36 @@ function normalizePlayer(raw: any, fallbackClubId: string): Player {
     originClubId: String(raw.originClubId || clubId),
     currentClubId: String(clubId),
     primaryPos,
+    primaryPosition: (raw.primaryPosition || primaryPos) as PositionCode,
     secondaryPos: (raw.secondaryPos ?? null) as PositionCode | null,
+    secondaryPositions: Array.isArray(raw.secondaryPositions)
+      ? raw.secondaryPositions.map(String)
+      : raw.secondaryPos
+        ? [String(raw.secondaryPos) as PositionCode]
+        : [],
+    shirtNumber:
+      typeof raw.shirtNumber === 'number' ? Number(raw.shirtNumber) : undefined,
     baseOvr: Number(raw.baseOvr ?? raw.ovr ?? 75),
+    overall:
+      typeof raw.overall === 'number'
+        ? Number(raw.overall)
+        : Number(raw.baseOvr ?? raw.ovr ?? 75),
+    potential:
+      typeof raw.potential === 'number' ? Number(raw.potential) : undefined,
+    pace: typeof raw.pace === 'number' ? Number(raw.pace) : undefined,
+    shooting:
+      typeof raw.shooting === 'number' ? Number(raw.shooting) : undefined,
+    passing: typeof raw.passing === 'number' ? Number(raw.passing) : undefined,
+    dribbling:
+      typeof raw.dribbling === 'number' ? Number(raw.dribbling) : undefined,
+    defending:
+      typeof raw.defending === 'number' ? Number(raw.defending) : undefined,
+    physical:
+      typeof raw.physical === 'number' ? Number(raw.physical) : undefined,
+    vision: typeof raw.vision === 'number' ? Number(raw.vision) : undefined,
+    heading: typeof raw.heading === 'number' ? Number(raw.heading) : undefined,
+    goalkeeping:
+      typeof raw.goalkeeping === 'number' ? Number(raw.goalkeeping) : undefined,
     ovrProgress: Number(raw.ovrProgress ?? 0),
     form: Number(raw.form ?? 0),
     morale: Number(raw.morale ?? 68),
@@ -211,10 +251,24 @@ function normalizePlayer(raw: any, fallbackClubId: string): Player {
     tmRedCards: Number(raw.tmRedCards ?? tm.tmRedCards),
     tmMatchesPlayed: Number(raw.tmMatchesPlayed ?? tm.tmMatchesPlayed),
     yellowCards: Number(raw.yellowCards ?? 0),
+    yellowCardsAccumulated: Number(
+      raw.yellowCardsAccumulated ?? raw.yellowCards ?? 0
+    ),
     suspendedWeeks: Number(raw.suspendedWeeks ?? 0),
-    suspendedMatchesRemaining: Number(raw.suspendedMatchesRemaining ?? raw.suspendedWeeks ?? 0),
+    suspendedMatchesRemaining: Number(
+      raw.suspendedMatchesRemaining ?? raw.suspendedWeeks ?? 0
+    ),
     injuryWeeks: Number(raw.injuryWeeks ?? 0),
-    injuredMatchesRemaining: Number(raw.injuredMatchesRemaining ?? raw.injuryWeeks ?? 0),
+    injuredMatchesRemaining: Number(
+      raw.injuredMatchesRemaining ?? raw.injuryWeeks ?? 0
+    ),
+    injuryMatchesRemaining: Number(
+      raw.injuryMatchesRemaining ??
+        raw.injuredMatchesRemaining ??
+        raw.injuryWeeks ??
+        0
+    ),
+    contract: raw.contract ? { ...raw.contract } : undefined,
     seasonApps: Number(raw.seasonApps ?? 0),
     seasonAppearances: Number(raw.seasonAppearances ?? raw.seasonApps ?? 0),
     seasonMinutes: Number(raw.seasonMinutes ?? 0),
@@ -258,15 +312,27 @@ function normalizePlayer(raw: any, fallbackClubId: string): Player {
       teamOfTheSeason: Number(raw.careerAwards?.teamOfTheSeason ?? 0),
     },
   };
+
+  return enrichPlayerBaselineFields(basePlayer, usedShirtNumbers) as Player;
 }
 
 function normalizeCoach(raw: any): Coach {
-  return {
+  const baseCoach: Coach = {
     id: String(raw.id),
     name: String(raw.name),
     nationality: String(raw.nationality ?? 'Unknown'),
     age: Number(raw.age ?? 48),
     rating: Number(raw.rating ?? 80),
+    tacticalRating:
+      raw.tacticalRating !== undefined ? Number(raw.tacticalRating) : undefined,
+    playerDevelopment:
+      raw.playerDevelopment !== undefined
+        ? Number(raw.playerDevelopment)
+        : undefined,
+    preferredPhilosophy:
+      typeof raw.preferredPhilosophy === 'string'
+        ? raw.preferredPhilosophy
+        : undefined,
     preferredFormations: Array.isArray(raw.preferredFormations)
       ? raw.preferredFormations.map(String)
       : ['4-3-3-attack'],
@@ -292,6 +358,7 @@ function normalizeCoach(raw: any): Coach {
         ? { ...raw.tacticUsageCount }
         : undefined,
   };
+  return enrichCoachBaselineFields(baseCoach);
 }
 
 function extractPartData(part: any): {
@@ -343,11 +410,19 @@ export function createInitialGameDatabase(): GameDatabase {
     coaches[normalized.id] = normalized;
   }
 
+  const usedNumbersByClub: Record<string, Set<number>> = {};
   const players: Record<string, Player> = {};
   for (const rawPlayer of [...p1.players, ...p2.players]) {
+    const fallbackClub = String(
+      rawPlayer.currentClubId || rawPlayer.clubId || 'unassigned'
+    );
+    if (!usedNumbersByClub[fallbackClub]) {
+      usedNumbersByClub[fallbackClub] = new Set<number>();
+    }
     const normalized = normalizePlayer(
       rawPlayer,
-      rawPlayer.currentClubId || rawPlayer.clubId || ''
+      fallbackClub,
+      usedNumbersByClub[fallbackClub]
     );
     players[normalized.id] = normalized;
   }
@@ -355,6 +430,7 @@ export function createInitialGameDatabase(): GameDatabase {
   const clubs: Record<string, ClubState> = {};
   for (const rawClub of [...p1.clubs, ...p2.clubs]) {
     const clubId = String(rawClub.id);
+    const clubName = String(rawClub.name);
     let clubPlayers = Object.values(players).filter(
       (p) => p.currentClubId === clubId
     );
@@ -369,7 +445,7 @@ export function createInitialGameDatabase(): GameDatabase {
       clubPlayers.find((p) => p.primaryPos === 'GK') ?? clubPlayers[0];
     const outfield = clubPlayers
       .filter((p) => p.id !== gk?.id)
-      .sort((a, b) => b.baseOvr - a.baseOvr);
+      .sort((a, b) => (b.overall ?? b.baseOvr) - (a.overall ?? a.baseOvr));
 
     // 11 Starting XI + 12 Cadangan = 23 Pemain
     const startingXI = gk
@@ -398,7 +474,7 @@ export function createInitialGameDatabase(): GameDatabase {
 
     clubs[clubId] = {
       id: clubId,
-      name: String(rawClub.name),
+      name: clubName,
       shortName: String(
         rawClub.shortName || rawClub.name.slice(0, 3).toUpperCase()
       ),
@@ -417,29 +493,22 @@ export function createInitialGameDatabase(): GameDatabase {
       bench,
       stats: { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0 },
       trophyCabinet: [],
+      clubDNA: getClubPhilosophyProfile(clubId, clubName),
+      supporterFanaticism: getClubSupporterProfile(clubId, clubName).fanaticismIndex,
+      atmosphere: ensureClubAtmosphereState(undefined),
     };
   }
 
-  // Hitung initialOvrRank setiap klub sebagai patokan penghargaan Overachiever
-  const rankedByOvr = Object.values(clubs)
-    .map((c) => {
-      const sq = [...c.startingXI, ...c.bench]
-        .map((id) => players[id])
-        .filter(Boolean);
-      const avg =
-        sq.length > 0
-          ? sq.reduce((acc, p) => acc + p.baseOvr, 0) / sq.length
-          : 75;
-      return { clubId: c.id, avg };
-    })
-    .sort((a, b) => b.avg - a.avg);
-  rankedByOvr.forEach((item, idx) => {
-    clubs[item.clubId].initialOvrRank = idx + 1;
+  // Distribusikan peringkat kekuatan awal, marketTier, kontrak CBA seluruh 20 klub, dan kas awal proporsional
+  const initializedLeague = initializeLeagueRosterContracts({
+    clubs,
+    players,
+    seasonYear: 1,
   });
 
   return {
-    clubs,
-    players,
+    clubs: initializedLeague.clubs,
+    players: initializedLeague.players,
     coaches,
     formations,
     strategies,

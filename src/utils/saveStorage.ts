@@ -2,7 +2,10 @@
 
 import {
   AllTimeHeadToHeadRecord,
+  Coach,
   Player,
+  getClubPhilosophyProfile,
+  getClubSupporterProfile,
   validateSelectedTacticalLoadout,
 } from '../engine/quantumEngine';
 import {
@@ -11,9 +14,20 @@ import {
   createEmptyLeagueHistory,
   pickDefaultClubCaptains,
 } from '../engine/seasonEngine';
+import { ensureClubAtmosphereState } from '../engine/narrativeAdapter';
+import {
+  assignProportionalClubCbaContracts,
+  buildClubProportionalFinances,
+  enrichCoachBaselineFields,
+  enrichPlayerBaselineFields,
+  resolveClubMarketTier,
+} from '../engine/cbaCapAndDraftEngine';
 import { GameState, SaveSlotSummary } from '../types/game';
 import { getClubAverageOvr } from './clubVisuals';
-import { offlineSaveStorage } from './androidBridge';
+import {
+  offlineSaveStorage,
+  sanitizeLegacySaveObject,
+} from './androidBridge';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
 export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
@@ -87,9 +101,19 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     return null;
   }
 
+  const normalizedCoaches: Record<string, Coach> = {};
+  for (const [cid, rawCoach] of Object.entries(parsed.coaches)) {
+    normalizedCoaches[cid] = enrichCoachBaselineFields(rawCoach);
+  }
+
+  const usedNumbersByClub: Record<string, Set<number>> = {};
   const normalizedPlayers: Record<string, Player> = {};
   for (const [id, rawP] of Object.entries(parsed.players)) {
-    normalizedPlayers[id] = {
+    const clubKey = rawP.currentClubId || 'unassigned';
+    if (!usedNumbersByClub[clubKey]) {
+      usedNumbersByClub[clubKey] = new Set<number>();
+    }
+    const baseNormalized: Player = {
       ...rawP,
       ovrProgress: rawP.ovrProgress ?? 0,
       form: rawP.form ?? 0,
@@ -107,6 +131,13 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       injuryWeeks: rawP.injuryWeeks ?? rawP.injuredMatchesRemaining ?? 0,
       injuredMatchesRemaining:
         rawP.injuredMatchesRemaining ?? rawP.injuryWeeks ?? 0,
+      injuryMatchesRemaining:
+        rawP.injuryMatchesRemaining ??
+        rawP.injuredMatchesRemaining ??
+        rawP.injuryWeeks ??
+        0,
+      yellowCardsAccumulated:
+        rawP.yellowCardsAccumulated ?? rawP.yellowCards ?? 0,
       activeInjuryDiagnosis: rawP.activeInjuryDiagnosis,
       activeInjuryCause: rawP.activeInjuryCause,
       activeInjurySeverity: rawP.activeInjurySeverity,
@@ -159,6 +190,10 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
         teamOfTheSeason: rawP.careerAwards?.teamOfTheSeason ?? 0,
       },
     };
+    normalizedPlayers[id] = enrichPlayerBaselineFields(
+      baseNormalized,
+      usedNumbersByClub[clubKey]
+    ) as Player;
   }
 
   const allFormationsList = Object.values(parsed.formations);
@@ -185,6 +220,40 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       activeFormationId: rawC.formationId,
       activeStrategyId: rawC.tacticId,
     });
+    const clubPlayers = squadIds
+      .map((pid) => normalizedPlayers[pid])
+      .filter((p): p is Player => Boolean(p));
+    const rank = rawC.initialOvrRank ?? 10;
+    const anyMissingContract = clubPlayers.some((p) => !p.contract);
+    let resolvedFinances = rawC.finances;
+    if (clubPlayers.length > 0 && (anyMissingContract || !resolvedFinances)) {
+      const allocated = assignProportionalClubCbaContracts({
+        club: rawC,
+        clubPlayers,
+        clubOvrRank: rank,
+        seasonYear: parsed.season,
+      });
+      for (const [pid, contract] of Object.entries(
+        allocated.contractsByPlayerId
+      )) {
+        if (normalizedPlayers[pid] && !normalizedPlayers[pid].contract) {
+          normalizedPlayers[pid] = {
+            ...normalizedPlayers[pid],
+            contract,
+          };
+        }
+      }
+      if (!resolvedFinances) {
+        resolvedFinances = allocated.finances;
+      }
+    } else if (!resolvedFinances) {
+      resolvedFinances = buildClubProportionalFinances(
+        rawC,
+        rank,
+        parsed.season
+      );
+    }
+
     normalizedClubs[cid] = {
       ...rawC,
       formationId: loadout.activeFormation.id,
@@ -205,6 +274,15 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
         rawC.viceCaptainId && normalizedPlayers[rawC.viceCaptainId]
           ? rawC.viceCaptainId
           : fallbackCaps.viceCaptainId,
+      marketTier: rawC.marketTier ?? resolveClubMarketTier(rank),
+      clubDNA:
+        rawC.clubDNA ?? getClubPhilosophyProfile(rawC.id, rawC.name),
+      supporterFanaticism:
+        typeof rawC.supporterFanaticism === 'number'
+          ? rawC.supporterFanaticism
+          : getClubSupporterProfile(rawC.id, rawC.name).fanaticismIndex,
+      finances: resolvedFinances,
+      atmosphere: ensureClubAtmosphereState(rawC.atmosphere),
     };
   }
 
@@ -216,11 +294,18 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       ? rawHistory!.committedMatchweekKeys!
       : [];
 
-  return {
+  const cleanParsed = sanitizeLegacySaveObject({
     ...(parsed as GameState),
+    coaches: normalizedCoaches,
     clubs: normalizedClubs,
     players: normalizedPlayers,
-    gachaClubCandidateIds: parsed.gachaClubCandidateIds ?? [],
+  });
+
+  return {
+    ...cleanParsed,
+    coaches: cleanParsed.coaches,
+    clubs: cleanParsed.clubs,
+    players: cleanParsed.players,
     lastWeekResults: parsed.lastWeekResults ?? [],
     lastWeekMediaDigest: parsed.lastWeekMediaDigest ?? null,
     lastAiTransferLogs: parsed.lastAiTransferLogs ?? [],

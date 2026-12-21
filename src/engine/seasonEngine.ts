@@ -3,6 +3,7 @@
 import {
   AllTimeHeadToHeadRecord,
   ClubPhilosophyEvaluation,
+  ClubPhilosophyProfile,
   ClubSetup,
   Coach,
   EvaluatedPlayerSlot,
@@ -41,6 +42,22 @@ import {
   updateCoachMasteryAfterMatch,
   validateSelectedTacticalLoadout,
 } from './quantumEngine';
+import {
+  CBA_CONSTANTS,
+  advanceRosterToNewSeason,
+  buildAiClubDynastyPlayers,
+  buildClubProportionalFinances,
+  enrichPlayerBaselineFields,
+  ensureExtendedClubFinances,
+  evaluateClubCapStatus,
+  processWeeklyClubCashflow,
+  resolveClubMarketTier,
+  settleLeagueWideLuxuryTaxPool,
+  validateSquadSizeCompliance,
+  type ClubFinancialSheet,
+  type DynastyPlayer,
+} from './cbaCapAndDraftEngine';
+import type { ClubAtmosphereState } from './narrativeAdapter';
 
 export interface RecentFormEntry {
   result: 'W' | 'D' | 'L';
@@ -99,6 +116,11 @@ export interface ClubState {
   nextMatchHarmonyBonus?: number;
   nextMatchOvrTempBonus?: number;
   weeksSinceLastEvent?: number;
+  marketTier?: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
+  clubDNA?: ClubPhilosophyProfile;
+  supporterFanaticism?: number;
+  finances?: ClubFinancialSheet;
+  atmosphere?: ClubAtmosphereState;
 }
 
 export interface Fixture {
@@ -395,8 +417,7 @@ export interface OffseasonPreparationState {
   awards: SeasonAwardsResult;
   standings: LeagueStandingRow[];
   gamerFinalRank: number;
-  gamerAllocatedCP: number;
-  gachaTemperature: number;
+  seasonRevenueEstimate: number;
   ageProgressions: AgeProgressionRecord[];
   retiredPlayers: RetiredPlayerRecord[];
   retiredCoaches: RetiredCoachRecord[];
@@ -410,21 +431,21 @@ export interface OffseasonPreparationState {
   updatedCoaches: Record<string, Coach>;
   updatedClubs: Record<string, ClubState>;
   updatedLeagueHistory?: LeagueHistoryState;
+  leagueTaxSettlements?: Record<
+    string,
+    {
+      taxPaid: number;
+      taxRebateReceived: number;
+      tvPrize: number;
+      netEndOfSeasonSettlement: number;
+    }
+  >;
 }
 
 export interface BarterApprovalEvaluation {
   probability: number; // 0.05 - 0.98
   label: 'Sangat Tinggi' | 'Cukup Tinggi' | 'Sedang' | 'Sulit';
   reasonHint: string;
-}
-
-export interface PlayerBarterAttemptResult {
-  accepted: boolean;
-  probability: number;
-  message: string;
-  cpSpent: number;
-  players: Record<string, Player>;
-  clubs: Record<string, ClubState>;
 }
 
 const REGEN_POOLS_BY_NATION: Array<{
@@ -561,27 +582,43 @@ export function generate38WeekSchedule(clubIds: string[]): Fixture[] {
   return [...firstHalfFixtures, ...secondHalfFixtures];
 }
 
+export function validateStandingsIntegrity(
+  stats: ClubState['stats']
+): ClubState['stats'] {
+  const won = Math.max(0, Math.round(stats.won));
+  const drawn = Math.max(0, Math.round(stats.drawn));
+  const lost = Math.max(0, Math.round(stats.lost));
+  const gf = Math.max(0, Math.round(stats.gf));
+  const ga = Math.max(0, Math.round(stats.ga));
+  const played = won + drawn + lost;
+  const pts = won * 3 + drawn;
+  return { played, won, drawn, lost, gf, ga, pts };
+}
+
 export function computeLeagueStandings(
   clubs: Record<string, ClubState>,
   fixtures: Fixture[] = []
 ): LeagueStandingRow[] {
-  const rows: LeagueStandingRow[] = Object.values(clubs).map((c) => ({
-    rank: 0,
-    previousRank: c.previousRank ?? 0,
-    clubId: c.id,
-    clubName: c.name,
-    shortName: c.shortName,
-    isGamer: c.isGamer,
-    played: c.stats.played,
-    won: c.stats.won,
-    drawn: c.stats.drawn,
-    lost: c.stats.lost,
-    gf: c.stats.gf,
-    ga: c.stats.ga,
-    gd: c.stats.gf - c.stats.ga,
-    pts: c.stats.pts,
-    recentForm: c.recentForm ?? [],
-  }));
+  const rows: LeagueStandingRow[] = Object.values(clubs).map((c) => {
+    const clean = validateStandingsIntegrity(c.stats);
+    return {
+      rank: 0,
+      previousRank: c.previousRank ?? 0,
+      clubId: c.id,
+      clubName: c.name,
+      shortName: c.shortName,
+      isGamer: c.isGamer,
+      played: clean.played,
+      won: clean.won,
+      drawn: clean.drawn,
+      lost: clean.lost,
+      gf: clean.gf,
+      ga: clean.ga,
+      gd: clean.gf - clean.ga,
+      pts: clean.pts,
+      recentForm: c.recentForm ?? [],
+    };
+  });
 
   // Kumpulkan kelompok klub dengan Pts, GD, dan GF sama untuk perhitungan mini-klasemen Head-to-Head
   const playedFixtures = fixtures.filter(
@@ -1500,34 +1537,25 @@ export function calculateSeasonAwards(
   };
 }
 
-export function getAllocatedCPByRank(rank: number): number {
-  if (rank === 1) return 75;
-  if (rank <= 4) return 85;
-  if (rank <= 10) return 100;
-  if (rank <= 16) return 115;
-  return 130;
+export function calculateMatchTicketRevenue(params: {
+  isHomeMatch: boolean;
+  supporterMood?: number;
+}): number {
+  if (!params.isHomeMatch) return 0.15;
+  const mood = Math.max(0, Math.min(100, params.supporterMood ?? 75));
+  return Math.round((0.65 + (mood / 100) * 0.7) * 100) / 100;
 }
 
-export function getGachaTempByRank(rank: number): number {
-  if (rank === 1) return 8;
-  if (rank <= 4) return 10;
-  if (rank <= 10) return 13;
-  if (rank <= 16) return 17;
-  return 22;
+export function calculateSeasonPrizeAndTvRevenue(rank: number): number {
+  const clampedRank = Math.max(1, Math.min(20, rank));
+  // Peringkat #20 = €22.0M, Peringkat #1 = €68.0M
+  const revenue = 22.0 + ((20 - clampedRank) / 19) * 46.0;
+  return Math.round(revenue * 100) / 100;
 }
 
-export function getPlayerBarterCPCost(targetPlayerOvr: number): number {
-  if (targetPlayerOvr >= 88) return 50;
-  if (targetPlayerOvr >= 82) return 35;
-  return 20;
+function estimateSeasonRevenueByRank(rank: number): number {
+  return calculateSeasonPrizeAndTvRevenue(rank);
 }
-
-export const TRANSFER_CP_COSTS = {
-  COACH_BARTER: 30,
-  FORMATION_GACHA: 20,
-  STRATEGY_GACHA: 20,
-  NEGOTIATION_REJECT_FEE: 5,
-} as const;
 
 function getRetirementProbability(age: number): number {
   if (age < 32) return 0;
@@ -1635,26 +1663,33 @@ function generateSingleRegen(
     secondaryPos = options[randomInt(0, options.length - 1)];
   }
 
-  return {
+  const baseOvr = randomInt(68, 78);
+  const age = randomInt(17, 19);
+  const rawRegen: Player = {
     id: `regen_s${seasonNumber}_${index + 1}_${Date.now().toString(36).slice(-3)}`,
     name: fullName,
-    age: randomInt(17, 19),
+    age,
     nationality: nationPool.nationality,
     originClubId: 'regen_academy',
     currentClubId: 'unassigned_regen',
     primaryPos: mirroredPos,
+    primaryPosition: mirroredPos,
     secondaryPos,
-    baseOvr: randomInt(68, 78),
+    secondaryPositions: secondaryPos ? [secondaryPos] : [],
+    baseOvr,
+    overall: baseOvr,
     ovrProgress: 0,
     form: 0,
     morale: 72,
     weeksAtClub: 0,
     stamina: 100,
     yellowCards: 0,
+    yellowCardsAccumulated: 0,
     suspendedWeeks: 0,
     suspendedMatchesRemaining: 0,
     injuryWeeks: 0,
     injuredMatchesRemaining: 0,
+    injuryMatchesRemaining: 0,
     seasonApps: 0,
     seasonAppearances: 0,
     seasonMinutes: 0,
@@ -1692,6 +1727,7 @@ function generateSingleRegen(
       teamOfTheSeason: 0,
     },
   };
+  return enrichPlayerBaselineFields(rawRegen) as Player;
 }
 
 export function createEmptyLeagueHistory(
@@ -1754,7 +1790,8 @@ export function prepareOffseasonTransition(
   clubs: Record<string, ClubState>,
   coaches: Record<string, Coach>,
   currentHistory?: LeagueHistoryState,
-  fixtures?: Fixture[]
+  fixtures?: Fixture[],
+  gamerCbaOverride?: { roster: DynastyPlayer[]; finances: ClubFinancialSheet }
 ): OffseasonPreparationState {
   const standings = computeLeagueStandings(clubs, fixtures);
   const championClubId = standings[0]?.clubId ?? '';
@@ -1763,8 +1800,43 @@ export function prepareOffseasonTransition(
   const gamerClub = Object.values(clubs).find((c) => c.isGamer);
   const gamerStanding = standings.find((s) => s.clubId === gamerClub?.id);
   const gamerFinalRank = gamerStanding?.rank ?? 10;
-  const gamerAllocatedCP = getAllocatedCPByRank(gamerFinalRank);
-  const gachaTemperature = getGachaTempByRank(gamerFinalRank);
+
+  // Hitung pool pajak mewah progresif & distribusi hak siar TV seluruh 20 klub sebelum advanceRosterToNewSeason
+  const allClubsFinancialSnapshots = standings.map((row) => {
+    const c = clubs[row.clubId];
+    const baseFin = ensureExtendedClubFinances(
+      (c?.isGamer && gamerCbaOverride?.finances) ||
+        c?.finances ||
+        buildClubProportionalFinances(
+          c ?? { id: row.clubId, name: row.clubName },
+          row.rank,
+          currentSeason
+        )
+    );
+    const rosterForCap =
+      c?.isGamer && gamerCbaOverride?.roster
+        ? gamerCbaOverride.roster
+        : c
+          ? buildAiClubDynastyPlayers(c, players)
+          : [];
+    const capReport = evaluateClubCapStatus(rosterForCap, baseFin);
+    return {
+      clubId: row.clubId,
+      finalRank: row.rank,
+      totalCapPayroll: capReport.totalCapPayroll,
+    };
+  });
+  const leagueTaxSettlements = settleLeagueWideLuxuryTaxPool(
+    allClubsFinancialSnapshots
+  );
+  const gamerSettlement = gamerClub
+    ? leagueTaxSettlements[gamerClub.id]
+    : undefined;
+  const seasonRevenueEstimate = gamerSettlement
+    ? Math.round(
+        (gamerSettlement.tvPrize + gamerSettlement.taxRebateReceived) * 100
+      ) / 100
+    : estimateSeasonRevenueByRank(gamerFinalRank);
 
   const top5ScorerIds = new Set(
     Object.values(players)
@@ -1781,6 +1853,32 @@ export function prepareOffseasonTransition(
     const mergedBench = Array.from(
       new Set([...club.bench, ...(club.reserveIds ?? [])])
     ).filter((id) => !club.startingXI.includes(id));
+
+    const clubSettlement = leagueTaxSettlements[club.id];
+    const clubRank =
+      standings.find((s) => s.clubId === club.id)?.rank ??
+      club.initialOvrRank ??
+      10;
+    const baseClubFin = ensureExtendedClubFinances(
+      club.finances ??
+        buildClubProportionalFinances(club, clubRank, currentSeason)
+    );
+    const settledClubFinances =
+      !club.isGamer && clubSettlement
+        ? advanceRosterToNewSeason({
+            roster: buildAiClubDynastyPlayers(club, players),
+            finances: baseClubFin,
+            seasonPrizeAndTicketRevenue:
+              Math.round(
+                (clubSettlement.tvPrize + clubSettlement.taxRebateReceived) * 100
+              ) / 100,
+          }).nextFinances
+        : {
+            ...baseClubFin,
+            draftPicks: [...baseClubFin.draftPicks],
+            ledgerHistory: [...baseClubFin.ledgerHistory],
+          };
+
     nextClubs[club.id] = {
       ...club,
       consecutiveStrategyWeeks: 0,
@@ -1794,6 +1892,7 @@ export function prepareOffseasonTransition(
       startingXI: [...club.startingXI],
       bench: mergedBench,
       trophyCabinet: [...(club.trophyCabinet ?? [])],
+      finances: settledClubFinances,
       stats: { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0 },
     };
   }
@@ -2071,8 +2170,7 @@ export function prepareOffseasonTransition(
     awards,
     standings,
     gamerFinalRank,
-    gamerAllocatedCP,
-    gachaTemperature,
+    seasonRevenueEstimate,
     ageProgressions,
     retiredPlayers,
     retiredCoaches,
@@ -2087,50 +2185,11 @@ export function prepareOffseasonTransition(
     updatedCoaches: nextCoaches,
     updatedClubs: nextClubs,
     updatedLeagueHistory,
+    leagueTaxSettlements,
   };
 }
 
-export function boltzmannSampleN<T>(
-  items: T[],
-  count: number,
-  getScore: (item: T) => number,
-  gachaTemp = 12
-): T[] {
-  const pool = [...items];
-  const chosen: T[] = [];
-  const k = Math.min(count, pool.length);
 
-  for (let pick = 0; pick < k; pick++) {
-    const scores = pool.map(getScore);
-    const maxScore = Math.max(...scores);
-    const weights = scores.map((s) =>
-      Math.exp(
-        Math.max(-50, Math.min(50, (s - maxScore) / Math.max(0.5, gachaTemp)))
-      )
-    );
-    const totalWeight = weights.reduce((acc, w) => acc + w, 0);
-    let r = Math.random() * totalWeight;
-    let chosenIdx = pool.length - 1;
-    for (let i = 0; i < pool.length; i++) {
-      r -= weights[i];
-      if (r <= 0) {
-        chosenIdx = i;
-        break;
-      }
-    }
-    chosen.push(pool[chosenIdx]);
-    pool.splice(chosenIdx, 1);
-  }
-
-  return chosen;
-}
-
-export function drawRookieDraftCandidates(
-  regenPool: Player[],
-  gachaTemp: number
-): Player[] {
-  return boltzmannSampleN(regenPool, 3, (p) => p.baseOvr, gachaTemp);
-}
 
 export function finalizeRegenDistributionToAI(
   players: Record<string, Player>,
@@ -2333,67 +2392,7 @@ export function executeDirectPlayerBarter(
   return { players: nextPlayers, clubs: nextClubs };
 }
 
-export function attemptPlayerBarterWithProbability(
-  players: Record<string, Player>,
-  clubs: Record<string, ClubState>,
-  gamerClubId: string,
-  gamerOutPlayerId: string,
-  targetInPlayerId: string,
-  availableCP: number
-): PlayerBarterAttemptResult {
-  const playerOut = players[gamerOutPlayerId];
-  const playerIn = players[targetInPlayerId];
-  const targetClub = playerIn ? clubs[playerIn.currentClubId] : undefined;
 
-  if (!playerOut || !playerIn || !targetClub) {
-    return {
-      accepted: false,
-      probability: 0,
-      message: 'Data pemain atau klub target tidak valid.',
-      cpSpent: 0,
-      players,
-      clubs,
-    };
-  }
-
-  const fullCost = getPlayerBarterCPCost(playerIn.baseOvr);
-  const evalResult = evaluatePlayerBarterApproval(
-    playerOut,
-    playerIn,
-    targetClub,
-    players
-  );
-
-  const accepted = Math.random() < evalResult.probability;
-
-  if (accepted) {
-    const swapped = executeDirectPlayerBarter(
-      players,
-      clubs,
-      gamerClubId,
-      gamerOutPlayerId,
-      targetInPlayerId
-    );
-    return {
-      accepted: true,
-      probability: evalResult.probability,
-      message: `✅ Disetujui! ${targetClub.name} menerima pertukaran ${playerIn.name} ⇄ ${playerOut.name}.`,
-      cpSpent: fullCost,
-      players: swapped.players,
-      clubs: swapped.clubs,
-    };
-  }
-
-  const rejectFee = Math.min(availableCP, TRANSFER_CP_COSTS.NEGOTIATION_REJECT_FEE);
-  return {
-    accepted: false,
-    probability: evalResult.probability,
-    message: `❌ Ditolak oleh ${targetClub.name}: "${evalResult.reasonHint}" (Biaya negosiasi ${rejectFee} CP).`,
-    cpSpent: rejectFee,
-    players,
-    clubs,
-  };
-}
 
 export function executeDirectCoachBarter(
   clubs: Record<string, ClubState>,
@@ -2863,19 +2862,27 @@ export function autoSanitizeAiMatchdaySquad(params: {
     )
     .map((p) => p.id);
 
-  const matchdayBench = eligibleRoster
+  // Pastikan 7-man Matchday Bench memprioritaskan 1 kiper cadangan jika tersedia
+  const healthyBenchPool = eligibleRoster
     .filter((p) => !matchdayStartingSet.has(p.id))
     .sort(
       (a, b) =>
         b.baseOvr + b.stamina * 0.2 - (a.baseOvr + a.stamina * 0.2)
-    )
-    .slice(0, 12)
-    .map((p) => p.id);
+    );
+  const backupKeeper = healthyBenchPool.find((p) => p.primaryPos === 'GK');
+  const matchdaySevenPool: Player[] = [];
+  if (backupKeeper) {
+    matchdaySevenPool.push(backupKeeper);
+  }
+  for (const cand of healthyBenchPool) {
+    if (matchdaySevenPool.length >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX) break;
+    if (matchdaySevenPool.some((x) => x.id === cand.id)) continue;
+    matchdaySevenPool.push(cand);
+  }
+  const matchdayBench = matchdaySevenPool.map((p) => p.id);
 
-  const remainingHealthyIds = eligibleRoster
-    .filter(
-      (p) => !matchdayStartingSet.has(p.id) && !matchdayBench.includes(p.id)
-    )
+  const remainingHealthyIds = healthyBenchPool
+    .filter((p) => !matchdayBench.includes(p.id))
     .map((p) => p.id);
 
   const captainPool = matchdayStartingXI
@@ -2901,10 +2908,8 @@ export function autoSanitizeAiMatchdaySquad(params: {
     formationId: chosenFormation.id,
     tacticId: chosenStrategy.id,
     startingXI: matchdayStartingXI,
-    bench: matchdayBench,
-    reserveIds: Array.from(
-      new Set([...excludedUnavailableIds, ...remainingHealthyIds])
-    ),
+    bench: [...matchdayBench, ...remainingHealthyIds],
+    reserveIds: Array.from(new Set([...excludedUnavailableIds])),
     captainId: validCaptain,
     viceCaptainId: validViceCaptain,
   };
@@ -2921,8 +2926,250 @@ export function autoSanitizeAiMatchdaySquad(params: {
 }
 
 /**
+ * Memastikan seluruh klub AI mematuhi aturan skuad 18–23 pemain utama + minimal 2 kiper murni (GK)
+ * serta maksimal 2 slot Akademi Two-Way sebelum simulasi pekan laga dijalankan.
+ */
+export function ensureLeagueClubsSquadCompliance(params: {
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  season: number;
+}): {
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  repairedClubIds: string[];
+} {
+  const { clubs, players, season } = params;
+  const nextClubs: Record<string, ClubState> = {};
+  const nextPlayers: Record<string, Player> = { ...players };
+  const repairedClubIds: string[] = [];
+
+  for (const club of Object.values(clubs)) {
+    const clonedClub: ClubState = {
+      ...club,
+      startingXI: [...club.startingXI],
+      bench: [...club.bench],
+      reserveIds: club.reserveIds ? [...club.reserveIds] : [],
+    };
+    nextClubs[club.id] = clonedClub;
+
+    if (clonedClub.isGamer) continue;
+
+    const clubMainIds = Array.from(
+      new Set([
+        ...clonedClub.startingXI,
+        ...clonedClub.bench,
+        ...(clonedClub.reserveIds ?? []),
+        ...Object.values(nextPlayers)
+          .filter(
+            (p) =>
+              p.currentClubId === clonedClub.id &&
+              p.originClubId !== 'academy' &&
+              !p.contract?.isTwoWay
+          )
+          .map((p) => p.id),
+      ])
+    ).filter((id) => Boolean(nextPlayers[id]) && !nextPlayers[id].contract?.isTwoWay);
+
+    const clubTwoWayPlayers = Object.values(nextPlayers).filter(
+      (p) => p.currentClubId === clonedClub.id && Boolean(p.contract?.isTwoWay)
+    );
+
+    const compliance = validateSquadSizeCompliance([
+      ...clubMainIds.map((id) => nextPlayers[id]),
+      ...clubTwoWayPlayers,
+    ]);
+
+    if (compliance.isCompliant) {
+      continue;
+    }
+
+    repairedClubIds.push(clonedClub.id);
+    const workingMainIds = [...clubMainIds];
+    let gkCount = workingMainIds.filter(
+      (id) => (nextPlayers[id]?.primaryPos ?? '').toUpperCase() === 'GK'
+    ).length;
+
+    const createEmergencyAiPlayer = (
+      pos: PositionCode,
+      idxSeed: number
+    ): Player => {
+      const id = `ai_comp_${clonedClub.id}_s${season}_${pos}_${idxSeed}_${Math.floor(Math.random() * 10000)}`;
+      const baseOvr = pos === 'GK' ? 67 : 66;
+      const age = 19 + (idxSeed % 5);
+      const created = enrichPlayerBaselineFields({
+        id,
+        name:
+          pos === 'GK'
+            ? `K. Lindqvist (${clonedClub.shortName})`
+            : `D. Morales (${clonedClub.shortName})`,
+        age,
+        nationality: 'International',
+        originClubId: clonedClub.id,
+        currentClubId: clonedClub.id,
+        primaryPos: pos,
+        primaryPosition: pos,
+        secondaryPos: null,
+        secondaryPositions: [],
+        baseOvr,
+        overall: baseOvr,
+        form: 0,
+        stamina: 92,
+        morale: 70,
+        yellowCards: 0,
+        yellowCardsAccumulated: 0,
+        suspendedWeeks: 0,
+        suspendedMatchesRemaining: 0,
+        injuryWeeks: 0,
+        injuredMatchesRemaining: 0,
+        injuryMatchesRemaining: 0,
+        contract: {
+          annualSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+          yearsRemaining: 2,
+          contractType: 'VETERAN_MIN',
+          yearsWithClub: 1,
+          hasTeamOption: false,
+          isTwoWay: false,
+          twoWayCallUpsUsed: 0,
+        },
+        seasonApps: 0,
+        seasonGoals: 0,
+        seasonAssists: 0,
+        seasonCleanSheets: 0,
+        seasonConceded: 0,
+        seasonSaves: 0,
+        seasonKeyDuelsWon: 0,
+        seasonMotmCount: 0,
+        seasonRedCards: 0,
+        seasonH2hDeltaSum: 0,
+        seasonRatingSum: 0,
+        careerAwards: {
+          goldenBoot: 0,
+          playmaker: 0,
+          goldenGlove: 0,
+          ballonDor: 0,
+        },
+        weeksAtClub: 1,
+      }) as Player;
+      nextPlayers[id] = created;
+      return created;
+    };
+
+    // 1. Pastikan minimal 2 GK murni
+    let emergencyIdx = 1;
+    while (gkCount < CBA_CONSTANTS.MIN_PURE_GK) {
+      const twoWayGk = clubTwoWayPlayers.find(
+        (tw) =>
+          tw.primaryPos === 'GK' &&
+          nextPlayers[tw.id]?.contract?.isTwoWay === true
+      );
+      if (twoWayGk) {
+        nextPlayers[twoWayGk.id] = {
+          ...nextPlayers[twoWayGk.id],
+          contract: {
+            ...nextPlayers[twoWayGk.id].contract!,
+            annualSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+            contractType: 'VETERAN_MIN',
+            isTwoWay: false,
+            twoWayCallUpsUsed: 0,
+          },
+        };
+        if (!workingMainIds.includes(twoWayGk.id)) {
+          workingMainIds.push(twoWayGk.id);
+        }
+      } else {
+        const addedGk = createEmergencyAiPlayer('GK', emergencyIdx++);
+        workingMainIds.push(addedGk.id);
+      }
+      gkCount += 1;
+    }
+
+    // 2. Pastikan minimal 18 pemain utama
+    const depthPositions: PositionCode[] = ['CB', 'CM', 'ST', 'LB', 'RB', 'CDM'];
+    while (workingMainIds.length < CBA_CONSTANTS.ROSTER_MIN) {
+      const twoWayCandidate = clubTwoWayPlayers.find(
+        (tw) =>
+          nextPlayers[tw.id]?.contract?.isTwoWay === true &&
+          !workingMainIds.includes(tw.id)
+      );
+      if (twoWayCandidate) {
+        nextPlayers[twoWayCandidate.id] = {
+          ...nextPlayers[twoWayCandidate.id],
+          contract: {
+            ...nextPlayers[twoWayCandidate.id].contract!,
+            annualSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+            contractType: 'VETERAN_MIN',
+            isTwoWay: false,
+            twoWayCallUpsUsed: 0,
+          },
+        };
+        workingMainIds.push(twoWayCandidate.id);
+      } else {
+        const pos = depthPositions[(emergencyIdx - 1) % depthPositions.length];
+        const added = createEmergencyAiPlayer(pos, emergencyIdx++);
+        workingMainIds.push(added.id);
+      }
+    }
+
+    // 3. Jika melebihi 23 pemain utama, pangkas pemain non-GK ber-OVR terendah (jaga min 2 GK)
+    while (workingMainIds.length > CBA_CONSTANTS.ROSTER_MAX) {
+      const removable = workingMainIds
+        .map((id) => nextPlayers[id])
+        .filter((p): p is Player => Boolean(p))
+        .filter((p) => p.primaryPos !== 'GK' || gkCount > CBA_CONSTANTS.MIN_PURE_GK)
+        .sort((a, b) => a.baseOvr - b.baseOvr);
+      if (removable.length === 0) break;
+      const drop = removable[0];
+      if (drop.primaryPos === 'GK') gkCount -= 1;
+      const idx = workingMainIds.indexOf(drop.id);
+      if (idx !== -1) workingMainIds.splice(idx, 1);
+      nextPlayers[drop.id] = {
+        ...drop,
+        currentClubId: 'free_agent',
+      };
+    }
+
+    // 4. Pastikan slot Two-Way AI tidak melebihi batas 2 pemain
+    const remainingTwoWay = clubTwoWayPlayers.filter(
+      (tw) => nextPlayers[tw.id]?.contract?.isTwoWay === true
+    );
+    if (remainingTwoWay.length > CBA_CONSTANTS.TWO_WAY_MAX) {
+      const sortedTw = [...remainingTwoWay].sort((a, b) => b.baseOvr - a.baseOvr);
+      for (const dropTw of sortedTw.slice(CBA_CONSTANTS.TWO_WAY_MAX)) {
+        nextPlayers[dropTw.id] = {
+          ...nextPlayers[dropTw.id],
+          currentClubId: 'free_agent',
+        };
+      }
+    }
+
+    // Sinkronkan kembali daftar startingXI + bench + reserveIds klub AI
+    const allowedSet = new Set(workingMainIds);
+    const nextXI = clonedClub.startingXI
+      .filter((id) => allowedSet.has(id))
+      .slice(0, 11);
+    const usedSet = new Set(nextXI);
+    const remainingIds = workingMainIds.filter((id) => !usedSet.has(id));
+    while (nextXI.length < 11 && remainingIds.length > 0) {
+      const promoted = remainingIds.shift()!;
+      nextXI.push(promoted);
+      usedSet.add(promoted);
+    }
+    clonedClub.startingXI = nextXI;
+    clonedClub.bench = remainingIds;
+    clonedClub.reserveIds = [];
+  }
+
+  return {
+    clubs: nextClubs,
+    players: nextPlayers,
+    repairedClubIds,
+  };
+}
+
+/**
  * Membangun ClubSetup untuk simulasi pertandingan menggunakan prepareSymmetricClubMatchSetup
  * agar seluruh 19 klub AI dan klub gamer diproses secara simetris tanpa bias.
+ * Hanya menggunakan maksimal 18 pemain hari laga (11 Starting XI + 7 Matchday Bench).
  */
 export function buildClubSetupForMatch(params: {
   club: ClubState;
@@ -2962,17 +3209,37 @@ export function buildClubSetupForMatch(params: {
     getPlayerSuspendedRemaining(p) === 0 &&
     getPlayerInjuredRemaining(p) === 0;
 
-  const uniqueSquadIds = Array.from(
-    new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+  const matchdayBenchIds = club.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX);
+  const matchday18Ids = Array.from(
+    new Set([...club.startingXI.slice(0, 11), ...matchdayBenchIds])
   );
-  const fullEligibleRoster = uniqueSquadIds
+  const matchdayEligibleRoster = matchday18Ids
     .map((id) => players[id])
     .filter(isPlayerEligible);
 
+  // Fallback darurat hanya jika daftar 18 pemain laga kurang dari 11 pemain sehat
+  const reserveFallbackIds = Array.from(
+    new Set([
+      ...club.bench.slice(CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+      ...(club.reserveIds ?? []),
+    ])
+  ).filter((id) => !matchday18Ids.includes(id));
+
+  const fullEligibleRoster =
+    matchdayEligibleRoster.length >= 11
+      ? matchdayEligibleRoster
+      : [
+          ...matchdayEligibleRoster,
+          ...reserveFallbackIds
+            .map((id) => players[id])
+            .filter(isPlayerEligible),
+        ];
+
   const rawXI = club.startingXI
+    .slice(0, 11)
     .map((id) => players[id])
     .filter(isPlayerEligible);
-  const rawBench = club.bench
+  const rawBench = matchdayBenchIds
     .map((id) => players[id])
     .filter(isPlayerEligible);
 
@@ -3042,7 +3309,15 @@ export function arrangeBestSymmetricClubSquad(params: {
   const allClubIds = Array.from(new Set([...club.startingXI, ...club.bench])).filter(
     (id) => Boolean(players[id])
   );
-  const fullRoster = allClubIds.map((id) => players[id]);
+  const fullRoster = allClubIds
+    .map((id) => players[id])
+    .filter((p) => {
+      if (!p.contract?.isTwoWay) return true;
+      return (
+        p.age <= 21 &&
+        (p.contract.twoWayCallUpsUsed ?? 0) < CBA_CONSTANTS.TWO_WAY_MAX_CALLUPS
+      );
+    });
 
   const prepared = prepareSymmetricClubMatchSetup({
     club: {
@@ -3279,7 +3554,13 @@ export function applyRestedBenchStaminaRecovery(
   const processedIds = new Set<string>();
 
   for (const club of Object.values(clubs)) {
-    const squadIds = [...club.startingXI, ...club.bench];
+    const matchday18Set = new Set([
+      ...club.startingXI.slice(0, 11),
+      ...club.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+    ]);
+    const squadIds = Array.from(
+      new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+    );
     for (const pid of squadIds) {
       const p = players[pid];
       if (!p || p.originClubId === 'academy' || processedIds.has(pid)) {
@@ -3291,9 +3572,13 @@ export function applyRestedBenchStaminaRecovery(
       p.weeksAtClub = (p.weeksAtClub ?? 0) + 1;
 
       if (!participatingPlayerIds.has(pid)) {
+        const isReservePlayer = !matchday18Set.has(pid);
+        const reserveExtraBonus = isReservePlayer ? 6 : 0;
         if (p.injuryWeeks === 0) {
           const recovery = randomInt(20, 25);
-          p.stamina = Math.min(100, p.stamina + recovery);
+          p.stamina = Math.min(100, p.stamina + recovery + reserveExtraBonus);
+        } else if (reserveExtraBonus > 0) {
+          p.stamina = Math.min(100, p.stamina + reserveExtraBonus);
         }
         // Drift moral tipis untuk cadangan yang tidak turun bermain
         const curMorale = p.morale ?? 68;
@@ -4521,12 +4806,65 @@ export function commitMatchweekResultsToSeason(
         awayClub.stats.pts += 1;
       }
 
+      homeClub.stats = validateStandingsIntegrity(homeClub.stats);
+      awayClub.stats = validateStandingsIntegrity(awayClub.stats);
+
       recordMatchRecentFormForClubs({
         homeClub,
         awayClub,
         homeGoals: res.homeGoals,
         awayGoals: res.awayGoals,
         outcome: res.outcome,
+      });
+
+      // Arus Kas Mingguan CBA (Tiket Kandang/Tandang + Sponsor Komersial - Gaji Pelatih)
+      const homeCoach = nextCoaches[homeClub.coachId];
+      const awayCoach = nextCoaches[awayClub.coachId];
+      const homeBaseFin = ensureExtendedClubFinances(
+        homeClub.finances ??
+          buildClubProportionalFinances(
+            homeClub,
+            homeClub.initialOvrRank ?? 10,
+            season
+          )
+      );
+      const awayBaseFin = ensureExtendedClubFinances(
+        awayClub.finances ??
+          buildClubProportionalFinances(
+            awayClub,
+            awayClub.initialOvrRank ?? 10,
+            season
+          )
+      );
+
+      homeClub.finances = processWeeklyClubCashflow({
+        finances: homeBaseFin,
+        week: matchweek,
+        isHomeMatch: true,
+        fanSupportIndex:
+          homeClub.atmosphere?.supporterMood ??
+          homeClub.supporterFanaticism ??
+          65,
+        marketTier:
+          homeClub.marketTier ??
+          resolveClubMarketTier(homeClub.initialOvrRank ?? 10),
+        coachAnnualSalary: homeCoach?.annualSalary ?? 2.4,
+        opponentName: awayClub.shortName ?? awayClub.name,
+      });
+
+      awayClub.finances = processWeeklyClubCashflow({
+        finances: awayBaseFin,
+        week: matchweek,
+        isHomeMatch: false,
+        fanSupportIndex:
+          awayClub.atmosphere?.supporterMood ??
+          awayClub.supporterFanaticism ??
+          65,
+        marketTier:
+          awayClub.marketTier ??
+          resolveClubMarketTier(awayClub.initialOvrRank ?? 10),
+        coachAnnualSalary: awayCoach?.annualSalary ?? 2.4,
+        opponentName: homeClub.shortName ?? homeClub.name,
       });
     }
 
@@ -4725,10 +5063,15 @@ export function commitMatchweekResultsToSeason(
     }
   }
 
-  // Pemulihan Stamina Mingguan Terpusat (+9..+12 sesuai usia, +6 bonus istirahat penuh 0 menit), clamped [15, 100]
+  // Pemulihan Stamina Mingguan Terpusat (+9..+12 sesuai usia, +6 bonus istirahat penuh 0 menit,
+  // serta +6% ekstra khusus pemain Reserves di luar 18 pemain hari laga), clamped [15, 100]
   // Sekaligus memulihkan reserveIds yang telah bebas skors/cedera kembali ke bangku cadangan klub
   const processedRecoveryIds = new Set<string>();
   for (const club of Object.values(nextClubs)) {
+    const matchday18Set = new Set([
+      ...club.startingXI.slice(0, 11),
+      ...club.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+    ]);
     const clubSquadIds = Array.from(
       new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
     );
@@ -4748,13 +5091,14 @@ export function commitMatchweekResultsToSeason(
       const ageRecovery =
         p.age <= 23 ? 12 : p.age <= 28 ? 11 : p.age <= 31 ? 10 : 9;
       const fullRestBonus = minsPlayed === 0 ? 6 : 0;
+      const reserveBonus = !matchday18Set.has(pid) ? 6 : 0;
 
       p.stamina = Math.round(
-        clamp(p.stamina + ageRecovery + fullRestBonus, 15, 100)
+        clamp(p.stamina + ageRecovery + fullRestBonus + reserveBonus, 15, 100)
       );
     }
 
-    // Kembalikan pemain di reserveIds yang sudah pulih & bebas skors ke bench
+    // Kembalikan pemain di reserveIds yang sudah pulih & bebas skors ke daftar rotasi klub
     if (club.reserveIds && club.reserveIds.length > 0) {
       const stillUnavailable: string[] = [];
       const activeIds = new Set([...club.startingXI, ...club.bench]);

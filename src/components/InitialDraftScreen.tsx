@@ -46,7 +46,7 @@ interface InitialDraftScreenProps {
   // Stage 4: Strategy (Direct pick 2 of all)
   onToggleStrategyCandidate: (strategyId: string) => void;
   onConfirmStrategyStage: () => void;
-  // Stage 5: 23-Slot Squad Player Gacha
+  // Stage 5: 23-Slot Squad Player Selection
   onSelectActiveSlot: (slotIndex: number) => void;
   onDrawTwoClubsForActiveSlot: () => void;
   onPickPlayerForActiveSlot: (sourceClubId: string, playerId: string) => void;
@@ -213,7 +213,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
             <>
               <div className="text-center sm:text-left">
                 <p className="text-xs font-semibold text-emerald-400">
-                  Tahap 2 dari 5 · Hasil Undian Pelatih
+                  Tahap 2 dari 5 · Pilihan Pelatih
                 </p>
                 <h1 className="mt-1 font-display text-2xl font-bold text-slate-50 sm:text-3xl">
                   Pilih 1 Pelatih Kepala
@@ -325,7 +325,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* TAHAP 3: PILIH LANGSUNG 3 FORMASI (TANPA GACHA)                     */}
+      {/* TAHAP 3: PILIH LANGSUNG 3 FORMASI */}
       {/* =================================================================== */}
       {draftState.stage === 3 && (
         <div className="space-y-6">
@@ -333,7 +333,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
                 <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Tahap 3 dari 5 · Pilihan Langsung Formasi (Tanpa Gacha)</span>
+                <span>Tahap 3 dari 5 · Pilihan Langsung Formasi</span>
               </p>
               <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
                 Pilih 3 Formasi Utama Anda
@@ -443,7 +443,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* TAHAP 4: PILIH LANGSUNG 2 TAKTIK (TANPA GACHA)                      */}
+      {/* TAHAP 4: PILIH LANGSUNG 2 TAKTIK */}
       {/* =================================================================== */}
       {draftState.stage === 4 && (
         <div className="space-y-6">
@@ -451,7 +451,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
             <div>
               <p className="flex items-center gap-1.5 text-xs font-semibold text-emerald-400">
                 <Zap className="h-3.5 w-3.5" />
-                <span>Tahap 4 dari 5 · Pilihan Langsung Taktik (Tanpa Gacha)</span>
+                <span>Tahap 4 dari 5 · Pilihan Langsung Taktik</span>
               </p>
               <h1 className="mt-1 font-display text-2xl font-bold text-slate-50">
                 Pilih 2 Taktik Pertandingan
@@ -598,7 +598,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
       )}
 
       {/* =================================================================== */}
-      {/* TAHAP 5: SUSUN 23 PEMAIN VIA UNDIAN 2 KLUB                          */}
+      {/* TAHAP 5: SUSUN 23 PEMAIN                                             */}
       {/* =================================================================== */}
       {draftState.stage === 5 && (
         <div className="space-y-6">
@@ -744,7 +744,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
             </div>
           )}
 
-          {/* Main Area: 23 Slots (Left) + Active Gacha Focus Card (Right) */}
+          {/* Main Area: 23 Slots (Left) + Active Selection Card (Right) */}
           <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
             {/* Compact 23-Slot Tracker */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 lg:col-span-4">
@@ -878,8 +878,8 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                     Skuad 23 Pemain Lengkap!
                   </h2>
                   <p className="mx-auto mt-2 max-w-md text-sm text-slate-400 leading-relaxed">
-                    Seluruh persiapan pra-musim selesai. Anda memulai Musim 1 dengan{' '}
-                    <strong className="text-amber-300">0 CP</strong> — bonus CP didapatkan di akhir musim berdasarkan peringkat klasemen.
+                    Seluruh persiapan pra-musim selesai. Anda memulai Musim 1 dengan
+                    sistem <strong className="text-emerald-300">Salary Cap (€110M)</strong> dan kas awal klub.
                   </p>
                   <div className="mt-7 hidden justify-center sm:flex">
                     <PrimaryCtaButton

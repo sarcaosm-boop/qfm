@@ -6,7 +6,7 @@ import {
   Download,
   Upload,
   RotateCcw,
-  Coins,
+  Wallet,
   Trophy,
   Trash2,
   FolderOpen,
@@ -14,6 +14,8 @@ import {
   Lightbulb,
   Heart,
   Zap,
+  Users,
+  Scale,
 } from 'lucide-react';
 import { GameState, SaveSlotSummary } from '../types/game';
 import { ClubBadge } from './ClubBadge';
@@ -25,6 +27,10 @@ interface TopHeaderProps {
   gamerRank?: number | null;
   avgMorale?: number;
   avgStamina?: number;
+  capSpace?: number;
+  treasuryCash?: number;
+  activeRosterCount?: number;
+  twoWayCount?: number;
   liveBroadcastWeek?: number | null;
   onOpenFyiModal?: () => void;
   onSaveToManualSlot: (slotIndex: number) => void;
@@ -42,6 +48,10 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   gamerRank,
   avgMorale,
   avgStamina,
+  capSpace,
+  treasuryCash,
+  activeRosterCount,
+  twoWayCount,
   liveBroadcastWeek,
   onOpenFyiModal,
   onSaveToManualSlot,
@@ -153,10 +163,38 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       Stamina {avgStamina}%
                     </span>
                   )}
-                  <span className="inline-flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums">
-                    <Coins className="h-3 w-3 text-amber-400" />
-                    {state.cp} CP
-                  </span>
+                  {typeof capSpace === 'number' && (
+                    <span
+                      title="Sisa Ruang Gaji di bawah Soft Cap €110,0M"
+                      className={`inline-flex items-center gap-1 font-mono font-bold tabular-nums ${
+                        capSpace > 0 ? 'text-emerald-300' : 'text-amber-300'
+                      }`}
+                    >
+                      <Scale className="h-3 w-3" />
+                      Cap Space: €{capSpace.toFixed(1)}M
+                    </span>
+                  )}
+                  {typeof treasuryCash === 'number' && (
+                    <span
+                      title="Kas Tunai Klub"
+                      className="inline-flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums"
+                    >
+                      <Wallet className="h-3 w-3 text-amber-400" />
+                      Kas Klub: €{treasuryCash.toFixed(1)}M
+                    </span>
+                  )}
+                  {typeof activeRosterCount === 'number' && (
+                    <span
+                      title="Slot Skuad Utama / 23 + Slot Akademi Two-Way / 2"
+                      className="inline-flex items-center gap-1 font-mono font-semibold text-slate-200 tabular-nums"
+                    >
+                      <Users className="h-3 w-3 text-sky-400" />
+                      Skuad: {activeRosterCount}/23
+                      {typeof twoWayCount === 'number'
+                        ? ` (+${twoWayCount}/2 Akademi)`
+                        : ''}
+                    </span>
+                  )}
                 </div>
               )}
             </div>

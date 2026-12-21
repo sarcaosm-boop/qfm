@@ -2,1401 +2,623 @@
 
 import React, { useMemo, useState } from 'react';
 import {
-  ArrowLeftRight,
   Award,
-  Check,
   CheckCircle2,
-  Coins,
-  Compass,
+  GraduationCap,
   Play,
-  Search,
-  SkipForward,
-  Sparkles,
   Trophy,
-  UserPlus,
-  Users,
+  Wallet,
 } from 'lucide-react';
 import {
-  Coach,
-  Formation,
-  Player,
-  PositionCode,
-  Strategy,
-} from '../engine/quantumEngine';
-import {
-  ClubState,
-  OffseasonPreparationState,
-  TRANSFER_CP_COSTS,
-  evaluatePlayerBarterApproval,
-  getPlayerBarterCPCost,
-} from '../engine/seasonEngine';
+  CBA_CONSTANTS,
+  ClubCbaState,
+  DraftProspect,
+  DynastyPlayer,
+  estimateFairMarketSalary,
+  evaluateClubCapStatus,
+  generateAnnualDraftPool,
+  validateContractSigning,
+} from '../engine/cbaCapAndDraftEngine';
+import { Coach, Player } from '../engine/quantumEngine';
+import { ClubState, OffseasonPreparationState } from '../engine/seasonEngine';
 import { EnrichedSeasonAwards, OffseasonStage } from '../types/game';
-import { getClubSquadPlayers } from '../utils/clubVisuals';
-import { ClubBadge } from './ClubBadge';
 import { PrimaryCtaButton } from './PrimaryCtaButton';
 
 interface OffseasonScreenProps {
-  cp: number;
   gamerClub: ClubState;
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
   coaches: Record<string, Coach>;
-  formations: Record<string, Formation>;
-  strategies: Record<string, Strategy>;
-  unlockedFormationIds: string[];
-  unlockedStrategyIds: string[];
   offseasonState: OffseasonPreparationState;
   awardsDisplay?: EnrichedSeasonAwards | null;
   offseasonStage: OffseasonStage;
-  rookieCandidates: Player[];
+  cbaState: ClubCbaState;
   onProceedToRegenDraft: () => void;
   onSelectReplacementCoach?: (coachId: string) => void;
-  onPickRookie: (rookieId: string, replaceGamerPlayerId?: string) => void;
-  onSkipRookieDraft: () => void;
+  onDraftProspect: (prospect: DraftProspect) => void;
   onProceedToMarket: () => void;
-  onBarterPlayer: (gamerOutId: string, targetInId: string) => void;
-  onBarterCoach: (targetCoachId: string) => void;
+  onResolveTeamOption: (playerId: string, exercise: boolean) => void;
+  onResignExpiredFa: (playerId: string) => void;
+  onDismissExpiredFa: (playerId: string) => void;
+  onSignFreeAgent: (
+    player: DynastyPlayer,
+    offeredSalary: number,
+    years: number,
+    asTwoWay?: boolean
+  ) => void;
   onStartNextSeason: () => void;
 }
 
-const ALL_POSITIONS: PositionCode[] = [
-  'GK',
+const POS_OPTIONS = [
+  'ST',
+  'LW',
+  'RW',
+  'CAM',
+  'CM',
+  'CDM',
   'CB',
   'LB',
   'RB',
-  'CDM',
-  'CM',
-  'CAM',
-  'LW',
-  'RW',
-  'CF',
-  'ST',
+  'GK',
 ];
 
-const CP_RANK_TIERS = [
-  { label: 'Juara (#1)', min: 1, max: 1, cp: 75 },
-  { label: 'Peringkat 2–4', min: 2, max: 4, cp: 85 },
-  { label: 'Peringkat 5–10', min: 5, max: 10, cp: 100 },
-  { label: 'Peringkat 11–16', min: 11, max: 16, cp: 115 },
-  { label: 'Peringkat 17–20', min: 17, max: 20, cp: 130 },
-];
+function formatEuroM(val: number): string {
+  return `€${(Math.round(val * 100) / 100).toFixed(2)}M`;
+}
 
 export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
-  cp,
   gamerClub,
-  clubs,
   players,
   coaches,
-  formations,
-  strategies,
-  unlockedFormationIds,
-  unlockedStrategyIds,
   offseasonState,
   awardsDisplay,
   offseasonStage,
-  rookieCandidates,
+  cbaState,
   onProceedToRegenDraft,
   onSelectReplacementCoach,
-  onPickRookie,
-  onSkipRookieDraft,
+  onDraftProspect,
   onProceedToMarket,
-  onBarterPlayer,
-  onBarterCoach,
+  onResolveTeamOption,
+  onResignExpiredFa,
+  onDismissExpiredFa,
+  onSignFreeAgent,
   onStartNextSeason,
 }) => {
-  const [progressionFilter, setProgressionFilter] = useState<'GAMER' | 'ALL'>('GAMER');
-  const [joinedOptionalDraft, setJoinedOptionalDraft] = useState(false);
-  const [replaceOutId, setReplaceOutId] = useState<string>('');
-  const [marketTab, setMarketTab] = useState<'PLAYERS' | 'COACHES'>('PLAYERS');
-  const [playerSearch, setPlayerSearch] = useState('');
-  const [posFilter, setPosFilter] = useState<'ALL' | PositionCode>('ALL');
-  const [minOvrFilter, setMinOvrFilter] = useState<number>(60);
-  const [selectedTargetInId, setSelectedTargetInId] = useState<string>('');
-  const [selectedGamerOutId, setSelectedGamerOutId] = useState<string>('');
+  const [progressionFilter, setProgressionFilter] = useState<'GAMER' | 'ALL'>(
+    'GAMER'
+  );
+  const [roundFilter, setRoundFilter] = useState<'ALL' | 1 | 2>('ALL');
+  const [posFilter, setPosFilter] = useState<string>('ALL');
 
-  const gamerSquad = useMemo(
-    () =>
-      getClubSquadPlayers(gamerClub, players).sort((a, b) => b.baseOvr - a.baseOvr),
-    [gamerClub, players]
+  const capReport = useMemo(
+    () => evaluateClubCapStatus(cbaState.roster, cbaState.finances),
+    [cbaState.roster, cbaState.finances]
   );
 
-  const visibleProgressions = useMemo(() => {
-    const base =
-      progressionFilter === 'GAMER'
-        ? offseasonState.ageProgressions.filter((a) => a.clubId === gamerClub.id)
-        : offseasonState.ageProgressions;
-    return [...base].sort((a, b) => b.newOvr - a.newOvr);
-  }, [offseasonState.ageProgressions, gamerClub.id, progressionFilter]);
+  const draftPool = useMemo(
+    () => generateAnnualDraftPool(cbaState.seasonYear, 40),
+    [cbaState.seasonYear]
+  );
+
+  const filteredDraftPool = useMemo(
+    () =>
+      draftPool.filter((p) => {
+        if (roundFilter !== 'ALL' && p.projectedRound !== roundFilter) {
+          return false;
+        }
+        if (posFilter !== 'ALL' && p.position !== posFilter) return false;
+        return true;
+      }),
+    [draftPool, roundFilter, posFilter]
+  );
 
   const gamerRetirements = useMemo(
     () => offseasonState.retiredPlayers.filter((r) => r.clubId === gamerClub.id),
     [offseasonState.retiredPlayers, gamerClub.id]
   );
 
-  const aiTransferTargets = useMemo(() => {
-    const q = playerSearch.trim().toLowerCase();
-    return Object.values(players)
-      .filter((p) => {
-        if (
-          p.originClubId === 'academy' ||
-          p.currentClubId === gamerClub.id ||
-          !clubs[p.currentClubId]
-        ) {
-          return false;
-        }
-        if (posFilter !== 'ALL' && p.primaryPos !== posFilter) return false;
-        if (p.baseOvr < minOvrFilter) return false;
-        if (
-          q &&
-          !p.name.toLowerCase().includes(q) &&
-          !clubs[p.currentClubId].name.toLowerCase().includes(q)
-        ) {
-          return false;
-        }
-        return true;
-      })
-      .sort((a, b) => b.baseOvr - a.baseOvr)
-      .slice(0, 60);
-  }, [players, clubs, gamerClub.id, playerSearch, posFilter, minOvrFilter]);
+  const visibleProgressions = useMemo(() => {
+    const base =
+      progressionFilter === 'GAMER'
+        ? offseasonState.ageProgressions.filter(
+            (a) => a.clubId === gamerClub.id
+          )
+        : offseasonState.ageProgressions;
+    return [...base].sort((a, b) => b.newOvr - a.newOvr);
+  }, [offseasonState.ageProgressions, gamerClub.id, progressionFilter]);
 
-  const aiCoaches = useMemo(() => {
-    return Object.values(clubs)
-      .filter((c) => c.id !== gamerClub.id)
-      .map((c) => ({ club: c, coach: coaches[c.coachId] }))
-      .filter((item): item is { club: ClubState; coach: Coach } => Boolean(item.coach))
-      .sort((a, b) => b.coach.rating - a.coach.rating);
-  }, [clubs, coaches, gamerClub.id]);
-
-  const selectedTargetPlayer = selectedTargetInId
-    ? players[selectedTargetInId]
-    : null;
-  const targetBarterCost = selectedTargetPlayer
-    ? getPlayerBarterCPCost(selectedTargetPlayer.baseOvr)
-    : 0;
+  const resolvedAwards = awardsDisplay ?? offseasonState.awards;
 
   const steps: Array<{ id: OffseasonStage; num: number; label: string }> = [
-    { id: 'AWARDS_REPORT', num: 1, label: 'Penghargaan & Pensiun' },
-    { id: 'REGEN_DRAFT', num: 2, label: 'Rekrut Talenta Muda' },
-    { id: 'TRANSFER_MARKET', num: 3, label: 'Bursa Transfer CP' },
+    { id: 'AWARDS_REPORT', num: 1, label: 'Penghargaan, Pajak & Opsi' },
+    { id: 'REGEN_DRAFT', num: 2, label: 'Rookie Draft Pool (40)' },
+    { id: 'TRANSFER_MARKET', num: 3, label: 'Bursa Free Agent' },
   ];
-
-  const currentIdx = steps.findIndex((st) => st.id === offseasonStage);
-
-  const resolvedAwards = useMemo<EnrichedSeasonAwards>(() => {
-    if (awardsDisplay) return awardsDisplay;
-    const rawAwards = offseasonState.awards as unknown as Record<string, any>;
-    const fallbackBoot = offseasonState.awards.goldenBoot;
-    const fallbackGlove = offseasonState.awards.goldenGlove;
-    const fallbackBallon = offseasonState.awards.ballonDor;
-    const fallbackPlaymaker = rawAwards.playmaker ?? {
-      playerId: fallbackBallon.playerId,
-      playerName: fallbackBallon.playerName,
-      clubId: fallbackBallon.clubId,
-      clubName: fallbackBallon.clubName,
-      primaryPos: fallbackBallon.primaryPos,
-      metricLabel: 'Assist',
-      metricValue: 0,
-      ovrBonus: 1,
-      secondaryStatText: 'Assist & Duel Kunci terbaik musim ini',
-    };
-
-    return {
-      goldenBoot: {
-        ...fallbackBoot,
-        secondaryStatText:
-          fallbackBoot.secondaryStatText ??
-          `${fallbackBoot.metricValue} ${fallbackBoot.metricLabel}`,
-      },
-      playmaker: {
-        ...fallbackPlaymaker,
-        secondaryStatText:
-          fallbackPlaymaker.secondaryStatText ??
-          `${fallbackPlaymaker.metricValue} ${fallbackPlaymaker.metricLabel}`,
-      },
-      goldenGlove: {
-        ...fallbackGlove,
-        secondaryStatText:
-          fallbackGlove.secondaryStatText ??
-          `${fallbackGlove.metricValue} ${fallbackGlove.metricLabel}`,
-      },
-      ballonDor: {
-        ...fallbackBallon,
-        secondaryStatText:
-          fallbackBallon.secondaryStatText ??
-          `${fallbackBallon.metricValue} Poin Terbaik`,
-      },
-      ballonDorTop5: offseasonState.awards.ballonDorTop5.map((cand) => ({
-        playerId: cand.playerId,
-        playerName: cand.playerName,
-        clubName: cand.clubName,
-        primaryPos: players[cand.playerId]?.primaryPos ?? 'CM',
-        indexScore: cand.indexScore,
-        statLine: `${cand.indexScore.toFixed(1)} pts`,
-      })),
-    };
-  }, [awardsDisplay, offseasonState.awards, players]);
-
-  const getAwardAppearanceMeta = (award?: {
-    playerId?: string;
-    appearances?: number;
-    totalSeasonMatches?: number;
-    minutesPlayed?: number;
-    qualificationNote?: string;
-  }) => {
-    const p = award?.playerId ? players[award.playerId] : undefined;
-    const apps =
-      award?.appearances ?? p?.seasonApps ?? p?.seasonAppearances ?? 0;
-    const total = award?.totalSeasonMatches ?? 38;
-    const mins = award?.minutesPlayed ?? p?.seasonMinutes ?? apps * 80;
-    return {
-      apps,
-      total,
-      mins,
-      note:
-        award?.qualificationNote ??
-        'Syarat minimum penampilan & pembobotan konsistensi sepanjang 38 laga musim.',
-    };
-  };
-
-  const awardCards = [
-    {
-      title: 'Player of the Season',
-      award: resolvedAwards.ballonDor,
-      color: 'text-violet-300',
-    },
-    {
-      title: 'Golden Boot',
-      award: resolvedAwards.goldenBoot,
-      color: 'text-amber-300',
-    },
-    {
-      title: 'Playmaker',
-      award: resolvedAwards.playmaker,
-      color: 'text-sky-300',
-    },
-    {
-      title: 'Golden Glove',
-      award: resolvedAwards.goldenGlove,
-      color: 'text-emerald-300',
-    },
-  ];
+  const currentIdx = steps.findIndex((s) => s.id === offseasonStage);
 
   return (
-    <section className="mx-auto max-w-[1140px] space-y-6 px-4 py-6 pb-28 sm:px-6 sm:pb-10">
-      {/* Clean 3-Step Header */}
-      <div className="space-y-4">
-        <div className="flex items-center justify-between gap-3">
+    <section className="mx-auto max-w-[1160px] space-y-5 px-4 py-6 pb-20 sm:px-6">
+      {/* Header Stepper */}
+      <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
-            <p className="text-xs font-semibold text-amber-400">
-              Akhir Musim {offseasonState.newSeasonNumber - 1}
-            </p>
-            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-50">
-              {steps[currentIdx]?.num}. {steps[currentIdx]?.label}
+            <div className="inline-flex items-center gap-1.5 text-xs font-bold text-amber-300">
+              <Trophy className="h-4 w-4" />
+              <span>
+                Siklus Akhir Musim — Menuju Musim #{offseasonState.newSeasonNumber}
+              </span>
+            </div>
+            <h1 className="mt-1 font-display text-2xl font-extrabold text-white">
+              {gamerClub.name} · Finis #{offseasonState.gamerFinalRank}
             </h1>
           </div>
-
-          <div className="flex items-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs">
-            <Coins className="h-4 w-4 text-amber-400" />
-            <span className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-              {cp} CP
+          <div className="flex flex-wrap gap-2 text-xs font-mono">
+            <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-bold text-emerald-300">
+              Cap Space {formatEuroM(capReport.availableCapSpace)}
+            </span>
+            <span className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-bold text-amber-200">
+              Kas {formatEuroM(cbaState.finances.treasuryCash)}
+            </span>
+            <span className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-bold text-sky-200">
+              Skuad {capReport.activeRosterCount}/23 (+{capReport.twoWayCount}/2 2W)
             </span>
           </div>
         </div>
 
-        {/* 3-Step Horizontal Bar */}
-        <div className="flex items-center justify-between gap-2">
-          {steps.map((s, idx) => {
-            const isActive = s.id === offseasonStage;
-            const isDone = idx < currentIdx;
+        <div className="mt-4 grid grid-cols-3 gap-2">
+          {steps.map((st, idx) => {
+            const done = idx < currentIdx;
+            const active = idx === currentIdx;
             return (
-              <React.Fragment key={s.id}>
-                <div className="flex items-center gap-2">
-                  <span
-                    className={`flex h-7 w-7 shrink-0 items-center justify-center rounded-full font-mono text-xs font-bold ${
-                      isActive
-                        ? 'bg-emerald-400 text-slate-950'
-                        : isDone
-                          ? 'bg-emerald-600 text-white'
-                          : 'border border-slate-800 bg-slate-900 text-slate-500'
-                    }`}
-                  >
-                    {isDone ? <Check className="h-3.5 w-3.5" /> : s.num}
+              <div
+                key={st.id}
+                className={`flex items-center gap-2 rounded-xl border px-3 py-2 text-xs font-bold ${
+                  active
+                    ? 'border-emerald-400 bg-emerald-500/15 text-emerald-200'
+                    : done
+                      ? 'border-slate-700 bg-slate-800/70 text-slate-200'
+                      : 'border-slate-800 bg-slate-950/60 text-slate-500'
+                }`}
+              >
+                {done ? (
+                  <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
+                ) : (
+                  <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-slate-800 text-[10px]">
+                    {st.num}
                   </span>
-                  <span
-                    className={`hidden text-xs font-semibold sm:inline ${
-                      isActive
-                        ? 'text-emerald-300'
-                        : isDone
-                          ? 'text-slate-300'
-                          : 'text-slate-500'
-                    }`}
-                  >
-                    {s.label}
-                  </span>
-                </div>
-                {idx < steps.length - 1 && (
-                  <div
-                    className={`h-0.5 flex-1 rounded-full ${
-                      isDone ? 'bg-emerald-600/70' : 'bg-slate-800'
-                    }`}
-                  />
                 )}
-              </React.Fragment>
+                <span className="truncate">{st.label}</span>
+              </div>
             );
           })}
         </div>
       </div>
 
-      {/* ===================================================================== */}
-      {/* LANGKAH 1: PENGHARGAAN, PENSIUN & BONUS CP                            */}
-      {/* ===================================================================== */}
+      {/* LANGKAH 1: PENGHARGAAN, KEUANGAN CBA, & OPSI KONTRAK */}
       {offseasonStage === 'AWARDS_REPORT' && (
-        <div className="space-y-5">
-          {/* 4 Award Winner Cards */}
-          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
-            {awardCards.map(({ title, award, color }) => {
-              const meta = getAwardAppearanceMeta(award);
+        <div className="space-y-4">
+          {/* Keuangan Akhir Musim CBA */}
+          <div className="rounded-2xl border border-amber-500/35 bg-slate-900/90 p-5 space-y-3">
+            <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
+              <Wallet className="h-4 w-4" />
+              <span>Laporan Kas, Pajak Mewah &amp; Transisi Kontrak CBA</span>
+            </div>
+            {cbaState.lastSeasonLog.length > 0 ? (
+              <ul className="space-y-1 text-xs text-slate-200">
+                {cbaState.lastSeasonLog.map((line, i) => (
+                  <li key={i}>• {line}</li>
+                ))}
+              </ul>
+            ) : (
+              <p className="text-xs text-slate-300">
+                Estimasi pendapatan tiket &amp; hadiah klasemen #{offseasonState.gamerFinalRank}:{' '}
+                <strong className="text-emerald-300">
+                  {formatEuroM(offseasonState.seasonRevenueEstimate)}
+                </strong>
+                .
+              </p>
+            )}
+          </div>
+
+          {/* Keputusan Team Option & Kontrak Habis */}
+          {(cbaState.pendingTeamOptions.length > 0 ||
+            cbaState.pendingFreeAgents.length > 0) && (
+            <div className="rounded-2xl border border-sky-500/35 bg-slate-900/90 p-5 space-y-3">
+              <h2 className="text-sm font-bold text-sky-300">
+                Keputusan Kontrak &amp; Team Option Pemain Muda
+              </h2>
+              {cbaState.pendingTeamOptions.map((p) => (
+                <div
+                  key={p.id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs"
+                >
+                  <div>
+                    <strong className="text-white">{p.name}</strong> (
+                    {p.position}, OVR {p.overall}, Usia {p.age}) — Opsi Tim
+                    Rookie {formatEuroM(p.contract.annualSalary)}
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onResolveTeamOption(p.id, true)}
+                      className="min-h-[38px] rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950"
+                    >
+                      Aktifkan +1 Thn
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onResolveTeamOption(p.id, false)}
+                      className="min-h-[38px] rounded-lg border border-rose-500/40 px-3 text-[11px] font-bold text-rose-300"
+                    >
+                      Lepas
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {cbaState.pendingFreeAgents.map((p) => {
+                const fair = estimateFairMarketSalary({
+                  overall: p.overall,
+                  age: p.age,
+                  yearsWithClub: p.contract.yearsWithClub,
+                });
+                return (
+                  <div
+                    key={p.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs"
+                  >
+                    <div>
+                      <strong className="text-white">{p.name}</strong> (
+                      {p.position}, OVR {p.overall}, Usia {p.age}) — Kontrak
+                      Habis (Nilai pasar {formatEuroM(fair)}
+                      {p.contract.yearsWithClub >= 2 ? ', Bird Rights' : ''})
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => onResignExpiredFa(p.id)}
+                        className="min-h-[38px] rounded-lg bg-sky-500 px-3 text-[11px] font-bold text-slate-950"
+                      >
+                        Perpanjang 2 Thn
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => onDismissExpiredFa(p.id)}
+                        className="min-h-[38px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-300"
+                      >
+                        Lepas
+                      </button>
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Awards Grid */}
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+            {[
+              { title: 'Ballon d’Or', card: resolvedAwards.ballonDor },
+              { title: 'Sepatu Emas', card: resolvedAwards.goldenBoot },
+              { title: 'Playmaker Terbaik', card: resolvedAwards.playmaker },
+              { title: 'Sarung Tangan Emas', card: resolvedAwards.goldenGlove },
+            ].map(({ title, card }) => (
+              <div
+                key={title}
+                className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4"
+              >
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-amber-300">
+                  <Award className="h-3.5 w-3.5" />
+                  <span>{title}</span>
+                </div>
+                <div className="mt-1.5 text-sm font-extrabold text-white">
+                  {card.playerName}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {card.clubName} • {card.primaryPos}
+                </div>
+                <div className="mt-2 font-mono text-xs font-bold text-emerald-300">
+                  {card.metricValue} {card.metricLabel}
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Retired Coach Replacement if needed */}
+          {offseasonState.gamerCoachRetired &&
+            offseasonState.gamerCoachCandidates.length > 0 &&
+            onSelectReplacementCoach && (
+              <div className="rounded-2xl border border-rose-500/40 bg-slate-900/90 p-4 space-y-2.5">
+                <div className="text-sm font-bold text-rose-300">
+                  Pelatih Kepala Pensiun — Pilih Pengganti
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  {offseasonState.gamerCoachCandidates.map((c: Coach) => (
+                    <button
+                      key={c.id}
+                      type="button"
+                      onClick={() => onSelectReplacementCoach(c.id)}
+                      className={`rounded-xl border p-3 text-left text-xs ${
+                        gamerClub.coachId === c.id
+                          ? 'border-emerald-400 bg-emerald-500/15'
+                          : 'border-slate-700 bg-slate-950/70'
+                      }`}
+                    >
+                      <div className="font-bold text-white">{c.name}</div>
+                      <div className="text-slate-400">
+                        Rating {c.rating} • Usia {c.age}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+          {/* Retirements & Age Progression */}
+          {gamerRetirements.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-300">
+              <strong className="text-white">Pemain Pensiun Klub Anda:</strong>{' '}
+              {gamerRetirements
+                .map((r) => `${r.player.name} (${r.player.age} thn)`)
+                .join(', ')}
+            </div>
+          )}
+
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <h3 className="text-sm font-bold text-white">
+                Perkembangan Atribut Musim Baru
+              </h3>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setProgressionFilter('GAMER')}
+                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold ${
+                    progressionFilter === 'GAMER'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  Klub Saya
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setProgressionFilter('ALL')}
+                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold ${
+                    progressionFilter === 'ALL'
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'bg-slate-800 text-slate-300'
+                  }`}
+                >
+                  Semua Klub
+                </button>
+              </div>
+            </div>
+            <div className="grid max-h-56 grid-cols-1 gap-1.5 overflow-y-auto sm:grid-cols-2 lg:grid-cols-3">
+              {visibleProgressions.slice(0, 36).map((item) => {
+                const diff = item.newOvr - item.oldOvr;
+                return (
+                  <div
+                    key={item.playerId}
+                    className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-xs"
+                  >
+                    <span className="truncate text-slate-200">
+                      {item.playerName}{' '}
+                      <span className="text-slate-500">({item.newAge})</span>
+                    </span>
+                    <span
+                      className={`font-mono font-bold ${
+                        diff > 0
+                          ? 'text-emerald-300'
+                          : diff < 0
+                            ? 'text-rose-300'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      {item.oldOvr} → {item.newOvr}
+                    </span>
+                  </div>
+                );
+              })}
+            </div>
+          </div>
+
+          <div className="flex justify-end">
+            <PrimaryCtaButton
+              label="Lanjut ke Rookie Draft Pool (40 Prospek)"
+              showArrow
+              onClick={onProceedToRegenDraft}
+            />
+          </div>
+        </div>
+      )}
+
+      {/* LANGKAH 2: ROOKIE DRAFT POOL (40 PROSPEK) */}
+      {offseasonStage === 'REGEN_DRAFT' && (
+        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2 text-sm font-bold text-amber-300">
+                <GraduationCap className="h-4 w-4" />
+                <span>
+                  Rookie Draft Pool Musim #{cbaState.seasonYear} (40 Prospek)
+                </span>
+              </div>
+              <p className="mt-0.5 text-xs text-slate-400">
+                Pilih pemain menggunakan jatah Draft Pick Anda ({cbaState.finances.draftPicks.length} pick tersisa) — kontrak Rookie Scale 3+1 tahun.
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              {(['ALL', 1, 2] as const).map((r) => (
+                <button
+                  key={String(r)}
+                  type="button"
+                  onClick={() => setRoundFilter(r)}
+                  className={`min-h-[38px] rounded-xl px-3 text-xs font-bold ${
+                    roundFilter === r
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-slate-800 text-slate-200'
+                  }`}
+                >
+                  {r === 'ALL' ? 'Semua' : `Putaran ${r}`}
+                </button>
+              ))}
+              <select
+                value={posFilter}
+                onChange={(e) => setPosFilter(e.target.value)}
+                className="min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+              >
+                <option value="ALL">Semua Posisi</option>
+                {POS_OPTIONS.map((p) => (
+                  <option key={p} value={p}>
+                    {p}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {filteredDraftPool.map((prospect) => {
+              const pickRank = Number(prospect.id.split('_').pop()) || 0;
+              const isDrafted = cbaState.draftedIds.includes(prospect.id);
+              const noPick = cbaState.finances.draftPicks.length === 0;
+              const isFull =
+                capReport.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX;
               return (
                 <div
-                  key={title}
-                  className="flex flex-col justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-4"
+                  key={prospect.id}
+                  className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
+                    isDrafted
+                      ? 'border-emerald-500/40 bg-emerald-950/20'
+                      : 'border-slate-800 bg-slate-950/75'
+                  }`}
                 >
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between text-xs">
-                      <span className={`font-bold ${color}`}>{title}</span>
-                      <span className="font-mono font-semibold text-emerald-300">
-                        +{award.ovrBonus} OVR
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                        #{pickRank} • R{prospect.projectedRound}
+                      </span>
+                      <span className="truncate text-xs font-extrabold text-white">
+                        {prospect.name}
+                      </span>
+                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                        {prospect.position}
                       </span>
                     </div>
-                    <div className="font-display text-base font-bold text-slate-50 truncate">
-                      {award.playerName}
+                    <div className="mt-1 text-[11px] text-slate-400">
+                      {prospect.archetype} • Usia {prospect.age}
                     </div>
-                    <div className="text-xs text-slate-400 truncate">
-                      {award.clubName} · {award.primaryPos}
-                    </div>
-                    <div className="rounded-lg border border-slate-800/80 bg-slate-950/60 px-2.5 py-1.5 text-[11px] font-medium text-slate-200">
-                      {award.secondaryStatText}
+                    <div className="mt-1 flex gap-2 text-[11px]">
+                      <span className="font-bold text-white">
+                        OVR {prospect.overall}
+                      </span>
+                      <span className="font-bold text-emerald-300">
+                        POT {prospect.potential}
+                      </span>
+                      <span className="text-amber-200">
+                        {formatEuroM(prospect.rookieScaleSalary)}/thn
+                      </span>
                     </div>
                   </div>
-                  <div className="space-y-1 border-t border-slate-800/80 pt-2">
-                    <div className="inline-flex items-center rounded border border-slate-700/80 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
-                      {meta.apps}/{meta.total} Laga • {meta.mins} Menit
-                    </div>
-                    <p className="text-[10px] leading-snug text-slate-400">
-                      {meta.note}
-                    </p>
-                  </div>
+                  <button
+                    type="button"
+                    disabled={isDrafted || noPick || isFull}
+                    onClick={() => onDraftProspect(prospect)}
+                    className={`min-h-[40px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
+                      isDrafted
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : noPick || isFull
+                          ? 'bg-slate-800 text-slate-500'
+                          : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                    }`}
+                  >
+                    {isDrafted ? 'Direkrut' : 'Draft Pemain'}
+                  </button>
                 </div>
               );
             })}
           </div>
 
-          {/* Penghargaan Posisi, U-23 & Manajer Terbaik */}
-          {offseasonState.awards.defenderOfSeason && (
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
-              {[
-                {
-                  title: 'Best Defender',
-                  name: offseasonState.awards.defenderOfSeason.playerName,
-                  sub: `${offseasonState.awards.defenderOfSeason.clubName} · ${offseasonState.awards.defenderOfSeason.primaryPos}`,
-                  stat: offseasonState.awards.defenderOfSeason.secondaryStatText,
-                  cls: 'text-emerald-300',
-                  meta: getAwardAppearanceMeta(offseasonState.awards.defenderOfSeason),
-                },
-                {
-                  title: 'Midfielder of the Season',
-                  name: offseasonState.awards.midfielderOfSeason.playerName,
-                  sub: `${offseasonState.awards.midfielderOfSeason.clubName} · ${offseasonState.awards.midfielderOfSeason.primaryPos}`,
-                  stat: offseasonState.awards.midfielderOfSeason.secondaryStatText,
-                  cls: 'text-sky-300',
-                  meta: getAwardAppearanceMeta(offseasonState.awards.midfielderOfSeason),
-                },
-                {
-                  title: 'Young Player',
-                  name: offseasonState.awards.youngPlayerOfSeason.playerName,
-                  sub: `${offseasonState.awards.youngPlayerOfSeason.clubName} · ${offseasonState.awards.youngPlayerOfSeason.primaryPos}`,
-                  stat: offseasonState.awards.youngPlayerOfSeason.secondaryStatText,
-                  cls: 'text-amber-300',
-                  meta: getAwardAppearanceMeta(offseasonState.awards.youngPlayerOfSeason),
-                },
-                {
-                  title: 'Manager of the Season',
-                  name: offseasonState.awards.managerOfSeason.coachName,
-                  sub: `${offseasonState.awards.managerOfSeason.clubName} · Rating ${offseasonState.awards.managerOfSeason.rating}`,
-                  stat: offseasonState.awards.managerOfSeason.detail,
-                  cls: 'text-violet-300',
-                  meta: null,
-                },
-              ].map((item) => (
-                <div
-                  key={item.title}
-                  className="flex flex-col justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/80 p-3.5"
-                >
-                  <div className="space-y-1.5">
-                    <div className={`text-[11px] font-bold ${item.cls}`}>
-                      {item.title}
-                    </div>
-                    <div className="truncate font-display text-sm font-bold text-slate-50">
-                      {item.name}
-                    </div>
-                    <div className="truncate text-[11px] text-slate-400">
-                      {item.sub}
-                    </div>
-                    <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-[11px] text-slate-200">
-                      {item.stat}
-                    </div>
-                  </div>
-                  {item.meta && (
-                    <div className="space-y-1 border-t border-slate-800/80 pt-2">
-                      <div className="inline-flex items-center rounded border border-slate-700/80 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
-                        {item.meta.apps}/{item.meta.total} Laga • {item.meta.mins} Menit
-                      </div>
-                      <p className="text-[10px] leading-snug text-slate-400">
-                        {item.meta.note}
-                      </p>
-                    </div>
-                  )}
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* Penghargaan Klub & Team of the Season (Best XI) */}
-          {offseasonState.awards.clubAwards && (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-3">
-                <div className="flex items-center gap-2">
-                  <Trophy className="h-4 w-4 text-amber-400" />
-                  <h2 className="font-display text-sm font-bold text-slate-100">
-                    Penghargaan Klub Musim Ini
-                  </h2>
-                </div>
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 text-xs">
-                  {[
-                    {
-                      label: '🏆 Juara Liga',
-                      item: offseasonState.awards.clubAwards.champion,
-                      highlight: true,
-                    },
-                    {
-                      label: '🥈 Runner-Up',
-                      item: offseasonState.awards.clubAwards.runnerUp,
-                    },
-                    {
-                      label: '⚔️ Serangan Terbaik',
-                      item: offseasonState.awards.clubAwards.bestAttack,
-                    },
-                    {
-                      label: '🛡️ Pertahanan Terbaik',
-                      item: offseasonState.awards.clubAwards.bestDefense,
-                    },
-                    {
-                      label: '🤝 Fair Play Award',
-                      item: offseasonState.awards.clubAwards.fairPlay,
-                    },
-                    {
-                      label: '🚀 Kejutan Musim Ini',
-                      item: offseasonState.awards.clubAwards.overachiever,
-                    },
-                  ].map((ca) => (
-                    <div
-                      key={ca.label}
-                      className={`rounded-xl border p-3 ${
-                        ca.highlight
-                          ? 'border-amber-500/45 bg-amber-950/25'
-                          : 'border-slate-800/80 bg-slate-950/60'
-                      }`}
-                    >
-                      <div className="text-[11px] font-bold text-amber-300">
-                        {ca.label}
-                      </div>
-                      <div className="mt-1 flex items-center gap-2">
-                        <ClubBadge
-                          clubId={ca.item.clubId}
-                          shortName={ca.item.shortName}
-                          size="sm"
-                        />
-                        <span className="truncate font-bold text-slate-100">
-                          {ca.item.clubName}
-                        </span>
-                      </div>
-                      <div className="mt-1 text-[11px] text-slate-400">
-                        {ca.item.metricText}
-                      </div>
-                    </div>
-                  ))}
-                </div>
-                <div className="rounded-xl border border-slate-800/80 bg-slate-950/60 px-3 py-2 text-xs">
-                  <span className="font-bold text-emerald-300">Zona Top 4: </span>
-                  <span className="text-slate-300">
-                    {offseasonState.awards.clubAwards.topFour
-                      .map((c, idx) => `#${idx + 1} ${c.clubName}`)
-                      .join(' · ')}
-                  </span>
-                </div>
-              </div>
-
-              {/* Team of the Season (Best XI) */}
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-3">
-                <div className="flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Sparkles className="h-4 w-4 text-emerald-400" />
-                    <h2 className="font-display text-sm font-bold text-slate-100">
-                      Team of the Season (Best XI)
-                    </h2>
-                  </div>
-                  <span className="font-mono text-[11px] text-slate-400">
-                    1 GK · 4 DEF · 3 MID · 3 FWD
-                  </span>
-                </div>
-                <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2 text-xs">
-                  {offseasonState.awards.teamOfTheSeason.map((slot) => (
-                    <div
-                      key={`tots-${slot.playerId}`}
-                      className="flex items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-slate-950/65 px-2.5 py-1.5"
-                    >
-                      <div className="flex min-w-0 items-center gap-2">
-                        <span className="w-8 shrink-0 rounded bg-slate-800 py-0.5 text-center font-mono text-[10px] font-bold text-emerald-300">
-                          {slot.primaryPos}
-                        </span>
-                        <div className="min-w-0">
-                          <div className="truncate font-semibold text-slate-100">
-                            {slot.playerName}
-                          </div>
-                          <div className="truncate text-[10px] text-slate-400">
-                            {slot.shortName} · {slot.statSummary}
-                          </div>
-                        </div>
-                      </div>
-                      <span className="shrink-0 rounded bg-amber-500/15 px-1.5 py-0.5 font-mono text-[11px] font-bold text-amber-300 tabular-nums">
-                        {slot.avgRating.toFixed(2)}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            </div>
-          )}
-
-          {/* Ballon d'Or Top 5 & CP Bonus */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">
-              <div className="mb-3 flex items-center gap-2">
-                <Trophy className="h-4 w-4 text-violet-400" />
-                <h2 className="font-display text-sm font-bold text-slate-100">
-                  5 Besar Ballon d&apos;Or
-                </h2>
-              </div>
-              <div className="divide-y divide-slate-800/70">
-                {resolvedAwards.ballonDorTop5.map((cand, idx) => (
-                  <div
-                    key={cand.playerId}
-                    className="flex items-center justify-between gap-3 py-2.5 text-xs"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <span className="w-5 shrink-0 font-mono font-bold text-slate-400">
-                        #{idx + 1}
-                      </span>
-                      <span className="w-9 shrink-0 rounded-md border border-slate-700 bg-slate-950 py-0.5 text-center font-mono text-[10px] font-bold text-slate-300">
-                        {cand.primaryPos}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="truncate font-semibold text-slate-100">
-                          {cand.playerName}
-                        </div>
-                        <div className="truncate text-[11px] text-slate-400">
-                          {cand.clubName} · {cand.statLine}
-                        </div>
-                      </div>
-                    </div>
-                    <span className="shrink-0 font-mono font-bold text-violet-300 tabular-nums">
-                      {cand.indexScore.toFixed(1)} pts
-                    </span>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2">
-                  <Award className="h-4 w-4 text-amber-400" />
-                  <h2 className="font-display text-sm font-bold text-slate-100">
-                    Bonus CP Klasemen
-                  </h2>
-                </div>
-                <span className="font-mono text-xs font-bold text-emerald-300">
-                  Peringkat #{offseasonState.gamerFinalRank} (+
-                  {offseasonState.gamerAllocatedCP} CP)
-                </span>
-              </div>
-              <div className="space-y-1.5 text-xs">
-                {CP_RANK_TIERS.map((tier) => {
-                  const isGamerTier =
-                    offseasonState.gamerFinalRank >= tier.min &&
-                    offseasonState.gamerFinalRank <= tier.max;
-                  return (
-                    <div
-                      key={tier.label}
-                      className={`flex items-center justify-between rounded-xl border px-3 py-2.5 ${
-                        isGamerTier
-                          ? 'border-amber-500/50 bg-amber-500/15 text-amber-100'
-                          : 'border-slate-800/80 bg-slate-950/60 text-slate-400'
-                      }`}
-                    >
-                      <span className="font-medium">
-                        {tier.label} {isGamerTier ? '(Klub Anda)' : ''}
-                      </span>
-                      <span
-                        className={`font-mono font-bold tabular-nums ${
-                          isGamerTier ? 'text-amber-300' : 'text-slate-200'
-                        }`}
-                      >
-                        +{tier.cp} CP
-                      </span>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Age Progressions & Retirements */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-bold text-slate-100">
-                  Perkembangan Usia ({visibleProgressions.length})
-                </h3>
-                <div className="flex rounded-lg bg-slate-950 p-0.5 text-[11px]">
-                  <button
-                    type="button"
-                    onClick={() => setProgressionFilter('GAMER')}
-                    className={`rounded-md px-2.5 py-1 font-semibold ${
-                      progressionFilter === 'GAMER'
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Klub Anda
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setProgressionFilter('ALL')}
-                    className={`rounded-md px-2.5 py-1 font-semibold ${
-                      progressionFilter === 'ALL'
-                        ? 'bg-emerald-500 text-slate-950'
-                        : 'text-slate-400 hover:text-slate-200'
-                    }`}
-                  >
-                    Semua
-                  </button>
-                </div>
-              </div>
-              <div className="max-h-64 divide-y divide-slate-800/70 overflow-y-auto text-xs">
-                {visibleProgressions.map((prog) => (
-                  <div
-                    key={prog.playerId}
-                    className="flex items-center justify-between gap-2 py-2"
-                  >
-                    <div className="min-w-0">
-                      <span
-                        className={`font-medium ${
-                          prog.clubId === gamerClub.id
-                            ? 'text-emerald-300'
-                            : 'text-slate-100'
-                        }`}
-                      >
-                        {prog.playerName}
-                      </span>
-                      <span className="ml-2 text-slate-400">
-                        {clubs[prog.clubId]?.shortName} · {prog.newAge} thn
-                      </span>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
-                      <span className="text-slate-400">{prog.oldOvr}</span>
-                      <span>→</span>
-                      <span className="font-bold text-slate-100">{prog.newOvr}</span>
-                      <span
-                        className={`w-8 text-right font-bold ${
-                          prog.deltaOvr > 0
-                            ? 'text-emerald-300'
-                            : prog.deltaOvr < 0
-                              ? 'text-rose-300'
-                              : 'text-slate-400'
-                        }`}
-                      >
-                        {prog.deltaOvr > 0 ? `+${prog.deltaOvr}` : prog.deltaOvr}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5">
-              <h3 className="mb-3 font-display text-sm font-bold text-slate-100">
-                Pemain Pensiun ({offseasonState.retiredPlayers.length} Liga ·{' '}
-                {gamerRetirements.length} Klub Anda)
-              </h3>
-              {offseasonState.retiredPlayers.length === 0 ? (
-                <p className="py-8 text-center text-xs text-slate-500">
-                  Tidak ada pemain yang pensiun musim ini.
-                </p>
-              ) : (
-                <div className="max-h-64 divide-y divide-slate-800/70 overflow-y-auto text-xs">
-                  {offseasonState.retiredPlayers.map((ret) => (
-                    <div
-                      key={ret.player.id}
-                      className="flex items-center justify-between gap-2 py-2"
-                    >
-                      <div className="min-w-0">
-                        <span
-                          className={`font-medium ${
-                            ret.clubId === gamerClub.id
-                              ? 'text-amber-300'
-                              : 'text-slate-100'
-                          }`}
-                        >
-                          {ret.player.name}
-                        </span>
-                        <span className="ml-2 text-slate-400">
-                          {ret.clubName}
-                        </span>
-                      </div>
-                      <span className="shrink-0 font-mono text-slate-400 tabular-nums">
-                        {ret.player.primaryPos} · OVR {ret.player.baseOvr}
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </div>
-          </div>
-
-          {/* Coach Retirements & Replacement Picker */}
-          {offseasonState.retiredCoaches &&
-            offseasonState.retiredCoaches.length > 0 && (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold text-slate-100">
-                    Pelatih Pensiun &amp; Pelatih Muda Baru (
-                    {offseasonState.retiredCoaches.length} Klub)
-                  </h3>
-                  {offseasonState.gamerCoachRetired && (
-                    <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 text-[11px] font-semibold text-amber-300">
-                      Pelatih Klub Anda Pensiun
-                    </span>
-                  )}
-                </div>
-
-                {offseasonState.gamerCoachRetired &&
-                  offseasonState.gamerCoachCandidates.length > 0 && (
-                    <div className="rounded-xl border border-emerald-500/35 bg-emerald-950/20 p-3.5 space-y-2.5">
-                      <div className="text-xs font-semibold text-emerald-300">
-                        Pelatih Anda Pensiun — Pilih Pelatih Baru (Gratis)
-                      </div>
-                      <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
-                        {offseasonState.gamerCoachCandidates.map((cand) => {
-                          const isSelected = gamerClub.coachId === cand.id;
-                          const stratName =
-                            strategies[cand.preferredTactic]?.name ??
-                            cand.preferredTactic;
-                          return (
-                            <button
-                              key={cand.id}
-                              type="button"
-                              onClick={() => onSelectReplacementCoach?.(cand.id)}
-                              className={`rounded-xl border p-3 text-left text-xs transition-colors ${
-                                isSelected
-                                  ? 'border-emerald-400 bg-emerald-500/15'
-                                  : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
-                              }`}
-                            >
-                              <div className="flex items-center justify-between gap-2">
-                                <span className="truncate font-bold text-slate-100">
-                                  {cand.name}
-                                </span>
-                                <span className="font-mono font-bold text-amber-300">
-                                  {cand.rating}
-                                </span>
-                              </div>
-                              <div className="mt-1 text-[11px] text-slate-400">
-                                {cand.nationality} · {cand.age} thn · {stratName}
-                              </div>
-                              {isSelected && (
-                                <div className="mt-1.5 text-[11px] font-semibold text-emerald-300">
-                                  ✓ Dipilih
-                                </div>
-                              )}
-                            </button>
-                          );
-                        })}
-                      </div>
-                    </div>
-                  )}
-
-                <div className="max-h-48 divide-y divide-slate-800/70 overflow-y-auto text-xs">
-                  {offseasonState.retiredCoaches.map((rc) => (
-                    <div
-                      key={rc.oldCoach.id}
-                      className="flex flex-wrap items-center justify-between gap-2 py-2"
-                    >
-                      <div className="min-w-0">
-                        <span
-                          className={`font-semibold ${
-                            rc.isGamerClub ? 'text-amber-300' : 'text-slate-200'
-                          }`}
-                        >
-                          {rc.clubName}
-                        </span>
-                        <span className="ml-2 text-slate-400">
-                          {rc.oldCoach.name} ({rc.oldCoach.age} thn) Pensiun
-                        </span>
-                      </div>
-                      <span className="text-emerald-300 font-medium">
-                        → {rc.newCoach.name} (Rating {rc.newCoach.rating})
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              </div>
-            )}
-
-          <div className="hidden justify-end sm:flex">
+          <div className="flex justify-end pt-2">
             <PrimaryCtaButton
-              label="Lanjut: Rekrut Talenta Muda"
+              label="Lanjut ke Bursa Free Agent"
               showArrow
-              onClick={onProceedToRegenDraft}
+              onClick={onProceedToMarket}
             />
           </div>
         </div>
       )}
 
-      {/* ===================================================================== */}
-      {/* LANGKAH 2: REKRUT TALENTA MUDA                                        */}
-      {/* ===================================================================== */}
-      {offseasonStage === 'REGEN_DRAFT' && (
-        <div className="space-y-5">
-          {offseasonState.gamerRookieDraftRoundsRemaining > 0 &&
-          rookieCandidates.length > 0 ? (
-            offseasonState.isOptionalRookieDraft && !joinedOptionalDraft ? (
-              <div className="mx-auto max-w-xl rounded-2xl border border-slate-800 bg-slate-900/90 p-8 text-center space-y-5">
-                <Sparkles className="mx-auto h-10 w-10 text-amber-400" />
-                <div>
-                  <h2 className="font-display text-xl font-bold text-slate-100">
-                    Draft Talenta Muda Opsional
-                  </h2>
-                  <p className="mt-2 text-sm text-slate-400 leading-relaxed">
-                    Skuad {gamerClub.name} masih lengkap ({gamerSquad.length} pemain). Anda bisa melewati tahap ini atau menukar 1 pemain lama dengan talenta muda baru.
-                  </p>
-                </div>
-                <div className="flex flex-wrap items-center justify-center gap-3">
-                  <button
-                    type="button"
-                    onClick={onSkipRookieDraft}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                  >
-                    <SkipForward className="h-4 w-4" />
-                    <span>Lewati</span>
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => setJoinedOptionalDraft(true)}
-                    className="inline-flex min-h-[44px] items-center gap-2 rounded-xl bg-emerald-500 px-5 text-xs font-bold text-slate-950 hover:bg-emerald-400"
-                  >
-                    <UserPlus className="h-4 w-4" />
-                    <span>Lihat 3 Talenta Muda</span>
-                  </button>
-                </div>
-              </div>
-            ) : (
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-5">
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div>
-                    <h2 className="font-display text-lg font-bold text-slate-100">
-                      Pilih 1 Talenta Muda ({offseasonState.gamerRookieDraftRoundsRemaining}{' '}
-                      putaran tersisa)
-                    </h2>
-                    <p className="text-xs text-slate-400">
-                      {offseasonState.isOptionalRookieDraft
-                        ? 'Pilih pemain skuad yang akan dilepas terlebih dahulu, lalu rekrut talenta muda pilihan Anda.'
-                        : `Isi kekosongan ${offseasonState.gamerRetiredCount} pemain yang pensiun.`}
-                    </p>
-                  </div>
-
-                  {offseasonState.isOptionalRookieDraft && (
-                    <button
-                      type="button"
-                      onClick={onSkipRookieDraft}
-                      className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-700"
-                    >
-                      <SkipForward className="h-3.5 w-3.5" />
-                      <span>Lewati</span>
-                    </button>
-                  )}
-                </div>
-
-                {offseasonState.isOptionalRookieDraft && (
-                  <div>
-                    <label
-                      htmlFor="replace-out-select"
-                      className="mb-1.5 block text-xs font-semibold text-amber-300"
-                    >
-                      Pemain yang Dilepas:
-                    </label>
-                    <select
-                      id="replace-out-select"
-                      value={replaceOutId}
-                      onChange={(e) => setReplaceOutId(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs text-slate-100 sm:w-96"
-                    >
-                      <option value="">-- Pilih 1 Pemain untuk Dilepas --</option>
-                      {gamerSquad.map((p) => (
-                        <option key={p.id} value={p.id}>
-                          {p.name} ({p.primaryPos} · OVR {p.baseOvr} · {p.age} thn)
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                )}
-
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
-                  {rookieCandidates.map((r) => {
-                    const disabled =
-                      offseasonState.isOptionalRookieDraft && !replaceOutId;
-                    return (
-                      <div
-                        key={r.id}
-                        className="flex flex-col justify-between rounded-2xl border border-slate-800 bg-slate-950/80 p-4 space-y-4"
-                      >
-                        <div>
-                          <div className="flex items-center justify-between">
-                            <span className="font-mono text-xs font-bold text-emerald-300">
-                              {r.primaryPos}
-                            </span>
-                            <span className="font-mono text-lg font-extrabold text-amber-300 tabular-nums">
-                              {r.baseOvr} OVR
-                            </span>
-                          </div>
-                          <h3 className="mt-2 font-display text-base font-bold text-slate-100">
-                            {r.name}
-                          </h3>
-                          <p className="text-xs text-slate-400">
-                            {r.nationality} · {r.age} tahun
-                          </p>
-                        </div>
-
-                        <button
-                          type="button"
-                          disabled={disabled}
-                          onClick={() => {
-                            onPickRookie(
-                              r.id,
-                              offseasonState.isOptionalRookieDraft
-                                ? replaceOutId
-                                : undefined
-                            );
-                            setReplaceOutId('');
-                          }}
-                          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-1.5 rounded-xl px-4 text-xs font-bold ${
-                            disabled
-                              ? 'cursor-not-allowed bg-slate-800 text-slate-500'
-                              : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                          }`}
-                        >
-                          <UserPlus className="h-4 w-4" />
-                          <span>Rekrut Pemain</span>
-                        </button>
-                      </div>
-                    );
-                  })}
-                </div>
-              </div>
-            )
-          ) : (
-            <div className="mx-auto max-w-xl rounded-2xl border border-emerald-500/40 bg-slate-900/90 p-8 text-center space-y-5">
-              <CheckCircle2 className="mx-auto h-10 w-10 text-emerald-400" />
-              <div>
-                <h2 className="font-display text-xl font-bold text-slate-100">
-                  Rekrutmen Talenta Muda Selesai
-                </h2>
-                <p className="mt-2 text-sm text-slate-400">
-                  Skuad siap. Lanjutkan ke Bursa Transfer CP untuk memperkuat tim sebelum musim baru.
-                </p>
-              </div>
-              <div className="hidden justify-center sm:flex">
-                <PrimaryCtaButton
-                  label="Lanjut: Bursa Transfer CP"
-                  showArrow
-                  onClick={onProceedToMarket}
-                />
-              </div>
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* ===================================================================== */}
-      {/* LANGKAH 3: BURSA TRANSFER CP                                          */}
-      {/* ===================================================================== */}
+      {/* LANGKAH 3: BURSA FREE AGENT & MULAI MUSIM BARU */}
       {offseasonStage === 'TRANSFER_MARKET' && (
-        <div className="space-y-5">
-          {/* Clean 2 Market Tabs (Formasi & Taktik bebas dipilih langsung di tab Taktik & Pelatih) */}
-          <div className="space-y-2">
-            <div className="grid grid-cols-2 gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-2">
-              <button
-                type="button"
-                onClick={() => setMarketTab('PLAYERS')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                  marketTab === 'PLAYERS'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <Users className="h-3.5 w-3.5" />
-                <span>Tukar Pemain</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => setMarketTab('COACHES')}
-                className={`inline-flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl px-3 text-xs font-semibold transition-colors ${
-                  marketTab === 'COACHES'
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-300 hover:bg-slate-800'
-                }`}
-              >
-                <Compass className="h-3.5 w-3.5" />
-                <span>Pelatih ({TRANSFER_CP_COSTS.COACH_BARTER} CP)</span>
-              </button>
+        <div className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/90 p-5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-base font-extrabold text-white">
+                ✍️ Bursa Free Agent Pra-Musim #{offseasonState.newSeasonNumber}
+              </h2>
+              <p className="text-xs text-slate-400">
+                Rekrut menggunakan Cap Space ({formatEuroM(capReport.availableCapSpace)}), MLE ({capReport.canUseTaxpayerMLE ? formatEuroM(cbaState.finances.mleRemaining) : 'Terkunci'}), atau Veteran Min (€0,90M).
+              </p>
             </div>
-            <p className="px-1 text-[11px] text-slate-400">
-              Formasi (3) dan Taktik (2) kini bebas dipilih langsung tanpa gacha/CP di tab{' '}
-              <strong className="text-emerald-300">Taktik &amp; Pelatih</strong>.
-            </p>
+            <button
+              type="button"
+              onClick={onStartNextSeason}
+              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+            >
+              <Play className="h-4 w-4 fill-current" />
+              <span>Mulai Pekan 1 Musim #{offseasonState.newSeasonNumber}</span>
+            </button>
           </div>
 
-          {/* Tab 1: Player Barter */}
-          {marketTab === 'PLAYERS' && (
-            <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 lg:col-span-7">
-                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-                  <h3 className="font-display text-sm font-bold text-slate-100">
-                    1. Target Pemain Klub Lain
-                  </h3>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="relative">
-                      <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
-                      <input
-                        type="text"
-                        value={playerSearch}
-                        onChange={(e) => setPlayerSearch(e.target.value)}
-                        placeholder="Cari nama / klub..."
-                        className="min-h-[38px] w-36 rounded-xl border border-slate-700 bg-slate-950 py-1 pl-8 pr-2.5 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
-                      />
+          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
+            {cbaState.freeAgentPool.map((fa) => {
+              const check = validateContractSigning({
+                roster: cbaState.roster,
+                finances: cbaState.finances,
+                offeredSalary: fa.contract.annualSalary,
+                isBirdRightsExtension: false,
+                isTwoWaySigning: fa.contract.isTwoWay,
+              });
+              return (
+                <div
+                  key={fa.id}
+                  className="flex items-center justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3"
+                >
+                  <div>
+                    <div className="text-xs font-extrabold text-white">
+                      {fa.name}{' '}
+                      <span className="text-slate-400">
+                        ({fa.position} • Usia {fa.age})
+                      </span>
                     </div>
-                    <select
-                      value={posFilter}
-                      onChange={(e) =>
-                        setPosFilter(e.target.value as 'ALL' | PositionCode)
-                      }
-                      className="min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100"
-                    >
-                      <option value="ALL">Semua Posisi</option>
-                      {ALL_POSITIONS.map((pos) => (
-                        <option key={pos} value={pos}>
-                          {pos}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      value={minOvrFilter}
-                      onChange={(e) => setMinOvrFilter(Number(e.target.value))}
-                      className="min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-slate-100"
-                    >
-                      <option value={60}>OVR ≥ 60</option>
-                      <option value={78}>OVR ≥ 78</option>
-                      <option value={82}>OVR ≥ 82 (35 CP)</option>
-                      <option value={88}>OVR ≥ 88 (50 CP)</option>
-                    </select>
+                    <div className="mt-0.5 text-[11px] text-slate-400">
+                      OVR <strong className="text-amber-300">{fa.overall}</strong>{' '}
+                      • POT{' '}
+                      <strong className="text-emerald-300">{fa.potential}</strong>{' '}
+                      • {formatEuroM(fa.contract.annualSalary)}
+                      {fa.contract.isTwoWay ? ' (Two-Way)' : ''}
+                    </div>
                   </div>
-                </div>
-
-                <div className="max-h-96 divide-y divide-slate-800/70 overflow-y-auto">
-                  {aiTransferTargets.map((p) => {
-                    const cost = getPlayerBarterCPCost(p.baseOvr);
-                    const isSelected = selectedTargetInId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelectedTargetInId(p.id)}
-                        className={`flex min-h-[52px] w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
-                          isSelected
-                            ? 'bg-emerald-500/15'
-                            : 'hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2.5">
-                          <span className="w-8 shrink-0 font-mono font-bold text-slate-400">
-                            {p.primaryPos}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-medium text-slate-100">
-                              {p.name}
-                            </div>
-                            <div className="text-[11px] text-slate-400">
-                              {clubs[p.currentClubId]?.name} · {p.age} thn
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
-                          <span className="font-bold text-slate-100">
-                            {p.baseOvr}
-                          </span>
-                          <span
-                            className={`font-bold ${
-                              cp >= cost ? 'text-amber-300' : 'text-rose-400'
-                            }`}
-                          >
-                            {cost} CP
-                          </span>
-                        </div>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 lg:col-span-5">
-                <h3 className="mb-3 font-display text-sm font-bold text-slate-100">
-                  2. Pemain Anda yang Ditukar
-                </h3>
-                <div className="max-h-72 divide-y divide-slate-800/70 overflow-y-auto">
-                  {gamerSquad.map((p) => {
-                    const isSelected = selectedGamerOutId === p.id;
-                    return (
-                      <button
-                        key={p.id}
-                        type="button"
-                        onClick={() => setSelectedGamerOutId(p.id)}
-                        className={`flex min-h-[46px] w-full items-center justify-between px-3 py-2 text-left text-xs transition-colors ${
-                          isSelected
-                            ? 'bg-amber-500/15'
-                            : 'hover:bg-slate-800/60'
-                        }`}
-                      >
-                        <div className="flex min-w-0 items-center gap-2">
-                          <span className="w-8 shrink-0 font-mono font-bold text-slate-400">
-                            {p.primaryPos}
-                          </span>
-                          <span className="truncate font-medium text-slate-100">
-                            {p.name}
-                          </span>
-                        </div>
-                        <span className="font-mono font-bold text-slate-200 tabular-nums">
-                          {p.baseOvr}
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
-
-                {selectedTargetPlayer &&
-                  selectedGamerOutId &&
-                  players[selectedGamerOutId] &&
-                  clubs[selectedTargetPlayer.currentClubId] && (() => {
-                    const evalRes = evaluatePlayerBarterApproval(
-                      players[selectedGamerOutId],
-                      selectedTargetPlayer,
-                      clubs[selectedTargetPlayer.currentClubId],
-                      players
-                    );
-                    const pct = Math.round(evalRes.probability * 100);
-                    const badgeCls =
-                      pct >= 78
-                        ? 'text-emerald-300 border-emerald-500/40 bg-emerald-500/15'
-                        : pct >= 58
-                          ? 'text-sky-300 border-sky-500/40 bg-sky-500/15'
-                          : pct >= 35
-                            ? 'text-amber-300 border-amber-500/40 bg-amber-500/15'
-                            : 'text-rose-300 border-rose-500/40 bg-rose-500/15';
-                    return (
-                      <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="text-slate-400">
-                            Peluang Persetujuan
-                          </span>
-                          <span
-                            className={`rounded-full border px-2 py-0.5 font-mono text-[11px] font-bold ${badgeCls}`}
-                          >
-                            {pct}% · {evalRes.label}
-                          </span>
-                        </div>
-                        <p className="text-[11px] text-slate-300 leading-relaxed">
-                          {evalRes.reasonHint}
-                        </p>
-                        <p className="text-[10px] text-slate-500">
-                          Jika ditolak, biaya negosiasi {TRANSFER_CP_COSTS.NEGOTIATION_REJECT_FEE} CP.
-                        </p>
-                      </div>
-                    );
-                  })()}
-
-                <div className="mt-4 border-t border-slate-800 pt-4">
                   <button
                     type="button"
-                    disabled={
-                      !selectedTargetInId ||
-                      !selectedGamerOutId ||
-                      cp < targetBarterCost
+                    disabled={!check.allowed}
+                    onClick={() =>
+                      onSignFreeAgent(
+                        fa,
+                        fa.contract.annualSalary,
+                        fa.contract.isTwoWay ? 1 : 2,
+                        fa.contract.isTwoWay
+                      )
                     }
-                    onClick={() => {
-                      onBarterPlayer(selectedGamerOutId, selectedTargetInId);
-                      setSelectedGamerOutId('');
-                      setSelectedTargetInId('');
-                    }}
-                    className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-bold transition-colors ${
-                      selectedTargetInId &&
-                      selectedGamerOutId &&
-                      cp >= targetBarterCost
-                        ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                        : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                    }`}
+                    className="min-h-[38px] rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
                   >
-                    <ArrowLeftRight className="h-4 w-4" />
-                    <span>
-                      {selectedTargetPlayer
-                        ? `Ajukan Penawaran Barter (${targetBarterCost} CP)`
-                        : 'Pilih Target & Pemain Keluar'}
-                    </span>
+                    Rekrut
                   </button>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* Tab 2: Coach Barter */}
-          {marketTab === 'COACHES' && (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 space-y-4">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-100">
-                  Tukar Pelatih ({TRANSFER_CP_COSTS.COACH_BARTER} CP)
-                </h3>
-                <p className="text-xs text-slate-400">
-                  Pelatih saat ini:{' '}
-                  <strong className="text-emerald-300">
-                    {coaches[gamerClub.coachId]?.name} (Rating{' '}
-                    {coaches[gamerClub.coachId]?.rating})
-                  </strong>
-                </p>
-              </div>
-
-              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
-                {aiCoaches.map(({ club, coach }) => {
-                  const canAfford = cp >= TRANSFER_CP_COSTS.COACH_BARTER;
-                  return (
-                    <div
-                      key={coach.id}
-                      className="flex flex-col justify-between rounded-xl border border-slate-800 bg-slate-950/70 p-4"
-                    >
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            <ClubBadge
-                              clubId={club.id}
-                              shortName={club.shortName}
-                              size="sm"
-                            />
-                            <span className="truncate text-xs text-slate-400">
-                              {club.name}
-                            </span>
-                          </div>
-                          <span className="font-mono text-sm font-bold text-amber-300 tabular-nums">
-                            {coach.rating}
-                          </span>
-                        </div>
-                        <h4 className="font-display text-sm font-bold text-slate-100">
-                          {coach.name}
-                        </h4>
-                        <p className="text-[11px] text-slate-400">
-                          Formasi:{' '}
-                          {coach.preferredFormations
-                            .map((f) => formations[f]?.name ?? f)
-                            .join(', ')}
-                        </p>
-                        <p className="text-[11px] text-slate-400">
-                          Gaya Main:{' '}
-                          {strategies[coach.preferredTactic]?.name ??
-                            coach.preferredTactic}
-                        </p>
-                      </div>
-
-                      <button
-                        type="button"
-                        disabled={!canAfford}
-                        onClick={() => onBarterCoach(coach.id)}
-                        className={`mt-4 min-h-[42px] w-full rounded-xl px-3 text-xs font-bold ${
-                          canAfford
-                            ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                            : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                        }`}
-                      >
-                        Rekrut ({TRANSFER_CP_COSTS.COACH_BARTER} CP)
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-
-          <div className="hidden justify-end pt-2 sm:flex">
-            <PrimaryCtaButton
-              label="Mulai Musim Baru"
-              icon={<Play className="h-4 w-4" />}
-              showArrow
-              variant="amber"
-              onClick={onStartNextSeason}
-            />
+              );
+            })}
           </div>
-        </div>
-      )}
-
-      {/* Sticky Mobile Bottom CTA */}
-      {(offseasonStage === 'AWARDS_REPORT' ||
-        (offseasonStage === 'REGEN_DRAFT' &&
-          offseasonState.gamerRookieDraftRoundsRemaining === 0) ||
-        offseasonStage === 'TRANSFER_MARKET') && (
-        <div className="fixed inset-x-0 bottom-0 z-30 border-t border-slate-800 bg-slate-950/95 p-3 backdrop-blur-md sm:hidden">
-          {offseasonStage === 'AWARDS_REPORT' && (
-            <PrimaryCtaButton
-              label="Lanjut: Rekrut Talenta Muda"
-              showArrow
-              fullWidth
-              onClick={onProceedToRegenDraft}
-            />
-          )}
-          {offseasonStage === 'REGEN_DRAFT' &&
-            offseasonState.gamerRookieDraftRoundsRemaining === 0 && (
-              <PrimaryCtaButton
-                label="Lanjut: Bursa Transfer CP"
-                showArrow
-                fullWidth
-                onClick={onProceedToMarket}
-              />
-            )}
-          {offseasonStage === 'TRANSFER_MARKET' && (
-            <PrimaryCtaButton
-              label="Mulai Musim Baru"
-              icon={<Play className="h-4 w-4" />}
-              showArrow
-              variant="amber"
-              fullWidth
-              onClick={onStartNextSeason}
-            />
-          )}
         </div>
       )}
     </section>

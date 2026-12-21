@@ -28,6 +28,7 @@ interface SquadRotationTabProps {
     target: { list: 'startingXI' | 'bench'; index: number }
   ) => void;
   onAutoArrangeBestXI: () => void;
+  suspendedPlayerIds?: string[];
 }
 
 type SquadFilter = 'ALL' | 'GK' | 'DEF' | 'MID' | 'ATT';
@@ -46,7 +47,16 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
   onSetViceCaptain,
   onSwapPlayers,
   onAutoArrangeBestXI,
+  suspendedPlayerIds,
 }) => {
+  const adapterSuspendedSet = useMemo(
+    () => new Set(suspendedPlayerIds ?? []),
+    [suspendedPlayerIds]
+  );
+  const getEffectiveSuspendedRemaining = (p: Player): number => {
+    const base = getPlayerSuspendedRemaining(p);
+    return base > 0 ? base : adapterSuspendedSet.has(p.id) ? 1 : 0;
+  };
   const [filter, setFilter] = useState<SquadFilter>('ALL');
   const [swapSource, setSwapSource] = useState<SwapRef | null>(null);
 
@@ -107,7 +117,7 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
     const unavailable = rows.filter(
       (r) =>
         getPlayerInjuredRemaining(r.p) > 0 ||
-        getPlayerSuspendedRemaining(r.p) > 0
+        getEffectiveSuspendedRemaining(r.p) > 0
     ).length;
     return { avgStamina, avgMorale, unavailable };
   }, [rows]);
@@ -392,7 +402,7 @@ export const SquadRotationTab: React.FC<SquadRotationTabProps> = ({
                     <td className="px-2 py-2.5">
                       {(() => {
                         const injRem = getPlayerInjuredRemaining(p);
-                        const suspRem = getPlayerSuspendedRemaining(p);
+                        const suspRem = getEffectiveSuspendedRemaining(p);
                         const isRhythmRecovering =
                           injRem === 0 &&
                           suspRem === 0 &&

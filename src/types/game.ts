@@ -3,6 +3,7 @@
 import {
   Player,
   Coach,
+  ClubPhilosophyProfile,
   Formation,
   Strategy,
   QuantumMatrix,
@@ -17,12 +18,47 @@ import {
   AiTransferLog,
   WeeklyLeagueMediaDigest,
 } from '../engine/seasonEngine';
+import type {
+  PlayerContract,
+  ClubFinancialSheet,
+} from '../engine/cbaCapAndDraftEngine';
+import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
+
+export type {
+  TacticalPosition,
+  PlayerAttributes,
+  DynastyPlayerEntity,
+  CoachEntity,
+  ClubEntity,
+} from './dynasty';
+
+export interface PlayerEntity extends Player {
+  pace: number;
+  shooting: number;
+  passing: number;
+  dribbling: number;
+  defending: number;
+  physical: number;
+  vision: number;
+  heading: number;
+  goalkeeping: number;
+  primaryPosition: PositionCode;
+  secondaryPositions: PositionCode[];
+  shirtNumber: number;
+  overall: number;
+  potential: number;
+  injuryMatchesRemaining: number;
+  yellowCardsAccumulated: number;
+  suspendedMatchesRemaining: number;
+  contract: PlayerContract;
+}
 
 export type GameScreen = 'SETUP' | 'INITIAL_DRAFT' | 'DASHBOARD' | 'OFFSEASON';
 export type DashboardTab =
   | 'LINEUP'
   | 'TACTICS'
   | 'SQUAD'
+  | 'MANAJEMEN_SKUAD'
   | 'STADIUM'
   | 'SCHEDULE'
   | 'STANDINGS'
@@ -63,17 +99,13 @@ export interface DraftTransactionLog {
 }
 
 export interface InitialDraftState {
-  stage: PreSeasonStage; // 2..5 inside INITIAL_DRAFT
-  // Stage 2: Coach Gacha (3 drawn, pick 1)
+  stage: PreSeasonStage;
   coachCandidateIds: string[];
   selectedCoachId: string | null;
-  // Stage 3: Formation Gacha (5 drawn, pick 3)
   formationCandidateIds: string[];
   selectedFormationIds: string[];
-  // Stage 4: Strategy Gacha (4 drawn, pick 2)
   strategyCandidateIds: string[];
   selectedStrategyIds: string[];
-  // Stage 5: 23-slot Player Gacha (2 clubs drawn per slot)
   unassignedGamerOriginPool: Player[];
   draftSlots: DraftSlot[];
   activeSlotIndex: number;
@@ -118,7 +150,6 @@ export interface GameState {
   screen: GameScreen;
   season: number;
   currentWeek: number; // 1..38
-  cp: number;
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
   coaches: Record<string, Coach>;
@@ -130,7 +161,6 @@ export interface GameState {
   unlockedStrategyIds: string[];
   lastWeekResults: MatchSimulationResult[];
   lastWeekMediaDigest?: WeeklyLeagueMediaDigest | null;
-  gachaClubCandidateIds: string[];
   draftState: InitialDraftState | null;
   offseasonState: OffseasonPreparationState | null;
   offseasonAwardsDisplay?: EnrichedSeasonAwards | null;
