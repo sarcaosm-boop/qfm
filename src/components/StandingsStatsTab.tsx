@@ -206,7 +206,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold text-slate-400">
                 <th className="w-16 px-3 py-2.5 text-center">#</th>
-                <th className="px-2 py-2.5">Klub</th>
+                <th className="sticky left-0 z-10 bg-slate-950 px-2 py-2.5">Klub</th>
                 <th className="w-10 px-2 py-2.5 text-right" title="Pertandingan Dimainkan">
                   MP
                 </th>
@@ -305,7 +305,11 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                         )}
                       </div>
                     </td>
-                    <td className="px-2 py-2.5">
+                    <td
+                      className={`sticky left-0 z-10 px-2 py-2.5 ${
+                        row.isGamer ? 'bg-slate-900' : 'bg-slate-900/95'
+                      }`}
+                    >
                       <div className="flex min-w-[165px] items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <ClubBadge

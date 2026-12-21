@@ -40,15 +40,29 @@ import {
   Zap,
 } from 'lucide-react';
 import {
+  ClubSetup,
+  Coach,
+  Formation,
   HeadToHeadAngle,
   LiveCommentaryEntry,
+  LiveMatchTimelineEvent,
   MatchPitchAndWeather,
   MatchSimulationResult,
+  MatchTeamContext,
   Player,
   PlayerMatchStatLine,
   RivalryDynamicTag,
+  Strategy,
   TriggeredQuantumSeasonEvent,
+  applyResimulationToMatchResult,
+  computeEffectiveInMatchStamina,
+  createLiveTimelineFromMatchResult,
+  freezeMatchSnapshotAtMinute,
+  getActivePitchPlayersAtMinute,
+  getIndonesianPositionLabel,
+  resimulateRemainingMatchSegment,
 } from '../engine/quantumEngine';
+import { MatchDualAudioEngine } from '../engine/matchDualAudioEngine';
 import {
   ClubState,
   Fixture,
@@ -76,11 +90,14 @@ import {
 } from '../utils/androidBridge';
 import {
   ClubAtmosphereState,
+  LineupSlotAssignment,
   PressConferenceOption,
   buildPostMatchMediaPackage,
   commitPostMatchCycleUpdate,
+  commitPostMatchCycleWithRoster,
   ensureClubAtmosphereState,
 } from '../engine/narrativeAdapter';
+import type { DynastyPlayerEntity } from '../types/dynasty';
 
 const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
 const MATCH_AUDIO_MODE_STORAGE_KEY = 'ecfm_match_audio_mode';
@@ -129,10 +146,22 @@ interface MatchdayBroadcastOverlayProps {
   onEnterPostMatch?: () => void;
   onEnterMediaPhase?: () => void;
   clubAtmosphere?: ClubAtmosphereState;
+  totalCapPayroll?: number;
   onCommitAtmosphere?: (
     nextAtmosphere: ClubAtmosphereState,
-    selectedOption: PressConferenceOption
+    selectedOption: PressConferenceOption,
+    nextRoster?: DynastyPlayerEntity[],
+    disciplinaryNotices?: string[]
   ) => void;
+  formations?: Record<string, Formation>;
+  strategies?: Record<string, Strategy>;
+  coaches?: Record<string, Coach>;
+  homeRoster?: DynastyPlayerEntity[];
+  awayRoster?: DynastyPlayerEntity[];
+  homeStartingXI?: LineupSlotAssignment[];
+  awayStartingXI?: LineupSlotAssignment[];
+  dualAudioEngineRef?: React.MutableRefObject<MatchDualAudioEngine | null>;
+  onApplyMidMatchIntervention?: (updatedResult: MatchSimulationResult) => void;
   onComplete: () => void;
 }
 
@@ -597,9 +626,32 @@ export const MatchdayBroadcastOverlay: React.FC<
   onEnterPostMatch,
   onEnterMediaPhase,
   clubAtmosphere,
+  totalCapPayroll,
   onCommitAtmosphere,
+  formations,
+  strategies,
+  coaches,
+  homeRoster,
+  awayRoster,
+  homeStartingXI,
+  awayStartingXI,
+  dualAudioEngineRef,
+  onApplyMidMatchIntervention,
   onComplete,
 }) => {
+  const localDualAudioRef = useRef<MatchDualAudioEngine | null>(null);
+  const getDualAudio = useCallback((): MatchDualAudioEngine => {
+    if (dualAudioEngineRef) {
+      if (!dualAudioEngineRef.current) {
+        dualAudioEngineRef.current = new MatchDualAudioEngine();
+      }
+      return dualAudioEngineRef.current;
+    }
+    if (!localDualAudioRef.current) {
+      localDualAudioRef.current = new MatchDualAudioEngine();
+    }
+    return localDualAudioRef.current;
+  }, [dualAudioEngineRef]);
   const [phase, setPhase] = useState<BroadcastPhase>('PRE_MATCH');
   const [currentEntryIndex, setCurrentEntryIndex] = useState<number>(0);
   const [typedCharCount, setTypedCharCount] = useState<number>(0);
@@ -611,12 +663,40 @@ export const MatchdayBroadcastOverlay: React.FC<
   const [selectedPressOptionId, setSelectedPressOptionId] = useState<
     PressConferenceOption['id'] | null
   >(null);
+  const [pressOptionHint, setPressOptionHint] = useState<boolean>(false);
   const [preMatchModalOpen, setPreMatchModalOpen] = useState<boolean>(false);
   const [postStatsModalOpen, setPostStatsModalOpen] = useState<boolean>(false);
   const [postRatingsModalOpen, setPostRatingsModalOpen] = useState<boolean>(false);
   const [ratingsTeamTab, setRatingsTeamTab] = useState<'HOME' | 'AWAY'>('HOME');
   const [showLiveDetails, setShowLiveDetails] = useState<boolean>(false);
   const [displaySettingsOpen, setDisplaySettingsOpen] = useState<boolean>(false);
+  const [tacticsModalOpen, setTacticsModalOpen] = useState<boolean>(false);
+  const [selectedFormationInput, setSelectedFormationInput] = useState<string>('');
+  const [selectedPhilosophyInput, setSelectedPhilosophyInput] = useState<string>('');
+  const [pendingSubOutId, setPendingSubOutId] = useState<string | null>(null);
+  const [pendingSubPairs, setPendingSubPairs] = useState<
+    Array<{ playerOutId: string; playerInId: string }>
+  >([]);
+  const [liveFormOverride, setLiveFormOverride] = useState<{
+    home?: string;
+    away?: string;
+  }>({});
+  const [livePhilOverride, setLivePhilOverride] = useState<{
+    home?: string;
+    away?: string;
+  }>({});
+  const [interventionBanner, setInterventionBanner] = useState<string | null>(null);
+  const [frozenModalState, setFrozenModalState] = useState<{
+    minute: number;
+    homeScore: number;
+    awayScore: number;
+    homeTeamContext: MatchTeamContext;
+    awayTeamContext: MatchTeamContext;
+    stoppageTimeSecondHalf: number;
+    preservedRawEntries: LiveCommentaryEntry[];
+    allTimelineEvents: ReturnType<typeof createLiveTimelineFromMatchResult>['events'];
+    userSide: 'HOME' | 'AWAY';
+  } | null>(null);
   const [matchDisplaySettings, setMatchDisplaySettings] =
     useState<MatchDisplaySettings>(() => {
       const saved = offlineSaveStorage.loadSync<Partial<MatchDisplaySettings> | null>(
@@ -722,8 +802,13 @@ export const MatchdayBroadcastOverlay: React.FC<
   const isLastEntry = safeCurrentIdx >= totalEntries - 1;
   const isLiveComplete = totalEntries === 0 || (isLastEntry && isCurrentEntryTyped);
 
-  // Reset state if matchResult ever changes
+  const matchIdentityKey = `${matchweek}_${matchResult.homeClubId}_${matchResult.awayClubId}`;
+  const lastMatchIdentityKeyRef = useRef<string>(matchIdentityKey);
+
+  // Reset state only when switching to a NEW match fixture (do NOT reset on mid-match intervention updates)
   useEffect(() => {
+    if (lastMatchIdentityKeyRef.current === matchIdentityKey) return;
+    lastMatchIdentityKeyRef.current = matchIdentityKey;
     setPhase('PRE_MATCH');
     setCurrentEntryIndex(0);
     setTypedCharCount(0);
@@ -737,11 +822,18 @@ export const MatchdayBroadcastOverlay: React.FC<
     setRatingsTeamTab('HOME');
     setShowLiveDetails(false);
     setDisplaySettingsOpen(false);
+    setTacticsModalOpen(false);
+    setPendingSubPairs([]);
+    setPendingSubOutId(null);
+    setLiveFormOverride({});
+    setLivePhilOverride({});
+    setInterventionBanner(null);
+    setFrozenModalState(null);
     isUserScrolledUpRef.current = false;
     postMatchTriggeredRef.current = false;
     lastSpokenEntryKeyRef.current = null;
     stopAllMatchAudio();
-  }, [matchResult]);
+  }, [matchIdentityKey]);
 
   // Atomically commit Matchweek N results as soon as Phase 3 (POST_MATCH) or Phase 4 opens
   useEffect(() => {
@@ -758,21 +850,47 @@ export const MatchdayBroadcastOverlay: React.FC<
   useEffect(() => {
     if (!pauseSignal) return;
     stopAllMatchAudio();
+    dualAudioEngineRef?.current?.setPlaybackState({
+      speed,
+      isPaused: true,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
+    localDualAudioRef.current?.setPlaybackState({
+      speed,
+      isPaused: true,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
     if (phase === 'LIVE_MATCH') {
       setIsPaused(true);
     }
-  }, [pauseSignal, phase]);
+  }, [pauseSignal, phase, speed, audioMode, dualAudioEngineRef]);
 
   // Stop voice and stadium ambience automatically when unmounting or leaving LIVE_MATCH phase
   useEffect(() => {
     if (phase !== 'LIVE_MATCH') {
       stopAllMatchAudio();
+      dualAudioEngineRef?.current?.setPlaybackState({
+        speed,
+        isPaused: true,
+        isMuted: audioMode === 'SENYAP',
+        enableCommentary: audioMode === 'LENGKAP',
+      });
+      localDualAudioRef.current?.setPlaybackState({
+        speed,
+        isPaused: true,
+        isMuted: audioMode === 'SENYAP',
+        enableCommentary: audioMode === 'LENGKAP',
+      });
     }
-  }, [phase]);
+  }, [phase, speed, audioMode, dualAudioEngineRef]);
 
   useEffect(() => {
     return () => {
       stopAllMatchAudio();
+      localDualAudioRef.current?.dispose();
+      localDualAudioRef.current = null;
     };
   }, []);
 
@@ -792,6 +910,11 @@ export const MatchdayBroadcastOverlay: React.FC<
         setPostRatingsModalOpen(false);
         return true;
       }
+      if (tacticsModalOpen) {
+        setTacticsModalOpen(false);
+        setPendingSubOutId(null);
+        return true;
+      }
       if (phase === 'LIVE_MATCH' && showLiveDetails) {
         setShowLiveDetails(false);
         return true;
@@ -799,6 +922,10 @@ export const MatchdayBroadcastOverlay: React.FC<
       if (phase === 'LIVE_MATCH' && !isLiveComplete && !isPaused) {
         setIsPaused(true);
         return true;
+      }
+      if (phase === 'MEDIA_SOCIAL' && !selectedPressOptionId) {
+        setPressOptionHint(true);
+        return false;
       }
       return false;
     });
@@ -810,10 +937,12 @@ export const MatchdayBroadcastOverlay: React.FC<
     preMatchModalOpen,
     postStatsModalOpen,
     postRatingsModalOpen,
+    tacticsModalOpen,
     phase,
     showLiveDetails,
     isLiveComplete,
     isPaused,
+    selectedPressOptionId,
   ]);
 
   const homeClub = clubs[matchResult.homeClubId];
@@ -1033,6 +1162,9 @@ export const MatchdayBroadcastOverlay: React.FC<
               const partnerPos = raw.animationCue.partnerPlayerId
                 ? rosterLookup[raw.animationCue.partnerPlayerId]?.primaryPos
                 : undefined;
+              const partnerShirt = raw.animationCue.partnerPlayerId
+                ? rosterLookup[raw.animationCue.partnerPlayerId]?.shirtNumber
+                : undefined;
               return {
                 animationCue: {
                   ...raw.animationCue,
@@ -1045,6 +1177,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                       playerInId: raw.animationCue.partnerPlayerId,
                       playerInName: raw.animationCue.partnerPlayerName,
                       ...(partnerPos ? { playerInPosition: partnerPos } : {}),
+                      ...(partnerShirt !== undefined
+                        ? { playerInShirtNumber: partnerShirt }
+                        : {}),
                     }
                   : {}),
               };
@@ -1080,6 +1215,7 @@ export const MatchdayBroadcastOverlay: React.FC<
           id: p?.id ?? pid,
           name: p?.name ?? `Pemain ${idx + 1}`,
           position: p?.primaryPos ?? 'CM',
+          shirtNumber: p?.shirtNumber ?? idx + 1,
           stamina: p?.stamina ?? 90,
         };
       });
@@ -1103,11 +1239,310 @@ export const MatchdayBroadcastOverlay: React.FC<
     awayShort,
     homeClub?.tacticId,
     awayClub?.tacticId,
+    homeClub?.startingXI,
+    awayClub?.startingXI,
+    preMatchPlayers,
+    players,
     matchResult.goals,
     matchResult.homeClubId,
     isLiveComplete,
     homeRedTotal,
     awayRedTotal,
+  ]);
+
+  // Daftar 15 Formasi & 10 Filosofi Bermain untuk Panel Intervensi Taktik Tengah Laga
+  const formationOptionList = useMemo<Array<{ id: string; label: string }>>(() => {
+    const entries = Object.values(formations ?? {});
+    if (entries.length > 0) {
+      return entries.map((f) => ({ id: f.id, label: f.name || f.id }));
+    }
+    return [
+      '4-3-3-attack',
+      '4-3-3-holding',
+      '4-2-3-1',
+      '4-4-2-flat',
+      '4-4-2-diamond',
+      '3-5-2',
+      '3-4-3',
+      '5-3-2',
+      '4-1-4-1',
+      '4-3-2-1',
+      '4-2-2-2',
+      '3-4-2-1',
+      '3-4-1-2',
+      '5-4-1',
+      '4-5-1',
+    ].map((id) => ({ id, label: id.toUpperCase() }));
+  }, [formations]);
+
+  const philosophyOptionList = useMemo<string[]>(() => {
+    const entries = Object.values(strategies ?? {});
+    if (entries.length > 0) {
+      return entries.map((s) => s.name);
+    }
+    return [
+      'Gegenpressing',
+      'Tiki-Taka',
+      'Counter-Attack',
+      'Wing Play',
+      'Park the Bus',
+      'Total Football',
+      'Direct Long Ball',
+      'Catenaccio',
+      'Overload Midfield',
+      'High Line & Offside Trap',
+    ];
+  }, [strategies]);
+
+  const buildLocalClubSetup = useCallback(
+    (club: ClubState | undefined, fallbackId: string, fallbackName: string): ClubSetup => {
+      const rosterLookup = preMatchPlayers ?? players ?? {};
+      const allFormList = Object.values(formations ?? {});
+      const allStratList = Object.values(strategies ?? {});
+      const coachObj =
+        (club?.coachId ? coaches?.[club.coachId] : undefined) ??
+        Object.values(coaches ?? {})[0] ??
+        ({
+          id: 'default_coach',
+          name: 'Pelatih Kepala',
+          preferredFormation: club?.formationId ?? '4-3-3-attack',
+          preferredStrategy: club?.tacticId ?? 'gegenpressing',
+          tacticalRating: 75,
+          manManagement: 75,
+          experience: 75,
+        } as unknown as Coach);
+      const formObj =
+        (club?.formationId ? formations?.[club.formationId] : undefined) ??
+        allFormList[0] ??
+        ({
+          id: club?.formationId ?? '4-3-3-attack',
+          name: club?.formationId ?? '4-3-3 Attack',
+          slots: [],
+        } as unknown as Formation);
+      const stratObj =
+        (club?.tacticId ? strategies?.[club.tacticId] : undefined) ??
+        allStratList[0] ??
+        ({
+          id: club?.tacticId ?? 'gegenpressing',
+          name: 'Gegenpressing',
+          quantumParams: { fermiTemp: 1.0 },
+        } as unknown as Strategy);
+
+      const startingXI = (club?.startingXI ?? [])
+        .map((id) => rosterLookup[id])
+        .filter((p): p is Player => Boolean(p));
+      const bench = (club?.bench ?? [])
+        .map((id) => rosterLookup[id])
+        .filter((p): p is Player => Boolean(p));
+
+      return {
+        id: club?.id ?? fallbackId,
+        name: club?.name ?? fallbackName,
+        shortName: club?.shortName ?? fallbackName.slice(0, 3).toUpperCase(),
+        coach: coachObj,
+        formation: formObj,
+        strategy: stratObj,
+        startingXI,
+        bench,
+        captainId: club?.captainId,
+        viceCaptainId: club?.viceCaptainId,
+        isGamer: Boolean(club?.isGamer),
+      };
+    },
+    [preMatchPlayers, players, formations, strategies, coaches]
+  );
+
+  const handleOpenTacticsModal = useCallback(() => {
+    stopAllMatchAudio();
+    getDualAudio().setPlaybackState({
+      speed,
+      isPaused: true,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
+    setIsPaused(true);
+    setShowLiveDetails(false);
+
+    const userSide: 'HOME' | 'AWAY' =
+      gamerClubId && matchResult.awayClubId === gamerClubId ? 'AWAY' : 'HOME';
+    const currentMin = Math.max(1, Math.min(89, latestEntry?.minute ?? 1));
+    const homeSetup = buildLocalClubSetup(homeClub, matchResult.homeClubId, homeName);
+    const awaySetup = buildLocalClubSetup(awayClub, matchResult.awayClubId, awayName);
+
+    const preservedRawEntries = liveEntries.slice(0, safeCurrentIdx + 1).map((e) => ({ ...e }));
+    const { events, homeTeamContext, awayTeamContext, stoppageTimeSecondHalf } =
+      createLiveTimelineFromMatchResult({
+        result: matchResult,
+        homeClub: homeSetup,
+        awayClub: awaySetup,
+        cutoffMinute: currentMin,
+      });
+
+    const lastRaw = preservedRawEntries[preservedRawEntries.length - 1];
+    setFrozenModalState({
+      minute: currentMin,
+      homeScore: lastRaw?.runningHomeGoals ?? 0,
+      awayScore: lastRaw?.runningAwayGoals ?? 0,
+      homeTeamContext,
+      awayTeamContext,
+      stoppageTimeSecondHalf,
+      preservedRawEntries,
+      allTimelineEvents: events,
+      userSide,
+    });
+
+    setSelectedFormationInput(
+      userSide === 'HOME'
+        ? liveFormOverride.home ?? homeClub?.formationId ?? formationOptionList[0]?.id ?? '4-3-3-attack'
+        : liveFormOverride.away ?? awayClub?.formationId ?? formationOptionList[0]?.id ?? '4-3-3-attack'
+    );
+    setSelectedPhilosophyInput(
+      userSide === 'HOME'
+        ? livePhilOverride.home ?? homeInitialPhilosophy
+        : livePhilOverride.away ?? awayInitialPhilosophy
+    );
+    setPendingSubPairs([]);
+    setPendingSubOutId(null);
+    setTacticsModalOpen(true);
+  }, [
+    gamerClubId,
+    matchResult,
+    latestEntry?.minute,
+    homeClub,
+    awayClub,
+    homeName,
+    awayName,
+    liveEntries,
+    safeCurrentIdx,
+    buildLocalClubSetup,
+    liveFormOverride,
+    livePhilOverride,
+    homeInitialPhilosophy,
+    awayInitialPhilosophy,
+    formationOptionList,
+  ]);
+
+  const handleApplyTacticalIntervention = useCallback(() => {
+    if (!frozenModalState) return;
+    const {
+      minute,
+      homeTeamContext,
+      awayTeamContext,
+      stoppageTimeSecondHalf,
+      preservedRawEntries,
+      allTimelineEvents,
+      userSide,
+    } = frozenModalState;
+
+    const homeSetup = buildLocalClubSetup(homeClub, matchResult.homeClubId, homeName);
+    const awaySetup = buildLocalClubSetup(awayClub, matchResult.awayClubId, awayName);
+    const aiSetup = userSide === 'HOME' ? awaySetup : homeSetup;
+    const aiRating =
+      (aiSetup.coach as { tacticalRating?: number; tactical?: number })
+        ?.tacticalRating ??
+      (aiSetup.coach as { tacticalRating?: number; tactical?: number })?.tactical ??
+      76;
+
+    const curHomeForm = liveFormOverride.home ?? homeClub?.formationId ?? '4-3-3-attack';
+    const curAwayForm = liveFormOverride.away ?? awayClub?.formationId ?? '4-4-2-flat';
+    const curHomePhil = livePhilOverride.home ?? homeInitialPhilosophy;
+    const curAwayPhil = livePhilOverride.away ?? awayInitialPhilosophy;
+
+    const snapshot = freezeMatchSnapshotAtMinute({
+      allCurrentEvents: allTimelineEvents,
+      currentMinute: minute,
+      homeTeamContext,
+      awayTeamContext,
+      homeFormation: curHomeForm,
+      awayFormation: curAwayForm,
+      homePhilosophy: curHomePhil,
+      awayPhilosophy: curAwayPhil,
+      stoppageTimeSecondHalf,
+      randomSeed:
+        matchweek * 997 +
+        minute * 37 +
+        homeSetup.id.length * 17 +
+        awaySetup.id.length * 13,
+    });
+
+    const resim = resimulateRemainingMatchSegment({
+      snapshot,
+      userSide,
+      intervention: {
+        currentMinute: minute,
+        newFormation: selectedFormationInput || undefined,
+        newPhilosophy: selectedPhilosophyInput || undefined,
+        substitutions: pendingSubPairs,
+      },
+      aiCoachTacticalRating: aiRating,
+    });
+
+    const updatedResult = applyResimulationToMatchResult({
+      baseResult: matchResult,
+      preservedRawEntries,
+      frozenMinute: snapshot.frozenMinute,
+      updatedEvents: resim.updatedEvents,
+      homeClub: homeSetup,
+      awayClub: awaySetup,
+      activeHomeFormation: resim.activeHomeFormation,
+      activeAwayFormation: resim.activeAwayFormation,
+      activeHomePhilosophy: resim.activeHomePhilosophy,
+      activeAwayPhilosophy: resim.activeAwayPhilosophy,
+      userSide,
+      appliedNotices: resim.appliedNotices,
+    });
+
+    setLiveFormOverride({
+      home: resim.activeHomeFormation,
+      away: resim.activeAwayFormation,
+    });
+    setLivePhilOverride({
+      home: resim.activeHomePhilosophy,
+      away: resim.activeAwayPhilosophy,
+    });
+
+    onApplyMidMatchIntervention?.(updatedResult);
+
+    // Posisikan indeks komentar langsung tepat di momen intervensi pertama (atau lanjutan setelah menit beku)
+    const nextIdx = Math.min(
+      Math.max(0, updatedResult.threePhaseBroadcast.phase2LiveMatch.entries.length - 1),
+      preservedRawEntries.length
+    );
+    setCurrentEntryIndex(nextIdx);
+    setTypedCharCount(0);
+    setTacticsModalOpen(false);
+    setPendingSubPairs([]);
+    setPendingSubOutId(null);
+    setFrozenModalState(null);
+
+    if (resim.appliedNotices.length > 0) {
+      setInterventionBanner(resim.appliedNotices[0]);
+      window.setTimeout(() => setInterventionBanner(null), 4200);
+    } else {
+      setInterventionBanner(
+        `Taktik menit ${minute}' diperbarui — simulasi dilanjutkan.`
+      );
+      window.setTimeout(() => setInterventionBanner(null), 3200);
+    }
+
+    setIsPaused(false);
+  }, [
+    frozenModalState,
+    buildLocalClubSetup,
+    homeClub,
+    awayClub,
+    matchResult,
+    homeName,
+    awayName,
+    liveFormOverride,
+    livePhilOverride,
+    homeInitialPhilosophy,
+    awayInitialPhilosophy,
+    matchweek,
+    selectedFormationInput,
+    selectedPhilosophyInput,
+    pendingSubPairs,
+    onApplyMidMatchIntervention,
   ]);
 
   // Compute estimated xG and Open-Play vs Set-Piece breakdown from real match stats & goal types
@@ -1294,6 +1729,9 @@ export const MatchdayBroadcastOverlay: React.FC<
         'Permainan Seimbang',
       isDerby: Boolean(matchResult.rivalry?.isRivalry),
       isGiantKilling: oppAvgOvr - userAvgOvr >= 3.5,
+      totalCapPayroll,
+      matchweek,
+      previousHeadline: safeAtmosphere.lastMediaHeadline,
       timelineEvents,
       motmName: matchResult.motmPlayerName,
       motmRating: matchResult.motmRating,
@@ -1301,6 +1739,9 @@ export const MatchdayBroadcastOverlay: React.FC<
   }, [
     liveEntries,
     matchResult,
+    matchweek,
+    totalCapPayroll,
+    safeAtmosphere.lastMediaHeadline,
     isUserHome,
     userClubObj?.name,
     oppClubObj?.name,
@@ -1316,33 +1757,111 @@ export const MatchdayBroadcastOverlay: React.FC<
     [postMatchMediaPackage.options, selectedPressOptionId]
   );
 
-  const handleFinishMatchdayWithAtmosphere = () => {
-    if (onCommitAtmosphere) {
-      const userGoals = isUserHome
-        ? matchResult.homeGoals
-        : matchResult.awayGoals;
-      const oppGoals = isUserHome
-        ? matchResult.awayGoals
-        : matchResult.homeGoals;
-      const matchOutcome: 'W' | 'D' | 'L' =
-        userGoals > oppGoals ? 'W' : userGoals < oppGoals ? 'L' : 'D';
-      const newRedCardPlayerIds = (matchResult.events ?? [])
-        .filter(
-          (e) => e.type === 'RED_CARD' && e.teamId === userClubIdForMedia
-        )
-        .map((e) => e.playerId);
-      const optionToCommit =
-        selectedPressOption ??
-        postMatchMediaPackage.options.find((o) => o.id === 'RENDAH_HATI') ??
-        postMatchMediaPackage.options[0];
-      const nextAtmosphere = commitPostMatchCycleUpdate({
+  const pressCommitPreview = useMemo(() => {
+    const userGoals = isUserHome
+      ? matchResult.homeGoals
+      : matchResult.awayGoals;
+    const oppGoals = isUserHome
+      ? matchResult.awayGoals
+      : matchResult.homeGoals;
+    const matchOutcome: 'W' | 'D' | 'L' =
+      userGoals > oppGoals ? 'W' : userGoals < oppGoals ? 'L' : 'D';
+    const userEvents = (matchResult.events ?? []).filter(
+      (e) => e.teamId === userClubIdForMedia
+    );
+    const newRedCardPlayerIds = userEvents
+      .filter((e) => e.type === 'RED_CARD')
+      .map((e) => e.playerId);
+    const newYellowCardPlayerIds = userEvents
+      .filter((e) => e.type === 'YELLOW_CARD')
+      .map((e) => e.playerId);
+
+    const participatedSet = new Set<string>();
+    const userEvaluatedXI = isUserHome
+      ? matchResult.homeEvaluatedXI
+      : matchResult.awayEvaluatedXI;
+    for (const s of userEvaluatedXI ?? []) {
+      if (s.player?.id) participatedSet.add(s.player.id);
+    }
+    for (const [pid, mins] of Object.entries(
+      matchResult.playerMinutesPlayed ?? {}
+    )) {
+      if (mins > 0) participatedSet.add(pid);
+    }
+    for (const sub of matchResult.substitutions ?? []) {
+      if (sub.teamId === userClubIdForMedia && sub.playerInId) {
+        participatedSet.add(sub.playerInId);
+      }
+    }
+
+    const userRoster = isUserHome ? homeRoster : awayRoster;
+    const optionForCalc =
+      selectedPressOption ??
+      postMatchMediaPackage.options.find((o) => o.id === 'RENDAH_HATI') ??
+      postMatchMediaPackage.options[0];
+
+    if (userRoster && userRoster.length > 0) {
+      const preMatchRoster = userRoster.map((dp) => {
+        const pre = preMatchPlayers?.[dp.id];
+        if (!pre) return dp;
+        return {
+          ...dp,
+          suspendedMatchesRemaining:
+            pre.suspendedMatchesRemaining ?? pre.suspendedWeeks ?? 0,
+          yellowCardsAccumulated:
+            pre.yellowCardsAccumulated ?? pre.yellowCards ?? 0,
+        };
+      });
+      return commitPostMatchCycleWithRoster({
         currentAtmosphere: safeAtmosphere,
         mediaPackage: postMatchMediaPackage,
-        selectedOption: optionToCommit,
+        selectedOption: optionForCalc,
         matchOutcome,
+        roster: preMatchRoster,
+        participatedPlayerIds: Array.from(participatedSet),
         newRedCardPlayerIds,
+        newYellowCardPlayerIds,
       });
-      onCommitAtmosphere(nextAtmosphere, optionToCommit);
+    }
+
+    const nextAtmosphere = commitPostMatchCycleUpdate({
+      currentAtmosphere: safeAtmosphere,
+      mediaPackage: postMatchMediaPackage,
+      selectedOption: optionForCalc,
+      matchOutcome,
+      newRedCardPlayerIds,
+    });
+    return {
+      nextAtmosphere,
+      nextRoster: [] as DynastyPlayerEntity[],
+      disciplinaryNotices: [] as string[],
+    };
+  }, [
+    isUserHome,
+    homeRoster,
+    awayRoster,
+    preMatchPlayers,
+    matchResult,
+    userClubIdForMedia,
+    safeAtmosphere,
+    postMatchMediaPackage,
+    selectedPressOption,
+  ]);
+
+  const handleFinishMatchdayWithAtmosphere = () => {
+    if (!selectedPressOption) {
+      setPressOptionHint(true);
+      return;
+    }
+    if (onCommitAtmosphere) {
+      onCommitAtmosphere(
+        pressCommitPreview.nextAtmosphere,
+        selectedPressOption,
+        pressCommitPreview.nextRoster.length > 0
+          ? pressCommitPreview.nextRoster
+          : undefined,
+        pressCommitPreview.disciplinaryNotices
+      );
     }
     onComplete();
   };
@@ -1677,14 +2196,14 @@ export const MatchdayBroadcastOverlay: React.FC<
   const isDerbyFixture = Boolean(matchResult.rivalry?.isRivalry);
 
   const handleStartLive = () => {
-    stadiumAudioEngine.unlockAudioContext();
-    if (audioMode !== 'SENYAP') {
-      stadiumAudioEngine.startStadiumAmbience(
-        matchFanaticism,
-        isDerbyFixture,
-        speed
-      );
-    }
+    const engine = getDualAudio();
+    engine.unlockFromUserGesture();
+    engine.setPlaybackState({
+      speed,
+      isPaused: false,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
     lastSpokenEntryKeyRef.current = null;
     setCurrentEntryIndex(0);
     setTypedCharCount(0);
@@ -1702,6 +2221,12 @@ export const MatchdayBroadcastOverlay: React.FC<
 
   const handleSkipToFulltime = () => {
     stopAllMatchAudio();
+    getDualAudio().setPlaybackState({
+      speed,
+      isPaused: true,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
     const lastIdx = Math.max(0, totalEntries - 1);
     const lastTextLen = liveEntries[lastIdx]?.commentary.length ?? 0;
     lastSpokenEntryKeyRef.current = `${lastIdx}-${liveEntries[lastIdx]?.minute ?? ''}-${liveEntries[lastIdx]?.eventType ?? ''}`;
@@ -1715,21 +2240,27 @@ export const MatchdayBroadcastOverlay: React.FC<
 
   const handleSetAudioMode = (next: MatchAudioMode) => {
     updateMatchDisplaySettings({ audioMode: next });
+    const engine = getDualAudio();
+    engine.unlockFromUserGesture();
 
     if (next === 'SENYAP') {
       stopAllMatchAudio();
+      engine.setPlaybackState({
+        speed,
+        isPaused: true,
+        isMuted: true,
+        enableCommentary: false,
+      });
     } else {
-      stadiumAudioEngine.unlockAudioContext();
       if (next === 'SUPORTER_SAJA') {
         stopEnglishCommentaryVoice();
       }
-      if (phase === 'LIVE_MATCH' && !isPaused && !isLiveComplete) {
-        stadiumAudioEngine.startStadiumAmbience(
-          matchFanaticism,
-          isDerbyFixture,
-          speed
-        );
-      }
+      engine.setPlaybackState({
+        speed,
+        isPaused: phase !== 'LIVE_MATCH' || isPaused || isLiveComplete,
+        isMuted: false,
+        enableCommentary: next === 'LENGKAP',
+      });
     }
   };
 
@@ -1744,52 +2275,36 @@ export const MatchdayBroadcastOverlay: React.FC<
   };
 
   const handleChangeSpeed = (nextSpeed: PlaybackSpeed) => {
+    const engine = getDualAudio();
+    engine.unlockFromUserGesture();
+    engine.setPlaybackState({
+      speed: nextSpeed,
+      isPaused: phase !== 'LIVE_MATCH' || isLiveComplete,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
     setSpeed(nextSpeed);
     setIsPaused(false);
     setShowLiveDetails(false);
     if (nextSpeed >= 2) {
       stopEnglishCommentaryVoice();
     }
-    if (audioMode !== 'SENYAP' && phase === 'LIVE_MATCH' && !isLiveComplete) {
-      stadiumAudioEngine.unlockAudioContext();
-      stadiumAudioEngine.startStadiumAmbience(
-        matchFanaticism,
-        isDerbyFixture,
-        nextSpeed
-      );
-    }
   };
 
-  // Start/stop continuous stadium ambience & male chants synced to live match state and speed
+  // Sinkronkan status audio ganda (1x komentator TTS vs 2x/3x atmosfer stadion SFX)
   useEffect(() => {
-    if (
-      phase === 'LIVE_MATCH' &&
-      !isPaused &&
-      audioMode !== 'SENYAP' &&
-      !isLiveComplete
-    ) {
-      stadiumAudioEngine.startStadiumAmbience(
-        matchFanaticism,
-        isDerbyFixture,
-        speed
-      );
-      if (speed >= 2 || audioMode === 'SUPORTER_SAJA') {
-        stopEnglishCommentaryVoice();
-      }
-    } else {
-      stadiumAudioEngine.stopAmbience();
-    }
-  }, [
-    phase,
-    isPaused,
-    audioMode,
-    isLiveComplete,
-    matchFanaticism,
-    isDerbyFixture,
-    speed,
-  ]);
+    const engine = getDualAudio();
+    const shouldPauseAudio =
+      phase !== 'LIVE_MATCH' || isPaused || isLiveComplete;
+    engine.setPlaybackState({
+      speed,
+      isPaused: shouldPauseAudio,
+      isMuted: audioMode === 'SENYAP',
+      enableCommentary: audioMode === 'LENGKAP',
+    });
+  }, [phase, isPaused, audioMode, isLiveComplete, speed, getDualAudio]);
 
-  // Trigger centralized speed-aware audio per revealed live event
+  // Teruskan setiap kejadian baru ke MatchDualAudioEngine
   useEffect(() => {
     if (phase !== 'LIVE_MATCH' || isPaused || audioMode === 'SENYAP') {
       return;
@@ -1802,16 +2317,60 @@ export const MatchdayBroadcastOverlay: React.FC<
     if (lastSpokenEntryKeyRef.current === entryKey) return;
     lastSpokenEntryKeyRef.current = entryKey;
 
-    processMatchEventAudio({
-      eventType: pitchEv?.kind ?? 'FLOW',
-      voiceCueEn: entry.voiceCueEn,
-      voiceEmotion: entry.voiceEmotion ?? 'CALM_FLOW',
-      playbackSpeed: speed,
-      audioMode,
+    const kind = pitchEv?.kind ?? 'FLOW';
+    let timelineType: LiveMatchTimelineEvent['type'] = 'TACTICAL_SHIFT';
+    if (kind === 'GOAL_SET_PIECE') timelineType = 'GOAL_SET_PIECE';
+    else if (kind === 'GOAL_OPEN_PLAY' || entry.eventType === 'GOAL') {
+      timelineType = 'GOAL';
+    } else if (kind === 'BIG_CHANCE_SAVED' || entry.eventType === 'GREAT_SAVE') {
+      timelineType = 'SHOT_SAVED';
+    } else if (
+      kind === 'BIG_CHANCE_MISSED' ||
+      kind === 'WOODWORK' ||
+      entry.eventType === 'BIG_CHANCE_MISSED' ||
+      entry.eventType === 'WOODWORK'
+    ) {
+      timelineType = 'SHOT_OFF_TARGET';
+    } else if (kind === 'RED_CARD') {
+      timelineType = 'RED_CARD';
+    } else if (kind === 'YELLOW_CARD') {
+      timelineType = 'YELLOW_CARD';
+    } else if (
+      kind === 'TACTICAL_SUB' ||
+      kind === 'INJURY_SUB' ||
+      entry.eventType === 'SUBSTITUTION'
+    ) {
+      timelineType = 'SUBSTITUTION';
+    } else if (kind === 'HALFTIME' || entry.eventType === 'HALFTIME') {
+      timelineType = 'HALF_TIME';
+    } else if (kind === 'FULLTIME' || entry.eventType === 'FULLTIME') {
+      timelineType = 'FULL_TIME';
+    }
+
+    const dualEvent: LiveMatchTimelineEvent = {
+      id: entryKey,
       minute: entry.minute,
-      scoreDiff: entry.runningHomeGoals - entry.runningAwayGoals,
-    });
-  }, [phase, isPaused, audioMode, speed, visibleEntries, latestPitchEvent]);
+      side: pitchEv?.side === 'AWAY' ? 'AWAY' : 'HOME',
+      type: timelineType,
+      primaryPlayerId: pitchEv?.animationCue?.actorPlayerId,
+      primaryPlayerName: pitchEv?.animationCue?.actorPlayerName,
+      secondaryPlayerId: pitchEv?.animationCue?.partnerPlayerId,
+      secondaryPlayerName: pitchEv?.animationCue?.partnerPlayerName,
+      commentaryText: `${entry.headline ? `${entry.headline}. ` : ''}${entry.commentary}`,
+      homeScoreAfter: entry.runningHomeGoals,
+      awayScoreAfter: entry.runningAwayGoals,
+    };
+
+    getDualAudio().handleMatchEvent(dualEvent);
+  }, [
+    phase,
+    isPaused,
+    audioMode,
+    speed,
+    visibleEntries,
+    latestPitchEvent,
+    getDualAudio,
+  ]);
 
   const steps: Array<{ id: BroadcastPhase; num: number; label: string }> = [
     { id: 'PRE_MATCH', num: 1, label: 'Pra-Pertandingan' },
@@ -2402,8 +2961,8 @@ export const MatchdayBroadcastOverlay: React.FC<
               <button
                 type="button"
                 onClick={handleCycleAudioMode}
-                title="Ubah mode audio: Komentator + Suporter, Suporter Saja, atau Senyap"
-                className={`inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-sans text-[11px] font-bold transition-colors ${
+                title="Ubah mode audio: Suara Komentator + Stadion, Suporter Saja, atau Bisu"
+                className={`inline-flex min-h-[44px] shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 font-sans text-[11px] font-bold transition-colors ${
                   audioMode === 'LENGKAP'
                     ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                     : audioMode === 'SUPORTER_SAJA'
@@ -2413,10 +2972,10 @@ export const MatchdayBroadcastOverlay: React.FC<
               >
                 <span className="hidden sm:inline">
                   {audioMode === 'LENGKAP'
-                    ? '🔊 Lengkap'
+                    ? '🔊 Suara'
                     : audioMode === 'SUPORTER_SAJA'
                       ? '🥁 Suporter'
-                      : '🔇 Senyap'}
+                      : '🔇 Bisu'}
                 </span>
                 <span className="sm:hidden">
                   {audioMode === 'LENGKAP'
@@ -2532,13 +3091,21 @@ export const MatchdayBroadcastOverlay: React.FC<
               <ClassicMatchPitch2D
                 homeClubName={homeName}
                 awayClubName={awayName}
-                homeFormation={homeClub?.formationId ?? '4-3-3'}
-                awayFormation={awayClub?.formationId ?? '4-4-2'}
-                homePhilosophy={homeInitialPhilosophy}
-                awayPhilosophy={awayInitialPhilosophy}
+                homeFormation={
+                  liveFormOverride.home ?? homeClub?.formationId ?? '4-3-3'
+                }
+                awayFormation={
+                  liveFormOverride.away ?? awayClub?.formationId ?? '4-4-2'
+                }
+                homePhilosophy={livePhilOverride.home ?? homeInitialPhilosophy}
+                awayPhilosophy={livePhilOverride.away ?? awayInitialPhilosophy}
                 homePossession={liveCoreStats.homePoss}
                 homeRedCards={liveRedCards.home}
                 awayRedCards={liveRedCards.away}
+                homeRoster={homeRoster}
+                awayRoster={awayRoster}
+                homeStartingXI={homeStartingXI}
+                awayStartingXI={awayStartingXI}
                 homeLineup={homePitchLineup}
                 awayLineup={awayPitchLineup}
                 latestEvent={latestPitchEvent}
@@ -2768,17 +3335,23 @@ export const MatchdayBroadcastOverlay: React.FC<
                   type="button"
                   onClick={() => {
                     const next = !isPaused;
+                    const engine = getDualAudio();
+                    engine.unlockFromUserGesture();
                     if (next) {
                       stopAllMatchAudio();
+                      engine.setPlaybackState({
+                        speed,
+                        isPaused: true,
+                        isMuted: audioMode === 'SENYAP',
+                        enableCommentary: audioMode === 'LENGKAP',
+                      });
                     } else {
-                      stadiumAudioEngine.unlockAudioContext();
-                      if (audioMode !== 'SENYAP' && !isLiveComplete) {
-                        stadiumAudioEngine.startStadiumAmbience(
-                          matchFanaticism,
-                          isDerbyFixture,
-                          speed
-                        );
-                      }
+                      engine.setPlaybackState({
+                        speed,
+                        isPaused: false,
+                        isMuted: audioMode === 'SENYAP',
+                        enableCommentary: audioMode === 'LENGKAP',
+                      });
                       setShowLiveDetails(false);
                     }
                     setIsPaused(next);
@@ -2839,15 +3412,28 @@ export const MatchdayBroadcastOverlay: React.FC<
                 </div>
               </div>
 
-              <button
-                type="button"
-                onClick={handleSkipToFulltime}
-                className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
-              >
-                <SkipForward className="h-4 w-4 shrink-0" />
-                <span className="hidden sm:inline">Langsung Hasil Akhir</span>
-                <span className="sm:hidden">Hasil Akhir</span>
-              </button>
+              <div className="flex flex-wrap items-center gap-2">
+                {!isLiveComplete && (latestEntry?.minute ?? 1) < 90 && (
+                  <button
+                    type="button"
+                    onClick={handleOpenTacticsModal}
+                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-400/60 bg-indigo-500/20 px-3 text-xs font-extrabold text-indigo-100 transition-colors hover:bg-indigo-500/30"
+                  >
+                    <Users className="h-4 w-4 text-indigo-300" />
+                    <span>Jeda &amp; Taktik</span>
+                  </button>
+                )}
+
+                <button
+                  type="button"
+                  onClick={handleSkipToFulltime}
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                >
+                  <SkipForward className="h-4 w-4 shrink-0" />
+                  <span className="hidden sm:inline">Langsung Hasil Akhir</span>
+                  <span className="sm:hidden">Hasil Akhir</span>
+                </button>
+              </div>
             </div>
           )}
         </footer>
@@ -3049,6 +3635,377 @@ export const MatchdayBroadcastOverlay: React.FC<
                   className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25"
                 >
                   <span>🔊 Tes Audio</span>
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Banner Konfirmasi Intervensi Taktik Tengah Laga */}
+        {interventionBanner && (
+          <div className="pointer-events-none fixed left-1/2 top-20 z-50 -translate-x-1/2 rounded-xl border border-emerald-400/60 bg-slate-900/95 px-4 py-2 text-xs font-bold text-emerald-200 shadow-2xl backdrop-blur">
+            {interventionBanner}
+          </div>
+        )}
+
+        {/* Panel Intervensi Taktik Tengah Laga */}
+        {tacticsModalOpen && frozenModalState && (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/80 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={() => {
+              setTacticsModalOpen(false);
+              setPendingSubOutId(null);
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Taktik & Pergantian Tengah Laga"
+              className="flex max-h-[92vh] w-full max-w-3xl flex-col overflow-hidden rounded-t-3xl border border-slate-700 bg-slate-900 shadow-2xl sm:rounded-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              {/* Header */}
+              <div className="flex shrink-0 items-center justify-between gap-3 border-b border-slate-800 bg-slate-950/90 px-4 py-3.5 sm:px-5">
+                <div className="min-w-0">
+                  <h2 className="font-display text-base font-extrabold text-white sm:text-lg">
+                    Taktik Tengah Laga · Menit {frozenModalState.minute}&apos;
+                  </h2>
+                  <p className="text-xs text-slate-400">
+                    {homeName}{' '}
+                    <strong className="font-mono text-white">
+                      {frozenModalState.homeScore}-{frozenModalState.awayScore}
+                    </strong>{' '}
+                    {awayName}
+                  </p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <span className="inline-flex items-center rounded-full border border-emerald-400/50 bg-emerald-500/15 px-3 py-1 text-[11px] font-extrabold text-emerald-200">
+                    Sisa Pergantian:{' '}
+                    {Math.max(
+                      0,
+                      5 -
+                        (frozenModalState.userSide === 'HOME'
+                          ? frozenModalState.homeTeamContext.subsUsed
+                          : frozenModalState.awayTeamContext.subsUsed) -
+                        pendingSubPairs.length
+                    )}
+                    /5
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setTacticsModalOpen(false);
+                      setPendingSubOutId(null);
+                    }}
+                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                    aria-label="Tutup Panel Taktik"
+                  >
+                    <X className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
+
+              {/* Body */}
+              <div className="flex-1 space-y-5 overflow-y-auto p-4 sm:p-5">
+                {/* Formasi (15) & Filosofi (10) */}
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <label className="space-y-1.5">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                      Formasi Aktif (15 Pilihan)
+                    </span>
+                    <select
+                      value={selectedFormationInput}
+                      onChange={(e) => setSelectedFormationInput(e.target.value)}
+                      className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                      {formationOptionList.map((f) => (
+                        <option key={f.id} value={f.id}>
+                          {f.label}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="space-y-1.5">
+                    <span className="text-[11px] font-extrabold uppercase tracking-wider text-slate-300">
+                      Filosofi Bermain (10 Pilihan)
+                    </span>
+                    <select
+                      value={selectedPhilosophyInput}
+                      onChange={(e) => setSelectedPhilosophyInput(e.target.value)}
+                      className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                    >
+                      {philosophyOptionList.map((p) => (
+                        <option key={p} value={p}>
+                          {p}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                {/* Daftar Antrean Pergantian */}
+                {pendingSubPairs.length > 0 && (
+                  <div className="space-y-2 rounded-xl border border-indigo-500/40 bg-indigo-500/10 p-3">
+                    <div className="text-[11px] font-extrabold uppercase tracking-wider text-indigo-200">
+                      Antrean Pergantian ({pendingSubPairs.length})
+                    </div>
+                    <div className="space-y-1.5">
+                      {pendingSubPairs.map((pair, idx) => {
+                        const userCtx =
+                          frozenModalState.userSide === 'HOME'
+                            ? frozenModalState.homeTeamContext
+                            : frozenModalState.awayTeamContext;
+                        const pOut = userCtx.participants.find(
+                          (pt) => pt.player.id === pair.playerOutId
+                        );
+                        const pIn = userCtx.participants.find(
+                          (pt) => pt.player.id === pair.playerInId
+                        );
+                        return (
+                          <div
+                            key={`${pair.playerOutId}_${pair.playerInId}`}
+                            className="flex items-center justify-between gap-2 rounded-lg bg-slate-950/70 px-3 py-2 text-xs"
+                          >
+                            <span className="min-w-0 truncate text-slate-200">
+                              <span className="font-bold text-rose-300">
+                                {pOut?.player.name ?? 'Keluar'}
+                              </span>{' '}
+                              →{' '}
+                              <span className="font-bold text-emerald-300">
+                                {pIn?.player.name ?? 'Masuk'}
+                              </span>
+                            </span>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setPendingSubPairs((prev) =>
+                                  prev.filter((_, i) => i !== idx)
+                                )
+                              }
+                              className="shrink-0 text-[11px] font-bold text-amber-300 hover:underline"
+                            >
+                              Batal
+                            </button>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                {/* 11 Pemain Aktif + 7 Cadangan */}
+                {(() => {
+                  const userCtx =
+                    frozenModalState.userSide === 'HOME'
+                      ? frozenModalState.homeTeamContext
+                      : frozenModalState.awayTeamContext;
+                  const activeOnPitch = getActivePitchPlayersAtMinute(
+                    userCtx,
+                    frozenModalState.minute
+                  );
+                  const benchAvailable = userCtx.participants
+                    .filter(
+                      (pt) =>
+                        pt.enteredMinute < 0 &&
+                        !pendingSubPairs.some(
+                          (pair) => pair.playerInId === pt.player.id
+                        )
+                    )
+                    .slice(0, 7);
+                  const subsRemaining = Math.max(
+                    0,
+                    5 - userCtx.subsUsed - pendingSubPairs.length
+                  );
+                  const activePhil = selectedPhilosophyInput || 'Balanced';
+
+                  return (
+                    <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between">
+                          <h3 className="text-xs font-extrabold uppercase tracking-wider text-emerald-300">
+                            Pemain Aktif di Lapangan ({activeOnPitch.length})
+                          </h3>
+                          {pendingSubOutId && (
+                            <span className="text-[10px] font-bold text-amber-300">
+                              Pilih pemain cadangan →
+                            </span>
+                          )}
+                        </div>
+                        <div className="space-y-1.5">
+                          {activeOnPitch.map((pt) => {
+                            const stamina = computeEffectiveInMatchStamina({
+                              baseStamina: pt.player.stamina,
+                              age: pt.player.age,
+                              enteredMinute: pt.enteredMinute,
+                              currentMinute: frozenModalState.minute,
+                              philosophy: activePhil,
+                            });
+                            const queuedOut = pendingSubPairs.some(
+                              (pair) => pair.playerOutId === pt.player.id
+                            );
+                            const isSelectedOut = pendingSubOutId === pt.player.id;
+                            const staminaColor =
+                              stamina >= 65
+                                ? 'bg-emerald-500'
+                                : stamina >= 45
+                                  ? 'bg-amber-400'
+                                  : 'bg-rose-500';
+                            const shirt =
+                              (preMatchPlayers ?? players)?.[pt.player.id]?.shirtNumber ??
+                              pt.player.shirtNumber ??
+                              pt.slotIndex + 1;
+                            const roleLabel = getIndonesianPositionLabel(
+                              pt.assignedPosition
+                            );
+
+                            return (
+                              <button
+                                key={pt.player.id}
+                                type="button"
+                                disabled={queuedOut || subsRemaining <= 0}
+                                onClick={() =>
+                                  setPendingSubOutId((prev) =>
+                                    prev === pt.player.id ? null : pt.player.id
+                                  )
+                                }
+                                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                                  isSelectedOut
+                                    ? 'border-amber-400 bg-amber-500/20'
+                                    : queuedOut
+                                      ? 'border-slate-800 bg-slate-950/40 opacity-50'
+                                      : 'border-slate-800 bg-slate-950 hover:border-slate-600'
+                                }`}
+                              >
+                                <div className="min-w-0 flex-1">
+                                  <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                                    <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-slate-800 px-1 font-mono text-[10px] text-slate-200">
+                                      #{shirt}
+                                    </span>
+                                    <span className="truncate">{pt.player.name}</span>
+                                  </div>
+                                  <div className="mt-0.5 text-[10px] text-slate-400">
+                                    {roleLabel} · OVR {pt.player.overall}
+                                    {stamina < 45 && (
+                                      <span className="ml-1.5 font-bold text-rose-400">
+                                        Kelelahan
+                                      </span>
+                                    )}
+                                  </div>
+                                </div>
+                                <div className="w-20 shrink-0 space-y-1">
+                                  <div className="flex justify-between font-mono text-[10px] font-bold">
+                                    <span className="text-slate-400">Stm</span>
+                                    <span
+                                      className={
+                                        stamina >= 65
+                                          ? 'text-emerald-300'
+                                          : stamina >= 45
+                                            ? 'text-amber-300'
+                                            : 'text-rose-400'
+                                      }
+                                    >
+                                      {stamina}%
+                                    </span>
+                                  </div>
+                                  <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                    <div
+                                      className={`h-full rounded-full ${staminaColor}`}
+                                      style={{ width: `${stamina}%` }}
+                                    />
+                                  </div>
+                                </div>
+                              </button>
+                            );
+                          })}
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        <h3 className="text-xs font-extrabold uppercase tracking-wider text-sky-300">
+                          Bangku Cadangan ({benchAvailable.length})
+                        </h3>
+                        <div className="space-y-1.5">
+                          {benchAvailable.length === 0 ? (
+                            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+                              Seluruh pemain cadangan telah dimasukkan.
+                            </div>
+                          ) : (
+                            benchAvailable.map((pt) => {
+                              const shirt =
+                                (preMatchPlayers ?? players)?.[pt.player.id]
+                                  ?.shirtNumber ??
+                                pt.player.shirtNumber ??
+                                pt.slotIndex + 1;
+                              const roleLabel = getIndonesianPositionLabel(
+                                pt.player.primaryPosition
+                              );
+                              const canSelect = Boolean(pendingSubOutId && subsRemaining > 0);
+                              return (
+                                <button
+                                  key={pt.player.id}
+                                  type="button"
+                                  disabled={!canSelect}
+                                  onClick={() => {
+                                    if (!pendingSubOutId || subsRemaining <= 0) return;
+                                    setPendingSubPairs((prev) => [
+                                      ...prev,
+                                      {
+                                        playerOutId: pendingSubOutId,
+                                        playerInId: pt.player.id,
+                                      },
+                                    ]);
+                                    setPendingSubOutId(null);
+                                  }}
+                                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                                    canSelect
+                                      ? 'border-sky-500/60 bg-sky-500/15 hover:bg-sky-500/25'
+                                      : 'border-slate-800 bg-slate-950/70 opacity-75'
+                                  }`}
+                                >
+                                  <div className="min-w-0 flex-1">
+                                    <div className="flex items-center gap-1.5 text-xs font-bold text-white">
+                                      <span className="inline-flex h-5 min-w-[20px] items-center justify-center rounded bg-slate-800 px-1 font-mono text-[10px] text-sky-200">
+                                        #{shirt}
+                                      </span>
+                                      <span className="truncate">{pt.player.name}</span>
+                                    </div>
+                                    <div className="mt-0.5 text-[10px] text-slate-400">
+                                      {roleLabel} · OVR {pt.player.overall}
+                                    </div>
+                                  </div>
+                                  <span className="shrink-0 rounded-lg bg-emerald-500/15 px-2 py-1 text-[10px] font-extrabold text-emerald-300">
+                                    Segar {pt.player.stamina}%
+                                  </span>
+                                </button>
+                              );
+                            })
+                          )}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {/* Footer Actions */}
+              <div className="flex shrink-0 items-center justify-between gap-3 border-t border-slate-800 bg-slate-950/90 px-4 py-3 sm:px-5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setTacticsModalOpen(false);
+                    setPendingSubOutId(null);
+                  }}
+                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:bg-slate-800"
+                >
+                  Kembali
+                </button>
+                <button
+                  type="button"
+                  onClick={handleApplyTacticalIntervention}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 sm:flex-initial"
+                >
+                  <Play className="h-4 w-4" />
+                  <span>Terapkan &amp; Lanjutkan Laga</span>
                 </button>
               </div>
             </div>
@@ -4794,8 +5751,8 @@ export const MatchdayBroadcastOverlay: React.FC<
                 aria-label="Konferensi Pers Pasca Laga"
                 className="rounded-2xl border border-emerald-500/30 bg-slate-900/95 p-4 shadow-xl sm:p-5"
               >
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-                  <div>
+                <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                  <div className="min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="rounded-md bg-emerald-500/15 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300 ring-1 ring-emerald-400/30">
                         Konferensi Pers
@@ -4803,10 +5760,17 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <span className="rounded-md bg-slate-800 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-slate-300">
                         {postMatchMediaPackage.category.replace(/_/g, ' ')}
                       </span>
+                      <span className="inline-flex items-center gap-1 rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                        <Star className="h-3 w-3 shrink-0" />
+                        {postMatchMediaPackage.motmBadgeText}
+                      </span>
                     </div>
-                    <h3 className="mt-1.5 font-display text-sm font-bold text-white sm:text-base">
+                    <h3 className="mt-2 font-display text-sm font-bold text-white sm:text-base">
                       {postMatchMediaPackage.headline}
                     </h3>
+                    <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                      {postMatchMediaPackage.subheadline}
+                    </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
@@ -4851,16 +5815,24 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <button
                         key={opt.id}
                         type="button"
-                        onClick={() => setSelectedPressOptionId(opt.id)}
+                        onClick={() => {
+                          setSelectedPressOptionId(opt.id);
+                          setPressOptionHint(false);
+                        }}
                         className={`flex min-h-[44px] flex-col justify-between rounded-xl border p-3 text-left transition-colors ${
                           isPicked
                             ? 'border-emerald-400 bg-emerald-500/15 text-white ring-1 ring-emerald-400/50'
                             : 'border-slate-700/80 bg-slate-950/60 text-slate-200 hover:border-slate-500 hover:bg-slate-800/70'
                         }`}
                       >
-                        <span className="text-xs font-semibold leading-snug">
-                          {opt.label}
-                        </span>
+                        <div>
+                          <span className="block text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                            {opt.stanceTitle}
+                          </span>
+                          <span className="mt-1 block text-xs font-semibold leading-snug">
+                            &ldquo;{opt.buttonLabel}&rdquo;
+                          </span>
+                        </div>
                         <div className="mt-2 flex flex-wrap gap-1 font-mono text-[10px] font-bold tabular-nums">
                           <span
                             className={`rounded px-1.5 py-0.5 ${
@@ -4887,7 +5859,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                                 : 'bg-rose-500/15 text-rose-300'
                             }`}
                           >
-                            Tribun {fmtDelta(totSupporter)}
+                            Suporter {fmtDelta(totSupporter)}
                           </span>
                         </div>
                       </button>
@@ -4895,10 +5867,69 @@ export const MatchdayBroadcastOverlay: React.FC<
                   })}
                 </div>
 
-                {selectedPressOption && (
-                  <p className="mt-3 rounded-xl border border-emerald-500/25 bg-emerald-950/30 px-3.5 py-2 text-xs italic text-emerald-100">
-                    &ldquo;{selectedPressOption.coachQuote}&rdquo;
+                {pressOptionHint && !selectedPressOption && (
+                  <p className="mt-3 rounded-xl border border-amber-500/40 bg-amber-950/40 px-3.5 py-2 text-xs font-semibold text-amber-200">
+                    Pilih salah satu dari 3 opsi sikap pelatih terlebih dahulu sebelum kembali ke persiapan lineup pekan berikutnya.
                   </p>
+                )}
+
+                {selectedPressOption && (
+                  <div className="mt-3 space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-950/30 p-3.5">
+                    <p className="text-xs italic leading-relaxed text-emerald-100 sm:text-[13px]">
+                      <span className="font-bold not-italic text-emerald-300">
+                        Kutipan Pelatih ({selectedPressOption.stanceTitle}):{' '}
+                      </span>
+                      &ldquo;{selectedPressOption.coachQuote}&rdquo;
+                    </p>
+                    <div className="grid grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
+                      <div className="rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1.5 text-center">
+                        <span className="block text-[9px] uppercase text-slate-400">
+                          Moral Skuad
+                        </span>
+                        <strong className="text-emerald-300">
+                          {safeAtmosphere.squadMorale} →{' '}
+                          {pressCommitPreview.nextAtmosphere.squadMorale}
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1.5 text-center">
+                        <span className="block text-[9px] uppercase text-slate-400">
+                          Manajemen
+                        </span>
+                        <strong className="text-sky-300">
+                          {safeAtmosphere.boardConfidence} →{' '}
+                          {pressCommitPreview.nextAtmosphere.boardConfidence}
+                        </strong>
+                      </div>
+                      <div className="rounded-lg border border-slate-700/80 bg-slate-950/75 px-2.5 py-1.5 text-center">
+                        <span className="block text-[9px] uppercase text-slate-400">
+                          Suporter
+                        </span>
+                        <strong className="text-amber-300">
+                          {safeAtmosphere.supporterMood} →{' '}
+                          {pressCommitPreview.nextAtmosphere.supporterMood}
+                        </strong>
+                      </div>
+                    </div>
+
+                    {pressCommitPreview.disciplinaryNotices.length > 0 ? (
+                      <div className="rounded-lg border border-rose-500/35 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-100">
+                        <p className="font-bold text-rose-300">
+                          Catatan Skorsing &amp; Disiplin Pekan Depan:
+                        </p>
+                        <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                          {pressCommitPreview.disciplinaryNotices.map(
+                            (notice, idx) => (
+                              <li key={idx}>{notice}</li>
+                            )
+                          )}
+                        </ul>
+                      </div>
+                    ) : (
+                      <p className="text-[11px] text-emerald-200/85">
+                        Tidak ada pemain yang terkena skorsing baru untuk pekan berikutnya.
+                      </p>
+                    )}
+                  </div>
                 )}
               </section>
 
@@ -4907,10 +5938,17 @@ export const MatchdayBroadcastOverlay: React.FC<
                 <button
                   type="button"
                   onClick={handleFinishMatchdayWithAtmosphere}
-                  className="inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl bg-emerald-500 px-7 text-sm font-extrabold text-slate-950 shadow-lg shadow-emerald-950/50 transition-colors hover:bg-emerald-400 sm:w-auto"
+                  disabled={!selectedPressOption}
+                  className={`inline-flex min-h-[50px] w-full items-center justify-center gap-2 rounded-2xl px-7 text-sm font-extrabold shadow-lg transition-colors sm:w-auto ${
+                    selectedPressOption
+                      ? 'bg-emerald-500 text-slate-950 shadow-emerald-950/50 hover:bg-emerald-400'
+                      : 'cursor-not-allowed border border-slate-700 bg-slate-800/80 text-slate-400'
+                  }`}
                 >
                   <span>
-                    ✓ Tutup Pekan {matchweek} &amp; Kembali ke Manajemen Klub
+                    {selectedPressOption
+                      ? 'Kembali ke Persiapan Lineup Pekan Berikutnya'
+                      : 'Pilih Respons Konferensi Pers untuk Melanjutkan'}
                   </span>
                 </button>
               </div>

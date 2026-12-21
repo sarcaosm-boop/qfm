@@ -1,4 +1,11 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  POSITION_INDONESIAN_LABELS,
+  type LiveMatchTimelineEvent,
+  type TacticalPosition,
+} from '../engine/quantumEngine';
+import type { DynastyPlayerEntity } from '../types/dynasty';
+import type { LineupSlotAssignment } from '../engine/narrativeAdapter';
 
 export type MatchTimelineEventKind =
   | 'KICKOFF'
@@ -54,8 +61,17 @@ export interface PitchTimelineEvent {
   playerInId?: string;
   playerInName?: string;
   playerInPosition?: string;
+  playerInShirtNumber?: number;
+  primaryPlayerId?: string;
+  primaryPlayerName?: string;
+  secondaryPlayerId?: string;
+  secondaryPlayerName?: string;
+  homeScoreAfter?: number;
+  awayScoreAfter?: number;
   animationCue?: PitchAnimationCue;
 }
+
+export type AnyPitchTimelineEvent = PitchTimelineEvent | LiveMatchTimelineEvent;
 
 // Backward-compatible alias for MatchdayBroadcastOverlay
 export type MatchTimelineEvent = PitchTimelineEvent & {
@@ -72,10 +88,14 @@ interface ClassicMatchPitch2DProps {
   homePossession: number;
   homeRedCards?: number;
   awayRedCards?: number;
+  homeRoster?: DynastyPlayerEntity[];
+  awayRoster?: DynastyPlayerEntity[];
+  homeStartingXI?: LineupSlotAssignment[];
+  awayStartingXI?: LineupSlotAssignment[];
   homeLineup?: PitchPlayerInfo[];
   awayLineup?: PitchPlayerInfo[];
-  visibleEvents: PitchTimelineEvent[];
-  latestEvent: PitchTimelineEvent | null;
+  visibleEvents: AnyPitchTimelineEvent[];
+  latestEvent: AnyPitchTimelineEvent | null;
   currentMinute?: number;
   isPaused?: boolean;
   playbackSpeed?: number;
@@ -93,17 +113,22 @@ type TacticalRole = 'GK' | 'DEF' | 'MID' | 'FWD';
 interface SimPlayerNode {
   slotIndex: number;
   playerId: string;
+  fullName: string;
   shortName: string;
   positionCode: string;
+  roleLabelId: string;
   shirtNumber: number;
   role: TacticalRole;
   stamina: number;
+  targetNormX: number;
+  targetNormY: number;
   x: number;
   y: number;
   vx: number;
   vy: number;
   phase: number;
   isSentOff: boolean;
+  subEntryTimer: number;
 }
 
 const FORMATION_TEMPLATES: Record<
@@ -371,11 +396,45 @@ function formatShortPositionCode(
   return pos.slice(0, 3);
 }
 
+function getIndonesianPositionLabel(
+  rawPosition?: string,
+  fallbackRole?: TacticalRole
+): string {
+  const pos = (rawPosition || '').toUpperCase().trim();
+  if (pos && pos in POSITION_INDONESIAN_LABELS) {
+    return POSITION_INDONESIAN_LABELS[pos as TacticalPosition];
+  }
+  if (pos === 'DEF') return 'pemain bertahan';
+  if (pos === 'MID') return 'gelandang';
+  if (pos === 'FWD' || pos === 'SS') return 'penyerang';
+  if (pos.includes('KIPER')) return 'kiper';
+  if (pos.includes('BEK')) return 'pemain bertahan';
+  if (pos.includes('GELANDANG')) return 'gelandang';
+  if (pos.includes('PENYERANG') || pos.includes('STRIKER')) return 'penyerang';
+  if (fallbackRole === 'GK') return 'kiper';
+  if (fallbackRole === 'DEF') return 'pemain bertahan';
+  if (fallbackRole === 'FWD') return 'penyerang';
+  return 'gelandang';
+}
+
 function getShortName(fullName?: string, fallbackNum = 1): string {
   if (!fullName) return `#${fallbackNum}`;
   const parts = fullName.trim().split(/\s+/);
   const last = parts[parts.length - 1] || fullName;
   return last.length > 10 ? `${last.slice(0, 9)}.` : last;
+}
+
+function getNormalizedEventType(ev?: AnyPitchTimelineEvent | null): string {
+  if (!ev) return 'FLOW';
+  const asPitch = ev as PitchTimelineEvent;
+  const raw = asPitch.type || asPitch.kind || 'FLOW';
+  if (raw === 'GOAL') return 'GOAL_OPEN_PLAY';
+  if (raw === 'SHOT_SAVED') return 'BIG_CHANCE_SAVED';
+  if (raw === 'SHOT_OFF_TARGET') return 'BIG_CHANCE_MISSED';
+  if (raw === 'SUBSTITUTION') return 'TACTICAL_SUB';
+  if (raw === 'HALF_TIME') return 'HALFTIME';
+  if (raw === 'FULL_TIME') return 'FULLTIME';
+  return raw;
 }
 
 /**
@@ -388,8 +447,10 @@ function alignLineupToFormation(
   prefix: string
 ): Array<{
   id: string;
+  fullName: string;
   name: string;
   positionCode: string;
+  roleLabelId: string;
   shirtNumber: number;
   role: TacticalRole;
   stamina: number;
@@ -397,20 +458,27 @@ function alignLineupToFormation(
   const template =
     FORMATION_TEMPLATES[normalizeFormationKey(formation)] ||
     FORMATION_TEMPLATES['4-3-3'];
-  const pool = lineup.slice(0, 11).map((p, i) => ({
-    id: p.id || `${prefix}_${i}`,
-    name: getShortName(p.name, p.shirtNumber ?? i + 1),
-    positionCode: formatShortPositionCode(p.position),
-    shirtNumber: p.shirtNumber ?? i + 1,
-    role: classifyPlayerRole(p.position),
-    stamina: p.stamina ?? 90,
-    assigned: false,
-  }));
+  const pool = lineup.slice(0, 11).map((p, i) => {
+    const role = classifyPlayerRole(p.position);
+    return {
+      id: p.id || `${prefix}_${i}`,
+      fullName: p.name || `#${p.shirtNumber ?? i + 1}`,
+      name: getShortName(p.name, p.shirtNumber ?? i + 1),
+      positionCode: formatShortPositionCode(p.position, role),
+      roleLabelId: getIndonesianPositionLabel(p.position, role),
+      shirtNumber: p.shirtNumber ?? i + 1,
+      role,
+      stamina: p.stamina ?? 90,
+      assigned: false,
+    };
+  });
 
   const result: Array<{
     id: string;
+    fullName: string;
     name: string;
     positionCode: string;
+    roleLabelId: string;
     shirtNumber: number;
     role: TacticalRole;
     stamina: number;
@@ -424,8 +492,10 @@ function alignLineupToFormation(
       match.assigned = true;
       result[slotIdx] = {
         id: match.id,
+        fullName: match.fullName,
         name: match.name,
         positionCode: match.positionCode,
+        roleLabelId: match.roleLabelId,
         shirtNumber: match.shirtNumber,
         role: targetRole,
         stamina: match.stamina,
@@ -442,8 +512,10 @@ function alignLineupToFormation(
         fallback.assigned = true;
         result[slotIdx] = {
           id: fallback.id,
+          fullName: fallback.fullName,
           name: fallback.name,
           positionCode: fallback.positionCode,
+          roleLabelId: fallback.roleLabelId,
           shirtNumber: fallback.shirtNumber,
           role: targetRole,
           stamina: fallback.stamina,
@@ -451,8 +523,10 @@ function alignLineupToFormation(
       } else {
         result[slotIdx] = {
           id: `${prefix}_${slotIdx}`,
+          fullName: `#${slotIdx + 1}`,
           name: `#${slotIdx + 1}`,
           positionCode: targetRole,
+          roleLabelId: getIndonesianPositionLabel(targetRole, targetRole),
           shirtNumber: slotIdx + 1,
           role: targetRole,
           stamina: 88,
@@ -476,23 +550,34 @@ function evalQuadraticBezier(p0: Vec2, pc: Vec2, p2: Vec2, t: number): Vec2 {
   };
 }
 
-function getTacticalSlotCoordinate(
-  formation: string,
-  philosophy: string,
-  slotIndex: number,
-  isHome: boolean,
-  attackShiftNorm: number
-): Vec2 {
-  const template =
-    FORMATION_TEMPLATES[normalizeFormationKey(formation)] ||
-    FORMATION_TEMPLATES['4-3-3'];
-  const slot = template[slotIndex] || template[0];
+/**
+ * Mengonversi koordinat normalisasi slot (0..1) menjadi titik lapangan SVG (400x210)
+ * dengan mempertimbangkan filosofi bermain, arah serangan, dan pengurangan pemain kartu merah
+ */
+function computeTacticalTargetPoint(params: {
+  normX: number;
+  normY: number;
+  role: TacticalRole;
+  philosophy: string;
+  isHome: boolean;
+  attackSurge: number;
+  activePlayerCount: number;
+}): Vec2 {
+  const {
+    normX,
+    normY,
+    role,
+    philosophy,
+    isHome,
+    attackSurge,
+    activePlayerCount,
+  } = params;
 
-  let nx = slot.x;
-  let ny = slot.y;
+  let nx = normX;
+  let ny = normY;
   const phil = (philosophy || '').toLowerCase();
 
-  if (slot.role !== 'GK') {
+  if (role !== 'GK') {
     if (phil.includes('park the bus') || phil.includes('catenaccio')) {
       nx = nx * 0.76 + 0.03;
       ny = 0.5 + (ny - 0.5) * 0.84;
@@ -504,13 +589,18 @@ function getTacticalSlotCoordinate(
     } else if (phil.includes('tiki-taka') || phil.includes('overload')) {
       ny = 0.5 + (ny - 0.5) * 0.88;
     } else if (phil.includes('long ball') || phil.includes('counter')) {
-      if (slot.role === 'FWD') nx = Math.min(0.86, nx + 0.06);
-      if (slot.role === 'DEF') nx = Math.max(0.16, nx - 0.03);
+      if (role === 'FWD') nx = Math.min(0.86, nx + 0.06);
+      if (role === 'DEF') nx = Math.max(0.16, nx - 0.03);
     }
 
-    const surgeFactor =
-      slot.role === 'DEF' ? 0.08 : slot.role === 'MID' ? 0.13 : 0.15;
-    nx = Math.max(0.13, Math.min(0.91, nx + attackShiftNorm * surgeFactor));
+    // Jika tim bermain kurang dari 11 orang (kartu merah), rapatkan kerapatan ke poros tengah
+    if (activePlayerCount < 11) {
+      ny = 0.5 + (ny - 0.5) * 0.86;
+      nx = Math.max(0.14, nx - 0.04);
+    }
+
+    const surgeFactor = role === 'DEF' ? 0.08 : role === 'MID' ? 0.13 : 0.15;
+    nx = Math.max(0.13, Math.min(0.91, nx + attackSurge * surgeFactor));
   }
 
   const finalNormX = isHome ? nx : 1 - nx;
@@ -520,6 +610,97 @@ function getTacticalSlotCoordinate(
     x: 14 + finalNormX * 372,
     y: 12 + finalNormY * 186,
   };
+}
+
+/**
+ * Memetakan 11 pemain aktif ke koordinat formasi baru TANPA menukar nomor punggung
+ * dengan mencocokkan sektor peran dan jarak terdekat di atas lapangan
+ */
+function resolveIdentityPreservingSlots<
+  T extends {
+    id: string;
+    role: TacticalRole;
+    prevNormX: number;
+    prevNormY: number;
+  },
+>(params: {
+  players: T[];
+  formation: string;
+  sentOffIds: Set<string>;
+}): Array<T & { targetNormX: number; targetNormY: number }> {
+  const { players, formation, sentOffIds } = params;
+  const template =
+    FORMATION_TEMPLATES[normalizeFormationKey(formation)] ||
+    FORMATION_TEMPLATES['4-3-3'];
+  const takenSlotIndices = new Set<number>();
+
+  // Pastikan kiper aktif (termasuk kiper darurat setelah kartu merah) lebih dulu terkunci ke slot 0
+  const activeGkIndex = players.findIndex(
+    (p) => !sentOffIds.has(p.id) && p.role === 'GK'
+  );
+
+  const mapped: Array<T & { targetNormX: number; targetNormY: number }> =
+    new Array(players.length);
+
+  if (activeGkIndex !== -1) {
+    takenSlotIndices.add(0);
+    mapped[activeGkIndex] = {
+      ...players[activeGkIndex],
+      targetNormX: template[0].x,
+      targetNormY: template[0].y,
+    };
+  }
+
+  for (let idx = 0; idx < players.length; idx++) {
+    if (mapped[idx]) continue;
+    const p = players[idx];
+
+    if (sentOffIds.has(p.id)) {
+      mapped[idx] = {
+        ...p,
+        targetNormX: template[idx]?.x ?? p.prevNormX,
+        targetNormY: template[idx]?.y ?? p.prevNormY,
+      };
+      continue;
+    }
+
+    if (activeGkIndex === -1 && (idx === 0 || p.role === 'GK') && !takenSlotIndices.has(0)) {
+      takenSlotIndices.add(0);
+      mapped[idx] = {
+        ...p,
+        targetNormX: template[0].x,
+        targetNormY: template[0].y,
+      };
+      continue;
+    }
+
+    let bestSlotIdx = -1;
+    let bestCost = 999;
+
+    for (let sIdx = 1; sIdx < template.length; sIdx++) {
+      if (takenSlotIndices.has(sIdx)) continue;
+      const spec = template[sIdx];
+      const roleMismatchPenalty = spec.role === p.role ? 0 : 0.45;
+      const dist = Math.hypot(spec.x - p.prevNormX, spec.y - p.prevNormY);
+      const cost = roleMismatchPenalty + dist;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestSlotIdx = sIdx;
+      }
+    }
+
+    const chosenIdx = bestSlotIdx !== -1 ? bestSlotIdx : idx;
+    takenSlotIndices.add(chosenIdx);
+    const chosenSpec = template[chosenIdx] || template[idx] || template[1];
+
+    mapped[idx] = {
+      ...p,
+      targetNormX: chosenSpec.x,
+      targetNormY: chosenSpec.y,
+    };
+  }
+
+  return mapped;
 }
 
 export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
@@ -532,6 +713,10 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
   homePossession,
   homeRedCards = 0,
   awayRedCards = 0,
+  homeRoster = [],
+  awayRoster = [],
+  homeStartingXI = [],
+  awayStartingXI = [],
   homeLineup = [],
   awayLineup = [],
   visibleEvents,
@@ -542,6 +727,12 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
   isExpandedView = false,
   showPlayerNames = true,
 }) => {
+  const lastNormCoordsRef = useRef<{
+    home: Record<string, Vec2>;
+    away: Record<string, Vec2>;
+    matchSig: string;
+  }>({ home: {}, away: {}, matchSig: '' });
+
   const activeTactics = useMemo(() => {
     let hForm = normalizeFormationKey(homeFormation);
     let aForm = normalizeFormationKey(awayFormation);
@@ -550,12 +741,18 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
     let recentCoachShiftBanner: string | null = null;
 
     for (let i = 0; i < visibleEvents.length; i++) {
-      const ev = visibleEvents[i];
-      const evType = ev.type || ev.kind || 'FLOW';
+      const ev = visibleEvents[i] as PitchTimelineEvent;
+      const evType = getNormalizedEventType(ev);
       if (evType === 'TACTICAL_SHIFT') {
+        const extractedFormMatch = ev.commentaryText?.match(
+          /formasi\s+([0-9]+-[0-9]+(?:-[0-9]+)*)/i
+        );
+        const extractedForm = extractedFormMatch?.[1];
         const nextForm = ev.newFormation
           ? normalizeFormationKey(ev.newFormation)
-          : undefined;
+          : extractedForm && FORMATION_TEMPLATES[extractedForm]
+            ? extractedForm
+            : undefined;
         if (ev.side === 'HOME') {
           if (nextForm) hForm = nextForm;
           if (ev.newPhilosophy) hPhil = ev.newPhilosophy;
@@ -565,7 +762,7 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
         }
         if (i >= visibleEvents.length - 2) {
           const teamLabel = ev.side === 'HOME' ? homeClubName : awayClubName;
-          recentCoachShiftBanner = `${teamLabel} → ${nextForm ?? ''}${ev.newPhilosophy ? ` (${ev.newPhilosophy})` : ''}`;
+          recentCoachShiftBanner = `${teamLabel} → ${nextForm ?? (ev.side === 'HOME' ? hForm : aForm)}${ev.newPhilosophy ? ` (${ev.newPhilosophy})` : ''}`;
         }
       }
     }
@@ -588,56 +785,223 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
   ]);
 
   const activeRosterState = useMemo(() => {
-    const homeSlots = alignLineupToFormation(
+    const baseHomeKey = normalizeFormationKey(homeFormation);
+    const baseAwayKey = normalizeFormationKey(awayFormation);
+    const baseHomeTemplate =
+      FORMATION_TEMPLATES[baseHomeKey] || FORMATION_TEMPLATES['4-3-3'];
+    const baseAwayTemplate =
+      FORMATION_TEMPLATES[baseAwayKey] || FORMATION_TEMPLATES['4-3-3'];
+
+    const homeRosterMap = new Map(homeRoster.map((p) => [p.id, p]));
+    const awayRosterMap = new Map(awayRoster.map((p) => [p.id, p]));
+
+    const matchSig = `${homeClubName}_${awayClubName}`;
+    const isSameMatch = lastNormCoordsRef.current.matchSig === matchSig;
+    const prevHomeCoords = isSameMatch ? lastNormCoordsRef.current.home : {};
+    const prevAwayCoords = isSameMatch ? lastNormCoordsRef.current.away : {};
+
+    const buildBaseSlots = (
+      startingXI: LineupSlotAssignment[],
+      rosterMap: Map<string, DynastyPlayerEntity>,
+      fallbackLineup: PitchPlayerInfo[],
+      baseKey: string,
+      template: Array<{ x: number; y: number; role: TacticalRole }>,
+      prevCoords: Record<string, Vec2>,
+      prefix: string
+    ) => {
+      if (startingXI.length > 0 && rosterMap.size > 0) {
+        return Array.from({ length: 11 }, (_, idx) => {
+          const assignment =
+            startingXI.find((s) => s.slotIndex === idx) || startingXI[idx];
+          const player = assignment
+            ? rosterMap.get(assignment.playerId)
+            : undefined;
+          const fallback = fallbackLineup[idx];
+          const spec = template[idx] || template[0];
+          const rawPos =
+            assignment?.assignedPosition ??
+            player?.primaryPosition ??
+            fallback?.position ??
+            spec.role;
+          const role = classifyPlayerRole(rawPos);
+          const shirt = player?.shirtNumber ?? fallback?.shirtNumber ?? idx + 1;
+          const fullName = player?.name ?? fallback?.name ?? `#${shirt}`;
+          const id = player?.id ?? assignment?.playerId ?? fallback?.id ?? `${prefix}_${idx}`;
+          const prev = prevCoords[id];
+          return {
+            id,
+            fullName,
+            name: getShortName(fullName, shirt),
+            positionCode: formatShortPositionCode(rawPos, role),
+            roleLabelId: getIndonesianPositionLabel(rawPos, role),
+            shirtNumber: shirt,
+            role,
+            stamina: player?.stamina ?? fallback?.stamina ?? 90,
+            prevNormX: prev?.x ?? spec.x,
+            prevNormY: prev?.y ?? spec.y,
+          };
+        });
+      }
+
+      return alignLineupToFormation(fallbackLineup, baseKey, prefix).map(
+        (slot, idx) => {
+          const prev = prevCoords[slot.id];
+          return {
+            ...slot,
+            prevNormX: prev?.x ?? template[idx]?.x ?? 0.25,
+            prevNormY: prev?.y ?? template[idx]?.y ?? 0.5,
+          };
+        }
+      );
+    };
+
+    const homeSlots = buildBaseSlots(
+      homeStartingXI,
+      homeRosterMap,
       homeLineup,
-      activeTactics.homeForm,
+      baseHomeKey,
+      baseHomeTemplate,
+      prevHomeCoords,
       'home'
     );
-    const awaySlots = alignLineupToFormation(
+    const awaySlots = buildBaseSlots(
+      awayStartingXI,
+      awayRosterMap,
       awayLineup,
-      activeTactics.awayForm,
+      baseAwayKey,
+      baseAwayTemplate,
+      prevAwayCoords,
       'away'
     );
 
     const sentOffIds = new Set<string>();
+    const subCount: Record<'HOME' | 'AWAY', number> = { HOME: 0, AWAY: 0 };
+    const subbedOutIds = new Set<string>();
+    const enteredSubIds = new Set<string>();
+    const recentSubInIds = new Set<string>();
 
-    for (const ev of visibleEvents) {
-      const evType = ev.type || ev.kind || 'FLOW';
+    for (let i = 0; i < visibleEvents.length; i++) {
+      const ev = visibleEvents[i] as PitchTimelineEvent;
+      const evType = getNormalizedEventType(ev);
+      const outId = ev.playerOutId || ev.secondaryPlayerId;
+      const inId = ev.playerInId || ev.primaryPlayerId;
+
       if (
         (evType === 'TACTICAL_SUB' || evType === 'INJURY_SUB') &&
-        ev.playerOutId &&
-        ev.playerInId
+        outId &&
+        inId
       ) {
-        const targetList = ev.side === 'HOME' ? homeSlots : awaySlots;
-        const slotIdx = targetList.findIndex((s) => s.id === ev.playerOutId);
+        const sideKey: 'HOME' | 'AWAY' = ev.side === 'AWAY' ? 'AWAY' : 'HOME';
+        if (
+          subCount[sideKey] >= 5 ||
+          subbedOutIds.has(inId) ||
+          enteredSubIds.has(inId)
+        ) {
+          continue;
+        }
+        const targetList = sideKey === 'HOME' ? homeSlots : awaySlots;
+        const rosterMap = sideKey === 'HOME' ? homeRosterMap : awayRosterMap;
+        const slotIdx = targetList.findIndex(
+          (s) => s.id === outId && !sentOffIds.has(s.id)
+        );
         if (slotIdx !== -1) {
+          const subInPlayer = rosterMap.get(inId);
           const newName =
             ev.playerInName ||
             ev.animationCue?.partnerPlayerName ||
+            ev.primaryPlayerName ||
+            subInPlayer?.name ||
             `#${slotIdx + 1}`;
           const newPos =
             ev.playerInPosition ||
             ev.animationCue?.partnerPosition ||
+            subInPlayer?.primaryPosition ||
             targetList[slotIdx].positionCode;
+          const nextShirt =
+            ev.playerInShirtNumber ??
+            subInPlayer?.shirtNumber ??
+            targetList[slotIdx].shirtNumber;
+          const nextRole = classifyPlayerRole(newPos);
+          subCount[sideKey] += 1;
+          subbedOutIds.add(outId);
+          enteredSubIds.add(inId);
           targetList[slotIdx] = {
             ...targetList[slotIdx],
-            id: ev.playerInId,
-            name: getShortName(newName, targetList[slotIdx].shirtNumber),
-            positionCode: formatShortPositionCode(
-              newPos,
-              targetList[slotIdx].role
-            ),
-            stamina: 98,
+            id: inId,
+            fullName: newName,
+            name: getShortName(newName, nextShirt),
+            positionCode: formatShortPositionCode(newPos, nextRole),
+            roleLabelId: getIndonesianPositionLabel(newPos, nextRole),
+            shirtNumber: nextShirt,
+            role: nextRole,
+            stamina: subInPlayer?.stamina ?? 98,
           };
+          if (i >= visibleEvents.length - 1) {
+            recentSubInIds.add(inId);
+          }
         }
       }
-      if (evType === 'RED_CARD' && ev.animationCue?.actorPlayerId) {
-        sentOffIds.add(ev.animationCue.actorPlayerId);
+      if (evType === 'RED_CARD') {
+        const redId =
+          ev.animationCue?.actorPlayerId ||
+          ev.primaryPlayerId ||
+          ev.playerOutId;
+        if (redId) {
+          sentOffIds.add(redId);
+          const sideList = ev.side === 'AWAY' ? awaySlots : homeSlots;
+          const redIdx = sideList.findIndex((s) => s.id === redId);
+          if (
+            redIdx !== -1 &&
+            sideList[redIdx].role === 'GK' &&
+            !sideList.some(
+              (s, idx) =>
+                idx !== redIdx && !sentOffIds.has(s.id) && s.role === 'GK'
+            )
+          ) {
+            const emergencyIdx = sideList.findIndex(
+              (s, idx) => idx !== redIdx && !sentOffIds.has(s.id)
+            );
+            if (emergencyIdx !== -1) {
+              sideList[emergencyIdx] = {
+                ...sideList[emergencyIdx],
+                role: 'GK',
+                roleLabelId: 'kiper',
+              };
+            }
+          }
+        }
       }
     }
 
-    return { homeSlots, awaySlots, sentOffIds };
-  }, [homeLineup, awayLineup, activeTactics, visibleEvents]);
+    return {
+      homeSlots: resolveIdentityPreservingSlots({
+        players: homeSlots,
+        formation: activeTactics.homeForm,
+        sentOffIds,
+      }),
+      awaySlots: resolveIdentityPreservingSlots({
+        players: awaySlots,
+        formation: activeTactics.awayForm,
+        sentOffIds,
+      }),
+      sentOffIds,
+      recentSubInIds,
+      matchSig,
+    };
+  }, [
+    homeClubName,
+    awayClubName,
+    homeRoster,
+    awayRoster,
+    homeStartingXI,
+    awayStartingXI,
+    homeLineup,
+    awayLineup,
+    homeFormation,
+    awayFormation,
+    activeTactics,
+    visibleEvents,
+  ]);
 
   const homeNodeRefs = useRef<Array<SVGGElement | null>>([]);
   const awayNodeRefs = useRef<Array<SVGGElement | null>>([]);
@@ -658,51 +1022,87 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
     activeBallHolderLabel: string;
   }>({
     homeNodes: Array.from({ length: 11 }, (_, i) => {
-      const start = getTacticalSlotCoordinate(
-        homeFormation,
-        homePhilosophy,
-        i,
-        true,
-        0
-      );
+      const template =
+        FORMATION_TEMPLATES[normalizeFormationKey(homeFormation)] ||
+        FORMATION_TEMPLATES['4-3-3'];
+      const spec = template[i] || template[0];
+      const start = computeTacticalTargetPoint({
+        normX: spec.x,
+        normY: spec.y,
+        role: spec.role,
+        philosophy: homePhilosophy,
+        isHome: true,
+        attackSurge: 0,
+        activePlayerCount: 11,
+      });
       return {
         slotIndex: i,
         playerId: `home_${i}`,
+        fullName: `#${i + 1}`,
         shortName: `#${i + 1}`,
         positionCode: i === 0 ? 'GK' : 'MID',
+        roleLabelId:
+          i === 0
+            ? 'kiper'
+            : i <= 4
+              ? 'bek tengah'
+              : i <= 7
+                ? 'gelandang tengah'
+                : 'penyerang utama',
         shirtNumber: i + 1,
-        role: i === 0 ? 'GK' : i <= 4 ? 'DEF' : i <= 7 ? 'MID' : 'FWD',
+        role: spec.role,
         stamina: 90,
+        targetNormX: spec.x,
+        targetNormY: spec.y,
         x: start.x,
         y: start.y,
         vx: 0,
         vy: 0,
         phase: i * 0.9,
         isSentOff: false,
+        subEntryTimer: 0,
       };
     }),
     awayNodes: Array.from({ length: 11 }, (_, i) => {
-      const start = getTacticalSlotCoordinate(
-        awayFormation,
-        awayPhilosophy,
-        i,
-        false,
-        0
-      );
+      const template =
+        FORMATION_TEMPLATES[normalizeFormationKey(awayFormation)] ||
+        FORMATION_TEMPLATES['4-3-3'];
+      const spec = template[i] || template[0];
+      const start = computeTacticalTargetPoint({
+        normX: spec.x,
+        normY: spec.y,
+        role: spec.role,
+        philosophy: awayPhilosophy,
+        isHome: false,
+        attackSurge: 0,
+        activePlayerCount: 11,
+      });
       return {
         slotIndex: i,
         playerId: `away_${i}`,
+        fullName: `#${i + 1}`,
         shortName: `#${i + 1}`,
         positionCode: i === 0 ? 'GK' : 'MID',
+        roleLabelId:
+          i === 0
+            ? 'kiper'
+            : i <= 4
+              ? 'bek tengah'
+              : i <= 7
+                ? 'gelandang tengah'
+                : 'penyerang utama',
         shirtNumber: i + 1,
-        role: i === 0 ? 'GK' : i <= 4 ? 'DEF' : i <= 7 ? 'MID' : 'FWD',
+        role: spec.role,
         stamina: 90,
+        targetNormX: spec.x,
+        targetNormY: spec.y,
         x: start.x,
         y: start.y,
         vx: 0,
         vy: 0,
         phase: i * 1.1 + 0.4,
         isSentOff: false,
+        subEntryTimer: 0,
       };
     }),
     ballPos: { x: 200, y: 105 },
@@ -734,12 +1134,26 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
     activeRosterState.homeSlots.forEach((slot, idx) => {
       const node = sim.homeNodes[idx];
       if (!node) return;
+      if (
+        node.playerId !== slot.id &&
+        activeRosterState.recentSubInIds.has(slot.id)
+      ) {
+        node.x = 200;
+        node.y = 203;
+        node.vx = 0;
+        node.vy = -18;
+        node.subEntryTimer = 1.2;
+      }
       node.playerId = slot.id;
+      node.fullName = slot.fullName;
       node.shortName = slot.name;
       node.positionCode = slot.positionCode;
+      node.roleLabelId = slot.roleLabelId;
       node.shirtNumber = slot.shirtNumber;
       node.stamina = slot.stamina;
       node.role = slot.role;
+      node.targetNormX = slot.targetNormX;
+      node.targetNormY = slot.targetNormY;
       const byId = activeRosterState.sentOffIds.has(slot.id);
       let isFallbackOut = false;
       if (!byId && extraHomeReds > 0 && idx === 10) {
@@ -757,12 +1171,26 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
     activeRosterState.awaySlots.forEach((slot, idx) => {
       const node = sim.awayNodes[idx];
       if (!node) return;
+      if (
+        node.playerId !== slot.id &&
+        activeRosterState.recentSubInIds.has(slot.id)
+      ) {
+        node.x = 200;
+        node.y = 203;
+        node.vx = 0;
+        node.vy = -18;
+        node.subEntryTimer = 1.2;
+      }
       node.playerId = slot.id;
+      node.fullName = slot.fullName;
       node.shortName = slot.name;
       node.positionCode = slot.positionCode;
+      node.roleLabelId = slot.roleLabelId;
       node.shirtNumber = slot.shirtNumber;
       node.stamina = slot.stamina;
       node.role = slot.role;
+      node.targetNormX = slot.targetNormX;
+      node.targetNormY = slot.targetNormY;
       const byId = activeRosterState.sentOffIds.has(slot.id);
       let isFallbackOut = false;
       if (!byId && extraAwayReds > 0 && idx === 10) {
@@ -776,64 +1204,105 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
         textEl.textContent = String(slot.shirtNumber);
       }
     });
+    const nextHomeCoords: Record<string, Vec2> = {};
+    const nextAwayCoords: Record<string, Vec2> = {};
+    activeRosterState.homeSlots.forEach((slot) => {
+      nextHomeCoords[slot.id] = { x: slot.targetNormX, y: slot.targetNormY };
+    });
+    activeRosterState.awaySlots.forEach((slot) => {
+      nextAwayCoords[slot.id] = { x: slot.targetNormX, y: slot.targetNormY };
+    });
+    lastNormCoordsRef.current = {
+      home: nextHomeCoords,
+      away: nextAwayCoords,
+      matchSig: activeRosterState.matchSig,
+    };
   }, [activeRosterState, homeRedCards, awayRedCards]);
 
   useEffect(() => {
     if (!latestEvent) return;
-    const evType = latestEvent.type || latestEvent.kind || 'FLOW';
-    const key = `${latestEvent.key ?? latestEvent.id ?? latestEvent.minute}_${evType}_${latestEvent.commentaryText?.slice(0, 18) ?? ''}`;
+    const ev = latestEvent as PitchTimelineEvent;
+    const evType = getNormalizedEventType(ev);
+    const key = `${ev.key ?? ev.id ?? ev.minute}_${evType}_${ev.commentaryText?.slice(0, 18) ?? ''}`;
     if (simRef.current.lastEventKey === key) return;
 
     simRef.current.lastEventKey = key;
     simRef.current.eventProgress = 0;
 
-    const actorName =
-      latestEvent.animationCue?.actorPlayerName ||
-      latestEvent.playerInName ||
-      '';
-    const actorPos =
-      latestEvent.animationCue?.actorPosition ||
-      latestEvent.playerInPosition ||
-      '';
-    const shortActor = getShortName(actorName, 9);
-    simRef.current.activeBallHolderLabel = actorPos
-      ? `${shortActor} (${formatShortPositionCode(actorPos)})`
-      : shortActor;
+    const isSubEvent = evType === 'TACTICAL_SUB' || evType === 'INJURY_SUB';
+    const actorName = isSubEvent
+      ? ev.playerInName ||
+        ev.animationCue?.partnerPlayerName ||
+        ev.primaryPlayerName ||
+        ''
+      : ev.animationCue?.actorPlayerName ||
+        ev.primaryPlayerName ||
+        ev.playerInName ||
+        '';
+    const matchedRosterNode = (() => {
+      const targetId = isSubEvent
+        ? ev.playerInId || ev.animationCue?.partnerPlayerId || ev.primaryPlayerId
+        : ev.animationCue?.actorPlayerId || ev.primaryPlayerId;
+      if (!targetId) return undefined;
+      return [...simRef.current.homeNodes, ...simRef.current.awayNodes].find(
+        (n) => n.playerId === targetId
+      );
+    })();
+    const actorPos = isSubEvent
+      ? ev.playerInPosition ||
+        ev.animationCue?.partnerPosition ||
+        matchedRosterNode?.positionCode ||
+        ''
+      : ev.animationCue?.actorPosition ||
+        matchedRosterNode?.positionCode ||
+        ev.playerInPosition ||
+        '';
+    const actorRoleLabel = actorPos ? getIndonesianPositionLabel(actorPos) : '';
+    const fullActorLabel = actorName
+      ? actorRoleLabel
+        ? `${actorName} (${actorRoleLabel})`
+        : actorName
+      : '';
+    simRef.current.activeBallHolderLabel = fullActorLabel;
 
     if (evType === 'GOAL_OPEN_PLAY' || evType === 'GOAL_SET_PIECE') {
       setOverlayBadge({
-        text: `GOL! ${simRef.current.activeBallHolderLabel}`,
+        text: fullActorLabel ? `GOL! ${fullActorLabel}` : 'GOL!',
         tone: 'GOAL',
       });
     } else if (evType === 'BIG_CHANCE_SAVED') {
+      const gkName =
+        ev.animationCue?.goalkeeperName ||
+        ev.secondaryPlayerName ||
+        'Penjaga Gawang';
       setOverlayBadge({
-        text: `TEPIAN KIPER! ${getShortName(latestEvent.animationCue?.goalkeeperName, 1)} (GK)`,
+        text: `TEPIAN KIPER! ${gkName} (kiper)`,
         tone: 'SAVE',
       });
     } else if (evType === 'RED_CARD') {
       setOverlayBadge({
-        text: `KARTU MERAH • ${simRef.current.activeBallHolderLabel}`,
+        text: fullActorLabel ? `KARTU MERAH • ${fullActorLabel}` : 'KARTU MERAH',
         tone: 'CARD',
       });
     } else if (evType === 'YELLOW_CARD') {
       setOverlayBadge({
-        text: `KARTU KUNING • ${simRef.current.activeBallHolderLabel}`,
+        text: fullActorLabel ? `KARTU KUNING • ${fullActorLabel}` : 'KARTU KUNING',
         tone: 'CARD',
       });
     } else if (evType === 'TACTICAL_SHIFT') {
       setOverlayBadge({
-        text: `UBAH SKEMA → ${latestEvent.newFormation ? normalizeFormationKey(latestEvent.newFormation) : ''}`,
+        text: `UBAH SKEMA → ${ev.newFormation ? normalizeFormationKey(ev.newFormation) : ev.side === 'AWAY' ? activeTactics.awayForm : activeTactics.homeForm}`,
         tone: 'TACTICS',
       });
-    } else if (evType === 'TACTICAL_SUB' || evType === 'INJURY_SUB') {
+    } else if (isSubEvent) {
       setOverlayBadge({
-        text: 'PERGANTIAN PEMAIN',
+        text: fullActorLabel ? `MASUK: ${fullActorLabel}` : 'PERGANTIAN PEMAIN',
         tone: 'SUB',
       });
     } else {
       setOverlayBadge({ text: '', tone: null });
     }
-  }, [latestEvent]);
+  }, [latestEvent, activeTactics.homeForm, activeTactics.awayForm]);
 
   useEffect(() => {
     let rafId = 0;
@@ -857,7 +1326,7 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
       }
 
       const p = sim.eventProgress;
-      const ev = latestEvent;
+      const ev = latestEvent as PitchTimelineEvent | null;
       const evSide =
         ev?.side === 'HOME' || ev?.side === 'AWAY'
           ? ev.side
@@ -868,7 +1337,7 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
       const attackDir = isHomeAttacking ? 1 : -1;
 
       const pattern = ev?.animationCue?.pattern || 'MIDFIELD_BUILDUP';
-      const evType = ev?.type || ev?.kind || 'FLOW';
+      const evType = getNormalizedEventType(ev);
       const isLofted = Boolean(
         ev?.animationCue?.isLoftedBall ||
           pattern === 'WING_CROSS_HEADER' ||
@@ -894,7 +1363,12 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
           if (byId) return byId;
         }
         if (targetName) {
+          const fullTarget = targetName.toLowerCase().trim();
           const shortTarget = getShortName(targetName).toLowerCase();
+          const byFullName = pool.find(
+            (n) => n.fullName.toLowerCase().trim() === fullTarget
+          );
+          if (byFullName) return byFullName;
           const byName = pool.find(
             (n) => n.shortName.toLowerCase() === shortTarget
           );
@@ -913,19 +1387,34 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
             ? 'DEF'
             : 'MID';
 
+      const isSubEv = evType === 'TACTICAL_SUB' || evType === 'INJURY_SUB';
+      const targetActorId = isSubEv
+        ? ev?.playerInId || ev?.animationCue?.partnerPlayerId || ev?.primaryPlayerId
+        : ev?.animationCue?.actorPlayerId || ev?.primaryPlayerId;
+      const targetActorName = isSubEv
+        ? ev?.playerInName || ev?.animationCue?.partnerPlayerName || ev?.primaryPlayerName
+        : ev?.animationCue?.actorPlayerName || ev?.primaryPlayerName;
+      const actorOnDefendingSide =
+        Boolean(targetActorId) &&
+        !attackingNodes.some((n) => !n.isSentOff && n.playerId === targetActorId) &&
+        defendingNodes.some((n) => !n.isSentOff && n.playerId === targetActorId);
+
       const actorNode = findMatchingNode(
-        attackingNodes,
-        ev?.animationCue?.actorPlayerId,
-        ev?.animationCue?.actorPlayerName,
+        actorOnDefendingSide ? defendingNodes : attackingNodes,
+        targetActorId,
+        targetActorName,
         actorPreferredRole
       );
       const partnerNode = findMatchingNode(
         attackingNodes,
-        ev?.animationCue?.partnerPlayerId,
-        ev?.animationCue?.partnerPlayerName,
+        ev?.animationCue?.partnerPlayerId || ev?.secondaryPlayerId,
+        ev?.animationCue?.partnerPlayerName || ev?.secondaryPlayerName,
         'MID'
       );
-      const keeperNode = defendingNodes[0];
+      const keeperNode =
+        defendingNodes.find((n) => !n.isSentOff && n.role === 'GK') ??
+        defendingNodes.find((n) => !n.isSentOff) ??
+        defendingNodes[0];
 
       let homeSurge = isHomeAttacking ? 0.45 : -0.35;
       let awaySurge = !isHomeAttacking ? 0.45 : -0.35;
@@ -1044,17 +1533,19 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
 
       const physicsSubSteps = Math.max(1, Math.round(speedMult));
       const subStepDt = baseDt;
+      const homeActiveCount = sim.homeNodes.filter((n) => !n.isSentOff).length;
+      const awayActiveCount = sim.awayNodes.filter((n) => !n.isSentOff).length;
 
       const updateTeamPhysics = (
         nodes: SimPlayerNode[],
         isHome: boolean,
-        form: string,
         phil: string,
-        surge: number
+        surge: number,
+        activeCount: number
       ) => {
         const isTeamAttacking = isHome === isHomeAttacking;
         const philLower = (phil || '').toLowerCase();
-        const fatigueScale = currentMinute >= 75 ? 0.82 : 1.0;
+        const fatigueScale = currentMinute >= 75 ? 0.84 : 1.0;
 
         for (let i = 0; i < nodes.length; i++) {
           const node = nodes[i];
@@ -1063,18 +1554,27 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
           if (node.isSentOff) {
             node.x = 200;
             node.y = 207;
-            const domList = isHome ? homeNodeRefs.current : awayNodeRefs.current;
-            const gEl = domList[i];
-            if (gEl) {
-              gEl.setAttribute('transform', 'translate(200, 207)');
-              gEl.style.opacity = '0.22';
-            }
             continue;
           }
 
-          const base = getTacticalSlotCoordinate(form, phil, i, isHome, surge);
-          const swayX = Math.sin(sim.clockSec * 1.7 + node.phase) * 3.2;
-          const swayY = Math.cos(sim.clockSec * 1.35 + node.phase * 1.3) * 3.6;
+          if (node.subEntryTimer > 0) {
+            node.subEntryTimer = Math.max(
+              0,
+              node.subEntryTimer - baseDt * speedMult
+            );
+          }
+
+          const base = computeTacticalTargetPoint({
+            normX: node.targetNormX,
+            normY: node.targetNormY,
+            role: node.role,
+            philosophy: phil,
+            isHome,
+            attackSurge: surge,
+            activePlayerCount: activeCount,
+          });
+          const swayX = Math.sin(sim.clockSec * 1.65 + node.phase) * 3.0;
+          const swayY = Math.cos(sim.clockSec * 1.3 + node.phase * 1.25) * 3.4;
 
           let targetX = base.x + swayX;
           let targetY = base.y + swayY;
@@ -1129,24 +1629,16 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
 
           if (!isTeamAttacking && node.role !== 'GK') {
             const distToBall = Math.hypot(curBall.x - node.x, curBall.y - node.y);
-            const pressRadius = philLower.includes('gegenpressing') ? 115 : 68;
+            const pressRadius = philLower.includes('gegenpressing') ? 112 : 66;
             if (distToBall < pressRadius) {
-              const pull = philLower.includes('gegenpressing') ? 0.34 : 0.18;
+              const pull = philLower.includes('gegenpressing') ? 0.32 : 0.16;
               targetX += (curBall.x - targetX) * pull;
               targetY += (curBall.y - targetY) * pull;
             }
           }
 
-          if (
-            (evType === 'TACTICAL_SUB' || evType === 'INJURY_SUB') &&
-            node.playerId === ev?.animationCue?.actorPlayerId
-          ) {
-            targetX = 200;
-            targetY = 202;
-          }
-
-          const stiffness = 12.0;
-          const damping = 5.5;
+          const stiffness = 12.2;
+          const damping = 5.6;
           for (let step = 0; step < physicsSubSteps; step++) {
             const ax = (targetX - node.x) * stiffness - node.vx * damping;
             const ay = (targetY - node.y) * stiffness - node.vy * damping;
@@ -1155,33 +1647,72 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
             node.x += node.vx * subStepDt;
             node.y += node.vy * subStepDt;
           }
-
-          const domList = isHome ? homeNodeRefs.current : awayNodeRefs.current;
-          const gEl = domList[i];
-          if (gEl) {
-            gEl.setAttribute(
-              'transform',
-              `translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`
-            );
-            gEl.style.opacity = '1';
-          }
         }
       };
 
       updateTeamPhysics(
         sim.homeNodes,
         true,
-        activeTactics.homeForm,
         activeTactics.homePhil,
-        homeSurge
+        homeSurge,
+        homeActiveCount
       );
       updateTeamPhysics(
         sim.awayNodes,
         false,
-        activeTactics.awayForm,
         activeTactics.awayPhil,
-        awaySurge
+        awaySurge,
+        awayActiveCount
       );
+
+      // Gaya Tolak Jarak Dekat (Pairwise Soft Separation >= 13.5px) agar lingkaran tidak bertumpuk
+      const allActiveNodes = [...sim.homeNodes, ...sim.awayNodes].filter(
+        (n) => !n.isSentOff
+      );
+      const minSeparation = 13.5;
+      for (let i = 0; i < allActiveNodes.length; i++) {
+        for (let j = i + 1; j < allActiveNodes.length; j++) {
+          const a = allActiveNodes[i];
+          const b = allActiveNodes[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0.01 && dist < minSeparation) {
+            const push = (minSeparation - dist) * 0.35;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            if (a.role !== 'GK') {
+              a.x = Math.max(14, Math.min(386, a.x - nx * push));
+              a.y = Math.max(12, Math.min(198, a.y - ny * push));
+            }
+            if (b.role !== 'GK') {
+              b.x = Math.max(14, Math.min(386, b.x + nx * push));
+              b.y = Math.max(12, Math.min(198, b.y + ny * push));
+            }
+          }
+        }
+      }
+
+      // Render langsung ke atribut SVG DOM setelah pemisahan anti-tumpuk
+      sim.homeNodes.forEach((node, idx) => {
+        const gEl = homeNodeRefs.current[idx];
+        if (!gEl) return;
+        gEl.setAttribute(
+          'transform',
+          `translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`
+        );
+        gEl.style.opacity = node.isSentOff ? '0.22' : '1';
+      });
+
+      sim.awayNodes.forEach((node, idx) => {
+        const gEl = awayNodeRefs.current[idx];
+        if (!gEl) return;
+        gEl.setAttribute(
+          'transform',
+          `translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`
+        );
+        gEl.style.opacity = node.isSentOff ? '0.22' : '1';
+      });
 
       if (ballGroupRef.current) {
         const scale = 1 + ballElevation * 0.42;
@@ -1227,8 +1758,8 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
             evType === 'BIG_CHANCE_SAVED' ? keeperNode : actorNode;
           const labelStr =
             evType === 'BIG_CHANCE_SAVED'
-              ? `${getShortName(ev?.animationCue?.goalkeeperName, 1)} (GK)`
-              : `${labelTarget.shortName} (${labelTarget.positionCode})`;
+              ? `${getShortName(ev?.animationCue?.goalkeeperName || labelTarget.fullName, labelTarget.shirtNumber)} · kiper`
+              : `${labelTarget.shortName} · ${labelTarget.roleLabelId}`;
 
           activeActorLabelRef.current.setAttribute(
             'transform',
@@ -1258,11 +1789,11 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
       className={`w-full ${isExpandedView ? 'h-60 sm:h-72' : 'h-40 sm:h-48'} relative rounded-xl overflow-hidden border border-emerald-900/70 bg-emerald-950 shadow-inner select-none`}
     >
       <div className="absolute top-1.5 left-2 right-2 z-10 flex items-center justify-between pointer-events-none text-[10px] font-semibold">
-        <span className="px-2 py-0.5 rounded bg-sky-950/85 text-sky-200 border border-sky-700/50 truncate max-w-[44%]">
-          {activeTactics.homeForm} • {activeTactics.homePhil}
+        <span className="px-2 py-0.5 rounded bg-sky-950/85 text-sky-200 border border-sky-700/50 truncate max-w-[46%]">
+          {homeClubName} · {activeTactics.homeForm} ({activeTactics.homePhil})
         </span>
-        <span className="px-2 py-0.5 rounded bg-amber-950/85 text-amber-200 border border-amber-700/50 truncate max-w-[44%]">
-          {activeTactics.awayForm} • {activeTactics.awayPhil}
+        <span className="px-2 py-0.5 rounded bg-amber-950/85 text-amber-200 border border-amber-700/50 truncate max-w-[46%]">
+          {awayClubName} · {activeTactics.awayForm} ({activeTactics.awayPhil})
         </span>
       </div>
 
@@ -1281,7 +1812,9 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
                 ? 'bg-cyan-400 text-slate-950'
                 : overlayBadge.tone === 'CARD'
                   ? 'bg-rose-500 text-white'
-                  : 'bg-slate-900/90 text-slate-100 border border-slate-600'
+                  : overlayBadge.tone === 'SUB'
+                    ? 'bg-indigo-600 text-white'
+                    : 'bg-slate-900/90 text-slate-100 border border-slate-600'
           }`}
         >
           {overlayBadge.text}
@@ -1463,9 +1996,9 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
 
         <g ref={activeActorLabelRef} transform="translate(200, 120)">
           <rect
-            x="-34"
+            x="-58"
             y="-6"
-            width="68"
+            width="116"
             height="11"
             rx="3"
             fill="rgba(2, 6, 23, 0.82)"

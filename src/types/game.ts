@@ -23,6 +23,8 @@ import type {
   ClubFinancialSheet,
 } from '../engine/cbaCapAndDraftEngine';
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
+import type { ClubEntity, DynastyPlayerEntity } from './dynasty';
+import type { OffseasonWizardState } from '../engine/offseasonDynastyEngine';
 
 export type {
   TacticalPosition,
@@ -53,7 +55,12 @@ export interface PlayerEntity extends Player {
   contract: PlayerContract;
 }
 
-export type GameScreen = 'SETUP' | 'INITIAL_DRAFT' | 'DASHBOARD' | 'OFFSEASON';
+export type GameScreen =
+  | 'SETUP'
+  | 'INITIAL_DRAFT'
+  | 'DASHBOARD'
+  | 'OFFSEASON'
+  | 'OFFSEASON_DYNASTY_WIZARD';
 export type DashboardTab =
   | 'LINEUP'
   | 'TACTICS'
@@ -63,7 +70,8 @@ export type DashboardTab =
   | 'SCHEDULE'
   | 'STANDINGS'
   | 'REPORTS'
-  | 'AWARDS';
+  | 'AWARDS'
+  | 'SETTINGS';
 export type OffseasonStage = 'AWARDS_REPORT' | 'REGEN_DRAFT' | 'TRANSFER_MARKET';
 
 export type PreSeasonStage = 1 | 2 | 3 | 4 | 5;
@@ -170,4 +178,7 @@ export interface GameState {
   lastAiTransferLogs: AiTransferLog[];
   leagueHistory: LeagueHistoryState;
   committedMatchweekKeys?: string[];
+  offseasonDynastyWizard?: OffseasonWizardState | null;
+  offseasonDynastyClubs?: ClubEntity[];
+  offseasonLeagueExpiredFA?: DynastyPlayerEntity[];
 }

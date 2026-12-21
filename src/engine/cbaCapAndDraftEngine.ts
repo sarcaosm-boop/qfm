@@ -35,6 +35,12 @@ export const CBA_CONSTANTS = {
   TRADE_DEADLINE_WEEK: 24,
 } as const;
 
+export const TWO_WAY_RULES = {
+  MAX_TWO_WAY_SLOTS: CBA_CONSTANTS.TWO_WAY_MAX,
+  MAX_MATCHDAY_CALLUPS_PER_SEASON: CBA_CONSTANTS.TWO_WAY_MAX_CALLUPS,
+  FIXED_SALARY_M: CBA_CONSTANTS.TWO_WAY_SALARY,
+} as const;
+
 export type ContractType =
   | 'STANDARD'
   | 'ROOKIE_SCALE'
@@ -97,6 +103,7 @@ export interface ClubFinancialSheet {
   ledgerHistory?: ClubLedgerEntry[];
   secondApronPickFrozen?: boolean;
   isHardCappedAtFirstApron?: boolean;
+  stretchedDeadCapNextSeason?: number;
 }
 
 export interface ClubLedgerEntry {
@@ -129,6 +136,7 @@ export interface CapStatusReport {
   canUseFullMLE: boolean;
   canUseTaxpayerMLE: boolean;
   tradeMatchRatio: number; // 1.25 normal, 1.10 di atas First Apron
+  isHardCappedAtFirstApron: boolean;
 }
 
 export type OffseasonCbaStage =
@@ -140,6 +148,18 @@ export type OffseasonCbaStage =
   | 'FREE_AGENCY'
   | 'PRESEASON_CAMP';
 
+export interface DraftPickLogEntry {
+  pickNumber: number;
+  round: 1 | 2;
+  clubId: string;
+  clubName: string;
+  prospectId: string;
+  prospectName: string;
+  position: string;
+  overall: number;
+  isUser: boolean;
+}
+
 export interface ClubCbaState {
   clubId: string;
   seasonYear: number;
@@ -150,6 +170,11 @@ export interface ClubCbaState {
   pendingFreeAgents: DynastyPlayer[];
   pendingTeamOptions: DynastyPlayer[];
   lastSeasonLog: string[];
+  draftOrderSlots?: DraftOrderSlot[];
+  draftCursorIndex?: number;
+  draftPickLogs?: DraftPickLogEntry[];
+  openFaWave?: 1 | 2 | 3;
+  lastAiFaLogs?: string[];
 }
 
 function round2(num: number): number {
@@ -815,16 +840,17 @@ export function evaluateClubCapStatus(
     capTier,
     canUseFullMLE:
       totalCapPayroll < CBA_CONSTANTS.FIRST_APRON &&
-      finances.mleRemaining >= CBA_CONSTANTS.MLE_NON_TAXPAYER,
+      finances.mleRemaining > CBA_CONSTANTS.MLE_TAXPAYER,
     canUseTaxpayerMLE:
       totalCapPayroll < CBA_CONSTANTS.SECOND_APRON &&
-      finances.mleRemaining >= CBA_CONSTANTS.MLE_TAXPAYER,
+      finances.mleRemaining > 0,
     tradeMatchRatio:
       totalCapPayroll > CBA_CONSTANTS.SECOND_APRON
         ? 1.0
         : totalCapPayroll >= CBA_CONSTANTS.FIRST_APRON
           ? 1.1
           : 1.25,
+    isHardCappedAtFirstApron: Boolean(finances.isHardCappedAtFirstApron),
   };
 }
 
@@ -845,6 +871,10 @@ export function ensureExtendedClubFinances(
     ledgerHistory: Array.isArray(finances.ledgerHistory)
       ? finances.ledgerHistory
       : [],
+    isHardCappedAtFirstApron: Boolean(finances.isHardCappedAtFirstApron),
+    stretchedDeadCapNextSeason: round2(
+      finances.stretchedDeadCapNextSeason ?? 0
+    ),
   };
 }
 
@@ -952,6 +982,18 @@ export function checkFinancialSolvencyAndApron(params: {
     currentStatus.totalCapPayroll + additionalAnnualSalary
   );
   const projectedTax = calculateProgressiveLuxuryTax(projectedPayroll);
+
+  if (
+    finances.isHardCappedAtFirstApron &&
+    projectedPayroll > CBA_CONSTANTS.FIRST_APRON
+  ) {
+    return {
+      allowed: false,
+      projectedPayroll,
+      projectedTax,
+      warning: `Ditolak Hard Cap First Apron (€${CBA_CONSTANTS.FIRST_APRON.toFixed(1)}M): Penggunaan Full MLE (> €5,5M) mengunci plafon gaji di First Apron.`,
+    };
+  }
 
   if (
     projectedPayroll > CBA_CONSTANTS.LUXURY_TAX_LINE &&
@@ -1098,7 +1140,12 @@ export function validateContractSigning(params: {
   isBirdRightsExtension: boolean;
   isTwoWaySigning?: boolean;
   candidateAge?: number;
-}): { allowed: boolean; methodUsed: ContractType | null; reason?: string } {
+}): {
+  allowed: boolean;
+  methodUsed: ContractType | null;
+  reason?: string;
+  triggersFirstApronHardCap?: boolean;
+} {
   const {
     roster,
     finances,
@@ -1139,6 +1186,18 @@ export function validateContractSigning(params: {
     };
   }
 
+  const projectedPayroll = round2(status.totalCapPayroll + offeredSalary);
+  if (
+    finances.isHardCappedAtFirstApron &&
+    projectedPayroll > CBA_CONSTANTS.FIRST_APRON
+  ) {
+    return {
+      allowed: false,
+      methodUsed: null,
+      reason: `Ditolak Hard Cap First Apron (€${CBA_CONSTANTS.FIRST_APRON.toFixed(1)}M): Klub telah memakai Full MLE (> €5,5M) musim ini.`,
+    };
+  }
+
   // Jalur 1: Bird Rights (Perpanjangan pemain sendiri yang sudah >= 2 musim)
   if (isBirdRightsExtension) {
     return { allowed: true, methodUsed: 'STANDARD' };
@@ -1151,19 +1210,36 @@ export function validateContractSigning(params: {
 
   // Jalur 3: Mid-Level Exception (MLE)
   if (
-    status.canUseFullMLE &&
-    offeredSalary <= CBA_CONSTANTS.MLE_NON_TAXPAYER
+    status.totalCapPayroll < CBA_CONSTANTS.FIRST_APRON &&
+    offeredSalary <= Math.min(CBA_CONSTANTS.MLE_NON_TAXPAYER, finances.mleRemaining)
   ) {
-    return { allowed: true, methodUsed: 'MID_LEVEL_EXCEPTION' };
+    const usesFullMle = offeredSalary > CBA_CONSTANTS.MLE_TAXPAYER;
+    if (usesFullMle && projectedPayroll > CBA_CONSTANTS.FIRST_APRON) {
+      return {
+        allowed: false,
+        methodUsed: null,
+        reason:
+          'Pemakaian Full MLE (> €5,5M) memicu Hard Cap di First Apron (€148,0M) dan tidak boleh melewatinya.',
+      };
+    }
+    return {
+      allowed: true,
+      methodUsed: 'MID_LEVEL_EXCEPTION',
+      triggersFirstApronHardCap: usesFullMle,
+    };
   }
   if (
-    status.canUseTaxpayerMLE &&
-    offeredSalary <= CBA_CONSTANTS.MLE_TAXPAYER
+    status.totalCapPayroll < CBA_CONSTANTS.SECOND_APRON &&
+    offeredSalary <= Math.min(CBA_CONSTANTS.MLE_TAXPAYER, finances.mleRemaining)
   ) {
-    return { allowed: true, methodUsed: 'MID_LEVEL_EXCEPTION' };
+    return {
+      allowed: true,
+      methodUsed: 'MID_LEVEL_EXCEPTION',
+      triggersFirstApronHardCap: false,
+    };
   }
 
-  // Jalur 4: Veteran Minimum (Selalu tersedia meski di atas Second Apron)
+  // Jalur 4: Veteran Minimum (Selalu tersedia kecuali terkena Hard Cap First Apron)
   if (offeredSalary <= CBA_CONSTANTS.VETERAN_MINIMUM) {
     return { allowed: true, methodUsed: 'VETERAN_MIN' };
   }
@@ -1191,11 +1267,46 @@ export interface ContractNegotiationResult {
   methodUsed: ContractType | null;
   playerFeedback: string;
   updatedPlayer?: DynastyPlayer;
-  updatedFinances?: ExtendedClubFinancialSheet;
+  updatedFinances?: ExtendedClubWithHardCap;
 }
 
 export interface ExtendedClubWithHardCap extends ExtendedClubFinancialSheet {
   isHardCappedAtFirstApron?: boolean; // Aktif jika Full MLE > €5.5M dipakai
+}
+
+/**
+ * Kalkulasi indikator kesediaan pemain (0 - 99%) secara real-time untuk UI & Engine
+ */
+export function calculateContractOfferWillingness(params: {
+  player: DynastyPlayer;
+  offer: ContractOfferInput;
+  squadMorale: number;
+}): number {
+  const { player, offer, squadMorale } = params;
+  const fairSalary = estimateFairMarketSalary({
+    overall: player.overall,
+    age: player.age,
+    yearsWithClub: player.contract.yearsWithClub,
+  });
+
+  const salaryRatio = offer.offeredSalary / Math.max(0.9, fairSalary);
+  let willingness = 72;
+  if (salaryRatio >= 1) {
+    willingness += (salaryRatio - 1) * 140;
+  } else {
+    willingness -= (1 - salaryRatio) * 180;
+  }
+
+  if (player.age <= 26) {
+    willingness += offer.offeredYears >= 3 ? 6 : -10;
+  } else if (player.age >= 32) {
+    willingness += offer.offeredYears <= 2 ? 6 : -5;
+  }
+
+  if (player.contract.yearsWithClub >= 2) willingness += 6;
+  if (squadMorale >= 80) willingness += 5;
+
+  return Math.round(Math.max(5, Math.min(99, willingness)));
 }
 
 /**
@@ -1217,27 +1328,20 @@ export function negotiateContractExtension(params: {
     yearsWithClub: player.contract.yearsWithClub,
   });
 
-  // Hitung skor kesediaan pemain (0 - 100)
-  const salaryRatio = offer.offeredSalary / Math.max(0.9, fairSalary);
-  let willingness = 72;
-  if (salaryRatio >= 1) {
-    willingness += (salaryRatio - 1) * 140;
-  } else {
-    willingness -= (1 - salaryRatio) * 180;
+  const finalWillingness = calculateContractOfferWillingness({
+    player,
+    offer,
+    squadMorale,
+  });
+
+  if (player.contract.isTwoWay && status.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX) {
+    return {
+      accepted: false,
+      willingnessScore: finalWillingness,
+      methodUsed: null,
+      playerFeedback: `Skuad utama penuh (${CBA_CONSTANTS.ROSTER_MAX}/${CBA_CONSTANTS.ROSTER_MAX}). Lepas atau tukar pemain terlebih dahulu sebelum memberi kontrak standar.`,
+    };
   }
-
-  // Preferensi durasi berdasarkan usia
-  if (player.age <= 26) {
-    willingness += offer.offeredYears >= 3 ? 6 : -10;
-  } else if (player.age >= 32) {
-    willingness += offer.offeredYears <= 2 ? 6 : -5;
-  }
-
-  // Bonus loyalitas Bird Rights & atmosfer ruang ganti
-  if (player.contract.yearsWithClub >= 2) willingness += 6;
-  if (squadMorale >= 80) willingness += 5;
-
-  const finalWillingness = Math.round(Math.max(5, Math.min(99, willingness)));
 
   if (finalWillingness < 70) {
     const requestedMin = round2(fairSalary * 0.96);
@@ -1249,11 +1353,21 @@ export function negotiateContractExtension(params: {
     };
   }
 
+  const maxAllowed = calculateMaxAllowedSalary(player.contract.yearsWithClub);
+  if (offer.offeredSalary > maxAllowed) {
+    return {
+      accepted: false,
+      willingnessScore: finalWillingness,
+      methodUsed: null,
+      playerFeedback: `Melebihi batas gaji maksimum CBA untuk masa bakti pemain (€${maxAllowed}M/musim).`,
+    };
+  }
+
   // Validasi aturan CBA (Bird Rights vs Early Bird vs Cap Space vs MLE)
-  const salaryDelta = round2(offer.offeredSalary - player.contract.annualSalary);
-  const projectedPayroll = round2(
-    status.totalCapPayroll + Math.max(0, salaryDelta)
-  );
+  const salaryDelta = player.contract.isTwoWay
+    ? round2(offer.offeredSalary)
+    : round2(offer.offeredSalary - player.contract.annualSalary);
+  const projectedPayroll = round2(status.totalCapPayroll + salaryDelta);
 
   // Cek Hard-Cap First Apron jika pernah aktif musim ini
   if (
@@ -1265,7 +1379,7 @@ export function negotiateContractExtension(params: {
       willingnessScore: finalWillingness,
       methodUsed: null,
       playerFeedback:
-        'Ditolak Liga: Klub terkena Hard Cap di First Apron (€148,0M) karena pemakaian Full MLE musim ini.',
+        'Ditolak Liga: Klub terkena Hard Cap di First Apron (€148,0M) karena pemakaian Full MLE (> €5,5M) musim ini.',
     };
   }
 
@@ -1278,15 +1392,6 @@ export function negotiateContractExtension(params: {
   if (projectedPayroll <= CBA_CONSTANTS.SOFT_SALARY_CAP) {
     methodUsed = 'STANDARD';
   } else if (hasFullBirdRights) {
-    const maxAllowed = calculateMaxAllowedSalary(player.contract.yearsWithClub);
-    if (offer.offeredSalary > maxAllowed) {
-      return {
-        accepted: false,
-        willingnessScore: finalWillingness,
-        methodUsed: null,
-        playerFeedback: `Melebihi batas gaji maksimum CBA untuk masa bakti pemain (€${maxAllowed}M/musim).`,
-      };
-    }
     methodUsed = 'STANDARD';
   } else if (hasEarlyBirdRights) {
     const earlyBirdCeiling = round2(
@@ -1305,8 +1410,18 @@ export function negotiateContractExtension(params: {
     }
     methodUsed = 'STANDARD';
   } else if (offer.useMLEIfOverCap && nextMleRemaining >= offer.offeredSalary) {
+    if (status.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON) {
+      return {
+        accepted: false,
+        willingnessScore: finalWillingness,
+        methodUsed: null,
+        playerFeedback:
+          'Klub melewati Second Apron (€162,0M): Seluruh Mid-Level Exception dibekukan oleh CBA.',
+      };
+    }
     if (
-      projectedPayroll > CBA_CONSTANTS.FIRST_APRON &&
+      (status.totalCapPayroll >= CBA_CONSTANTS.FIRST_APRON ||
+        projectedPayroll > CBA_CONSTANTS.FIRST_APRON) &&
       offer.offeredSalary > CBA_CONSTANTS.MLE_TAXPAYER
     ) {
       return {
@@ -1314,7 +1429,7 @@ export function negotiateContractExtension(params: {
         willingnessScore: finalWillingness,
         methodUsed: null,
         playerFeedback:
-          'Di atas First Apron (€148M), jatah Taxpayer MLE dibatasi maksimal €5,5M/musim.',
+          'Pemakaian Full MLE (> €5,5M) memicu Hard Cap di First Apron (€148,0M) dan tidak boleh melewatinya. Gunakan maksimal €5,5M (Taxpayer MLE).',
       };
     }
     methodUsed = 'MID_LEVEL_EXCEPTION';
@@ -1333,13 +1448,18 @@ export function negotiateContractExtension(params: {
     };
   }
 
+  const finalContractType: ContractType =
+    methodUsed === 'STANDARD' && offer.offeredSalary >= maxAllowed * 0.95
+      ? 'MAX_CONTRACT'
+      : methodUsed;
+
   const updatedPlayer: DynastyPlayer = {
     ...player,
     contract: {
       ...player.contract,
       annualSalary: round2(offer.offeredSalary),
       yearsRemaining: Math.max(1, Math.min(5, offer.offeredYears)),
-      contractType: methodUsed,
+      contractType: finalContractType,
       hasTeamOption: false,
       isTwoWay: false,
     },
@@ -1348,14 +1468,127 @@ export function negotiateContractExtension(params: {
   return {
     accepted: true,
     willingnessScore: finalWillingness,
-    methodUsed,
-    playerFeedback: `${player.name} resmi menandatangani kontrak baru (€${round2(offer.offeredSalary)}M/musim selama ${offer.offeredYears} tahun) melalui jalur ${hasFullBirdRights ? 'Bird Rights' : methodUsed}.`,
+    methodUsed: finalContractType,
+    playerFeedback: `${player.name} resmi menandatangani kontrak baru (€${round2(offer.offeredSalary)}M/musim selama ${offer.offeredYears} tahun) melalui jalur ${hasFullBirdRights ? 'Bird Rights' : hasEarlyBirdRights && projectedPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP ? 'Early Bird' : finalContractType}${triggerHardCap && !finances.isHardCappedAtFirstApron ? ' • Hard Cap First Apron (€148M) aktif' : ''}.`,
     updatedPlayer,
     updatedFinances: {
       ...finances,
       mleRemaining: nextMleRemaining,
       isHardCappedAtFirstApron: triggerHardCap,
     },
+  };
+}
+
+export interface WaiveImpactPreview {
+  canWaive: boolean;
+  blockedReason?: string;
+  canStretch: boolean;
+  stretchIneligibleReason?: string;
+  addedDeadCap: number;
+  nextSeasonDeadCap: number;
+  savedSalary: number;
+  currentTotalPayroll: number;
+  projectedTotalPayroll: number;
+  currentCapSpace: number;
+  projectedCapSpace: number;
+  currentDeadCap: number;
+  projectedDeadCap: number;
+}
+
+export function previewWaiveImpact(params: {
+  playerId: string;
+  roster: DynastyPlayer[];
+  finances: ClubFinancialSheet;
+  useStretchProvision?: boolean;
+}): WaiveImpactPreview | null {
+  const { playerId, roster, finances, useStretchProvision = false } = params;
+  const target = roster.find((p) => p.id === playerId);
+  if (!target) return null;
+
+  const status = evaluateClubCapStatus(roster, finances);
+  const mainRoster = roster.filter((p) => !p.contract.isTwoWay);
+  const gkCount = mainRoster.filter(
+    (p) => p.position.toUpperCase() === 'GK'
+  ).length;
+
+  let canWaive = true;
+  let blockedReason: string | undefined;
+
+  if (!target.contract.isTwoWay) {
+    if (mainRoster.length <= CBA_CONSTANTS.ROSTER_MIN) {
+      canWaive = false;
+      blockedReason = `Skuad Utama minimal ${CBA_CONSTANTS.ROSTER_MIN} pemain (saat ini ${mainRoster.length}).`;
+    } else if (
+      target.position.toUpperCase() === 'GK' &&
+      gkCount <= CBA_CONSTANTS.MIN_PURE_GK
+    ) {
+      canWaive = false;
+      blockedReason = `Minimal ${CBA_CONSTANTS.MIN_PURE_GK} kiper aktif wajib dipertahankan (saat ini ${gkCount}).`;
+    }
+  }
+
+  const canStretch =
+    !target.contract.isTwoWay &&
+    target.contract.yearsRemaining >= 2 &&
+    target.contract.annualSalary >= 4.0;
+
+  let stretchIneligibleReason: string | undefined;
+  if (target.contract.isTwoWay) {
+    stretchIneligibleReason = 'Kontrak Two-Way langsung bebas tanpa Dead Cap.';
+  } else if (target.contract.yearsRemaining < 2) {
+    stretchIneligibleReason = 'Butuh sisa kontrak minimal 2 tahun untuk Stretch.';
+  } else if (target.contract.annualSalary < 4.0) {
+    stretchIneligibleReason = 'Gaji minimal €4,0M/musim untuk Stretch Provision.';
+  }
+
+  if (target.contract.isTwoWay) {
+    return {
+      canWaive,
+      blockedReason,
+      canStretch: false,
+      stretchIneligibleReason,
+      addedDeadCap: 0,
+      nextSeasonDeadCap: 0,
+      savedSalary: 0,
+      currentTotalPayroll: status.totalCapPayroll,
+      projectedTotalPayroll: status.totalCapPayroll,
+      currentCapSpace: status.availableCapSpace,
+      projectedCapSpace: status.availableCapSpace,
+      currentDeadCap: finances.deadCapPenalty,
+      projectedDeadCap: finances.deadCapPenalty,
+    };
+  }
+
+  const applyStretch = useStretchProvision && canStretch;
+  const totalRemainingValue = round2(
+    target.contract.annualSalary * Math.max(1, target.contract.yearsRemaining)
+  );
+  const addedDeadCap = applyStretch
+    ? round2((totalRemainingValue * 0.7) / 2)
+    : round2(target.contract.annualSalary * 0.6);
+  const nextSeasonDeadCap = applyStretch ? addedDeadCap : 0;
+
+  const projectedTotalPayroll = round2(
+    Math.max(0, status.totalCapPayroll - target.contract.annualSalary + addedDeadCap)
+  );
+  const projectedCapSpace = round2(
+    Math.max(0, CBA_CONSTANTS.SOFT_SALARY_CAP - projectedTotalPayroll)
+  );
+
+  return {
+    canWaive,
+    blockedReason,
+    canStretch,
+    stretchIneligibleReason,
+    addedDeadCap,
+    nextSeasonDeadCap,
+    savedSalary: round2(target.contract.annualSalary - addedDeadCap),
+    currentTotalPayroll: status.totalCapPayroll,
+    projectedTotalPayroll,
+    currentCapSpace: status.availableCapSpace,
+    projectedCapSpace,
+    currentDeadCap: finances.deadCapPenalty,
+    projectedDeadCap: round2(finances.deadCapPenalty + addedDeadCap),
   };
 }
 
@@ -1410,7 +1643,10 @@ export function executeWaivePlayer(params: {
   const gkCount = mainRoster.filter(
     (p) => p.position.toUpperCase() === 'GK'
   ).length;
-  if (target.position.toUpperCase() === 'GK' && gkCount <= 2) {
+  if (
+    target.position.toUpperCase() === 'GK' &&
+    gkCount <= CBA_CONSTANTS.MIN_PURE_GK
+  ) {
     return {
       success: false,
       message:
@@ -1436,11 +1672,14 @@ export function executeWaivePlayer(params: {
   const nextFinances: ExtendedClubWithHardCap = {
     ...finances,
     deadCapPenalty: round2(finances.deadCapPenalty + addedDeadCap),
+    stretchedDeadCapNextSeason: canStretch
+      ? round2((finances.stretchedDeadCapNextSeason ?? 0) + addedDeadCap)
+      : round2(finances.stretchedDeadCapNextSeason ?? 0),
     ledgerHistory: [
       ...(finances.ledgerHistory ?? []),
       {
         week: 0,
-        label: `Dead Cap Waive: ${target.name}${canStretch ? ' (Stretch)' : ''}`,
+        label: `Dead Cap Waive: ${target.name}${canStretch ? ' (Stretch 2 Musim)' : ''}`,
         amount: -addedDeadCap,
       },
     ].slice(-30),
@@ -1449,8 +1688,8 @@ export function executeWaivePlayer(params: {
   return {
     success: true,
     message: canStretch
-      ? `${target.name} dilepas dengan Stretch Provision. Beban Dead Cap €${addedDeadCap}M/musim diterapkan untuk membuka ruang gaji segera.`
-      : `${target.name} resmi dilepas (Standard Waive). Beban Dead Cap musim ini bertambah €${addedDeadCap}M.`,
+      ? `${target.name} dilepas dengan Stretch Provision & masuk Bursa Free Agent. Dead Cap €${addedDeadCap}M/musim (dicicil 2 musim).`
+      : `${target.name} resmi dilepas (Standard Waive) & masuk Bursa Free Agent. Dead Cap musim ini bertambah €${addedDeadCap}M.`,
     updatedRoster: roster.filter((p) => p.id !== playerId),
     updatedFinances: nextFinances,
     waivedPlayer: target,
@@ -1463,12 +1702,13 @@ export function executeWaivePlayer(params: {
 export function exerciseRookieTeamOption(params: {
   playerId: string;
   roster: DynastyPlayer[];
+  finances?: ExtendedClubWithHardCap;
 }): {
   success: boolean;
   message: string;
   updatedRoster: DynastyPlayer[];
 } {
-  const { playerId, roster } = params;
+  const { playerId, roster, finances } = params;
   const target = roster.find((p) => p.id === playerId);
 
   if (!target || !target.contract.hasTeamOption) {
@@ -1480,6 +1720,20 @@ export function exerciseRookieTeamOption(params: {
   }
 
   const optionSalary = round2(target.contract.annualSalary * 1.22);
+  if (finances?.isHardCappedAtFirstApron) {
+    const status = evaluateClubCapStatus(roster, finances);
+    const projectedPayroll = round2(
+      status.totalCapPayroll + (optionSalary - target.contract.annualSalary)
+    );
+    if (projectedPayroll > CBA_CONSTANTS.FIRST_APRON) {
+      return {
+        success: false,
+        message: `Ditolak Hard Cap First Apron (€${CBA_CONSTANTS.FIRST_APRON.toFixed(1)}M): Opsi tahun ke-4 ${target.name} mendorong payroll ke €${projectedPayroll}M.`,
+        updatedRoster: roster,
+      };
+    }
+  }
+
   const updatedRoster = roster.map((p) =>
     p.id === playerId
       ? {
@@ -1496,7 +1750,7 @@ export function exerciseRookieTeamOption(params: {
 
   return {
     success: true,
-    message: `Team Option diaktifkan untuk ${target.name} (€${optionSalary}M untuk 1 musim ke depan).`,
+    message: `Team Option tahun ke-4 diaktifkan untuk ${target.name} (€${optionSalary}M untuk 1 musim ke depan).`,
     updatedRoster,
   };
 }
@@ -2121,6 +2375,16 @@ export function evaluateTradeProposal(params: {
   const projectedPayroll = round2(
     userCapStatus.totalCapPayroll - outSalary + inSalary
   );
+  if (
+    userCapStatus.isHardCappedAtFirstApron &&
+    projectedPayroll > CBA_CONSTANTS.FIRST_APRON
+  ) {
+    return {
+      isLegal: false,
+      reason: `Ditolak Hard Cap First Apron (€${CBA_CONSTANTS.FIRST_APRON.toFixed(1)}M): Trade mendorong payroll ke €${projectedPayroll}M setelah klub memakai Full MLE (> €5,5M).`,
+    };
+  }
+
   if (projectedPayroll <= CBA_CONSTANTS.SOFT_SALARY_CAP) {
     return {
       isLegal: true,
@@ -2284,7 +2548,8 @@ export function advanceRosterToNewSeason(params: {
     teamOptionDecisions,
     nextFinances: {
       treasuryCash: round2(Math.max(5, finances.treasuryCash + netCashChange)),
-      deadCapPenalty: 0,
+      deadCapPenalty: round2(finances.stretchedDeadCapNextSeason ?? 0),
+      stretchedDeadCapNextSeason: 0,
       mleRemaining:
         capReport.totalCapPayroll >= CBA_CONSTANTS.FIRST_APRON
           ? CBA_CONSTANTS.MLE_TAXPAYER
@@ -2811,10 +3076,652 @@ export function seedClubCbaState(
     seasonYear,
     roster,
     finances,
-    freeAgentPool: generateFreeAgentPool(seasonYear, 16),
+    freeAgentPool: buildOpenFreeAgentPool([], seasonYear),
     draftedIds: [],
     pendingFreeAgents: [],
     pendingTeamOptions: [],
     lastSeasonLog: [],
+    openFaWave: 1,
+    draftCursorIndex: 0,
+    draftPickLogs: [],
+    lastAiFaLogs: [],
+  };
+}
+
+// ============================================================================
+// ROOKIE DRAFT LOTTERY, 3-WAVE OPEN FREE AGENCY & AI TRADE MACHINE
+// ============================================================================
+
+export interface DraftOrderSlot {
+  pickNumber: number; // 1 - 40
+  round: 1 | 2;
+  clubId: string;
+  clubName: string;
+  originalClubName: string;
+  isFrozenPenalty?: boolean;
+}
+
+export interface FreeAgentListing extends DynastyPlayer {
+  askingSalary: number; // dalam € Juta / musim
+  preferredYears: number; // 1 - 4 tahun
+  waveTier: 1 | 2 | 3;
+}
+
+export interface ClubTradeEntity {
+  id: string;
+  name: string;
+  marketTier: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
+  roster: DynastyPlayer[];
+  finances: ExtendedClubWithHardCap;
+}
+
+export interface TradeProposalPayload {
+  userClub: ClubTradeEntity;
+  partnerClub: ClubTradeEntity;
+  userOutgoingPlayers: DynastyPlayer[];
+  userOutgoingPicks: DraftPickAsset[];
+  partnerOutgoingPlayers: DynastyPlayer[];
+  partnerOutgoingPicks: DraftPickAsset[];
+  currentWeek: number;
+  isOffseason: boolean;
+}
+
+export interface TradeExecutionOutcome {
+  accepted: boolean;
+  reason: string;
+  userPackageScore: number;
+  partnerPackageScore: number;
+  updatedUserClub?: ClubTradeEntity;
+  updatedPartnerClub?: ClubTradeEntity;
+}
+
+/**
+ * 1. GENERATOR URUTAN DRAFT 2 PUTARAN (40 PICK) DENGAN LOTERE & PENALTI SECOND APRON
+ */
+export function buildTwoRoundDraftOrder(
+  clubsRankedFirstToLast: Array<{
+    clubId: string;
+    clubName: string;
+    finalRank: number; // 1 (juara) s/d 20 (juru kunci)
+    secondApronFrozen: boolean;
+    ownedPicks: DraftPickAsset[];
+  }>,
+  seasonYear: number
+): DraftOrderSlot[] {
+  const ordered = [...clubsRankedFirstToLast].sort(
+    (a, b) => b.finalRank - a.finalRank
+  ); // Peringkat 20 di indeks 0 ... Peringkat 1 di indeks 19
+
+  // Lotere ringan berbobot deterministik untuk 6 klub terbawah memperebutkan Pick #1-#4
+  const lotteryContenders = ordered.slice(0, 6);
+  const nonLottery = ordered.slice(6);
+
+  const lotterySorted = [...lotteryContenders].sort((a, b) => {
+    const scoreA = a.finalRank * 10 + ((seasonYear * 7 + a.finalRank * 3) % 19);
+    const scoreB = b.finalRank * 10 + ((seasonYear * 7 + b.finalRank * 3) % 19);
+    return scoreB - scoreA;
+  });
+
+  let round1BaseOrder = [...lotterySorted, ...nonLottery];
+
+  // Penalti Second Apron: klub di atas €162M terlempar ke Pick #20
+  const safeClubs = round1BaseOrder.filter((c) => !c.secondApronFrozen);
+  const frozenClubs = round1BaseOrder.filter((c) => c.secondApronFrozen);
+  round1BaseOrder = [...safeClubs, ...frozenClubs];
+
+  const slots: DraftOrderSlot[] = [];
+
+  // Putaran 1 (Pick 1 - 20)
+  round1BaseOrder.forEach((club, idx) => {
+    slots.push({
+      pickNumber: idx + 1,
+      round: 1,
+      clubId: club.clubId,
+      clubName: club.clubName,
+      originalClubName: club.clubName,
+      isFrozenPenalty: club.secondApronFrozen,
+    });
+  });
+
+  // Putaran 2 (Pick 21 - 40, urutan murni peringkat terbawah ke teratas)
+  ordered.forEach((club, idx) => {
+    slots.push({
+      pickNumber: 21 + idx,
+      round: 2,
+      clubId: club.clubId,
+      clubName: club.clubName,
+      originalClubName: club.clubName,
+    });
+  });
+
+  return slots;
+}
+
+/**
+ * 2. AI MEMILIH PROSPEK TERBAIK SESUAI KEBUTUHAN POSISI SKUAD
+ */
+export function selectBestProspectForAIClub(
+  aiRoster: DynastyPlayer[],
+  availableProspects: DraftProspect[]
+): DraftProspect | null {
+  if (availableProspects.length === 0) return null;
+
+  const gkCount = aiRoster.filter((p) => p.position.toUpperCase() === 'GK').length;
+  const defCount = aiRoster.filter((p) =>
+    ['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(p.position.toUpperCase())
+  ).length;
+  const midCount = aiRoster.filter((p) =>
+    ['CDM', 'CM', 'CAM', 'LM', 'RM'].includes(p.position.toUpperCase())
+  ).length;
+  const fwdCount = aiRoster.filter((p) =>
+    ['ST', 'CF', 'LW', 'RW'].includes(p.position.toUpperCase())
+  ).length;
+
+  let bestProspect = availableProspects[0];
+  let bestScore = -999;
+
+  // Evaluasi 8 prospek teratas yang tersedia
+  const shortlist = availableProspects.slice(0, 8);
+  for (const candidate of shortlist) {
+    const pos = candidate.position.toUpperCase();
+    let needBonus = 0;
+    if (pos === 'GK' && gkCount < 2) needBonus = 18;
+    else if (['CB', 'LB', 'RB'].includes(pos) && defCount < 6) needBonus = 8;
+    else if (['CDM', 'CM', 'CAM'].includes(pos) && midCount < 6) needBonus = 7;
+    else if (['ST', 'LW', 'RW'].includes(pos) && fwdCount < 4) needBonus = 8;
+
+    const score = candidate.overall * 0.65 + candidate.potential * 0.35 + needBonus;
+    if (score > bestScore) {
+      bestScore = score;
+      bestProspect = candidate;
+    }
+  }
+
+  return bestProspect;
+}
+
+/**
+ * 3. REKRUT PROSPEK UNDRAFTED U-21 KE SLOT AKADEMI TWO-WAY (€0.45M BEBAS CAP)
+ */
+export function signProspectToTwoWaySlot(params: {
+  prospect: DraftProspect;
+  roster: DynastyPlayer[];
+}): { success: boolean; message: string; updatedRoster: DynastyPlayer[] } {
+  const { prospect, roster } = params;
+  const twoWayCount = roster.filter((p) => p.contract.isTwoWay).length;
+
+  if (twoWayCount >= CBA_CONSTANTS.TWO_WAY_MAX) {
+    return {
+      success: false,
+      message: 'Slot Akademi Two-Way sudah penuh (2/2 pemain).',
+      updatedRoster: roster,
+    };
+  }
+  if (prospect.age > 21) {
+    return {
+      success: false,
+      message: 'Hanya pemain berusia 21 tahun ke bawah yang memenuhi syarat kontrak Two-Way.',
+      updatedRoster: roster,
+    };
+  }
+
+  const academyPlayer: DynastyPlayer = {
+    id: prospect.id,
+    name: prospect.name,
+    age: prospect.age,
+    position: prospect.position,
+    overall: prospect.overall,
+    potential: prospect.potential,
+    stamina: 96,
+    contract: {
+      annualSalary: CBA_CONSTANTS.TWO_WAY_SALARY,
+      yearsRemaining: 2,
+      contractType: 'TWO_WAY',
+      yearsWithClub: 0,
+      hasTeamOption: false,
+      isTwoWay: true,
+    },
+  };
+
+  return {
+    success: true,
+    message: `${prospect.name} direkrut ke Slot Akademi Two-Way (€0,45M/musim, bebas dari hitungan Salary Cap).`,
+    updatedRoster: [...roster, academyPlayer],
+  };
+}
+
+/**
+ * 4. GENERATOR BURSA FREE AGENT TERBUKA (GABUNGAN KONTRAK HABIS + VETERAN PASAR)
+ */
+export function buildOpenFreeAgentPool(
+  expiredOrWaivedPlayers: DynastyPlayer[],
+  seasonYear: number
+): FreeAgentListing[] {
+  const seenIds = new Set<string>();
+  const listings: FreeAgentListing[] = [];
+
+  const toListing = (p: DynastyPlayer): FreeAgentListing => {
+    const ask = estimateFairMarketSalary({
+      overall: p.overall,
+      age: p.age,
+      yearsWithClub: 0,
+    });
+    const waveTier: 1 | 2 | 3 =
+      p.overall >= 78 ? 1 : p.overall >= 70 ? 2 : 3;
+    return {
+      ...p,
+      askingSalary: ask,
+      preferredYears: p.age <= 27 ? 3 : p.age <= 31 ? 2 : 1,
+      waveTier,
+    };
+  };
+
+  for (const p of expiredOrWaivedPlayers) {
+    if (!seenIds.has(p.id)) {
+      seenIds.add(p.id);
+      listings.push(toListing(p));
+    }
+  }
+
+  // Tambah stok pemain bebas transfer internasional agar pasar selalu hidup (minimal 36 pemain)
+  const positions = ['GK', 'CB', 'LB', 'RB', 'CDM', 'CM', 'CAM', 'LW', 'RW', 'ST'];
+  let idx = 0;
+  while (listings.length < 36) {
+    const pos = positions[idx % positions.length];
+    const ovr = 64 + ((idx * 5 + seasonYear) % 21); // OVR 64 - 84
+    const age = 22 + ((idx * 3 + seasonYear) % 13); // Usia 22 - 34
+    const fn = FIRST_NAMES[(idx * 5 + seasonYear * 2) % FIRST_NAMES.length];
+    const ln = LAST_NAMES[(idx * 9 + seasonYear * 5) % LAST_NAMES.length];
+    const id = `fa_${seasonYear}_${idx + 1}`;
+
+    if (!seenIds.has(id)) {
+      seenIds.add(id);
+      listings.push(
+        toListing({
+          id,
+          name: `${fn} ${ln}`,
+          age,
+          position: pos,
+          overall: ovr,
+          potential: age <= 24 ? Math.min(90, ovr + 6) : ovr,
+          stamina: 92,
+          contract: {
+            annualSalary: 0,
+            yearsRemaining: 0,
+            contractType: 'STANDARD',
+            yearsWithClub: 0,
+            hasTeamOption: false,
+            isTwoWay: false,
+          },
+        })
+      );
+    }
+    idx += 1;
+  }
+
+  return listings.sort((a, b) => b.overall - a.overall);
+}
+
+/**
+ * 5. PENGAJUAN TAWARAN REKRUTMEN DI OPEN FREE AGENCY
+ */
+export function signFreeAgentPlayer(params: {
+  freeAgent: FreeAgentListing;
+  roster: DynastyPlayer[];
+  finances: ExtendedClubWithHardCap;
+  squadMorale: number;
+  offeredSalary: number;
+  offeredYears: number;
+  useMLE: boolean;
+}): {
+  accepted: boolean;
+  feedback: string;
+  updatedRoster: DynastyPlayer[];
+  updatedFinances: ExtendedClubWithHardCap;
+} {
+  const {
+    freeAgent,
+    roster,
+    finances,
+    squadMorale,
+    offeredSalary,
+    offeredYears,
+    useMLE,
+  } = params;
+
+  // 1. Cek kesediaan pemain menerima tawaran gaji & durasi
+  const ratio = offeredSalary / Math.max(0.9, freeAgent.askingSalary);
+  let score = 70 + (ratio >= 1 ? (ratio - 1) * 145 : -(1 - ratio) * 185);
+  if (freeAgent.age <= 27 && offeredYears >= 3) score += 6;
+  if (squadMorale >= 78) score += 4;
+
+  if (score < 70) {
+    return {
+      accepted: false,
+      feedback: `${freeAgent.name} menolak tawaran ini. Ia menginginkan sekitar €${freeAgent.askingSalary}M/musim (${freeAgent.preferredYears} tahun).`,
+      updatedRoster: roster,
+      updatedFinances: finances,
+    };
+  }
+
+  // 2. Cek solvabilitas kas direksi & batas Hard Cap First Apron
+  const solvency = checkFinancialSolvencyAndApron({
+    roster,
+    finances,
+    additionalAnnualSalary: offeredSalary,
+  });
+  if (!solvency.allowed) {
+    return {
+      accepted: false,
+      feedback: solvency.warning || 'Direksi memblokir penandatanganan karena batas aman kas.',
+      updatedRoster: roster,
+      updatedFinances: finances,
+    };
+  }
+
+  const status = evaluateClubCapStatus(roster, finances);
+  const projectedPayroll = round2(status.totalCapPayroll + offeredSalary);
+  if (
+    finances.isHardCappedAtFirstApron &&
+    projectedPayroll > CBA_CONSTANTS.FIRST_APRON
+  ) {
+    return {
+      accepted: false,
+      feedback: 'Klub terkena Hard Cap di First Apron (€148,0M) musim ini sehingga kontrak ini tidak sah.',
+      updatedRoster: roster,
+      updatedFinances: finances,
+    };
+  }
+
+  // 3. Validasi jalur CBA (Cap Space / MLE / Veteran Minimum)
+  const capCheck = validateContractSigning({
+    roster,
+    finances,
+    offeredSalary,
+    isBirdRightsExtension: false,
+    isTwoWaySigning: false,
+  });
+
+  if (!capCheck.allowed || !capCheck.methodUsed) {
+    return {
+      accepted: false,
+      feedback: capCheck.reason || 'Ruang gaji tidak mencukupi untuk merekrut pemain ini.',
+      updatedRoster: roster,
+      updatedFinances: finances,
+    };
+  }
+
+  if (capCheck.methodUsed === 'MID_LEVEL_EXCEPTION' && !useMLE) {
+    return {
+      accepted: false,
+      feedback: 'Ruang Cap Space murni habis. Centang opsi gunakan Mid-Level Exception (MLE) untuk menyelesaikan kontrak ini.',
+      updatedRoster: roster,
+      updatedFinances: finances,
+    };
+  }
+
+  let nextMle = finances.mleRemaining;
+  let triggerHardCap = finances.isHardCappedAtFirstApron ?? false;
+  if (capCheck.methodUsed === 'MID_LEVEL_EXCEPTION') {
+    nextMle = round2(Math.max(0, nextMle - offeredSalary));
+    if (offeredSalary > CBA_CONSTANTS.MLE_TAXPAYER) {
+      triggerHardCap = true;
+    }
+  }
+
+  const signedPlayer: DynastyPlayer = {
+    ...freeAgent,
+    stamina: 95,
+    contract: {
+      annualSalary: round2(offeredSalary),
+      yearsRemaining: Math.max(1, Math.min(5, offeredYears)),
+      contractType: capCheck.methodUsed,
+      yearsWithClub: 0,
+      hasTeamOption: false,
+      isTwoWay: false,
+    },
+  };
+
+  return {
+    accepted: true,
+    feedback: `${freeAgent.name} resmi bergabung dengan kontrak €${round2(offeredSalary)}M/musim (${offeredYears} tahun) via ${capCheck.methodUsed}.`,
+    updatedRoster: [...roster, signedPlayer],
+    updatedFinances: {
+      ...finances,
+      mleRemaining: nextMle,
+      isHardCappedAtFirstApron: triggerHardCap,
+    },
+  };
+}
+
+/**
+ * 6. SKOR VALUASI ASET UNTUK TRADE MACHINE (PEMAIN + DRAFT PICK)
+ */
+export function evaluateTradeAssetPackageScore(params: {
+  players: DynastyPlayer[];
+  picks: DraftPickAsset[];
+}): number {
+  const { players, picks } = params;
+  let totalScore = 0;
+
+  for (const p of players) {
+    const skillBase = Math.pow(Math.max(1, p.overall - 54), 2) * 0.18;
+    const youthBonus =
+      p.age <= 23 ? Math.max(0, p.potential - p.overall) * 1.15 : 0;
+    const fairSal = estimateFairMarketSalary({
+      overall: p.overall,
+      age: p.age,
+    });
+    // Kontrak murah (seperti Rookie Scale) memberi nilai tambah tinggi
+    const contractSurplus = (fairSal - p.contract.annualSalary) * 0.85;
+    totalScore += skillBase + youthBonus + contractSurplus;
+  }
+
+  for (const pick of picks) {
+    if (pick.round === 1) {
+      totalScore += pick.frozenToEndOfRound ? 18 : 27;
+    } else {
+      totalScore += 8;
+    }
+  }
+
+  return round2(totalScore);
+}
+
+/**
+ * 7. EKSEKUSI PENUH TRADE MACHINE (CEK DEADLINE, CBA CAP/APRON, BATAS SKUAD 18-23, & AI GM)
+ */
+export function proposeAndExecuteTrade(
+  payload: TradeProposalPayload
+): TradeExecutionOutcome {
+  const {
+    userClub,
+    partnerClub,
+    userOutgoingPlayers,
+    userOutgoingPicks,
+    partnerOutgoingPlayers,
+    partnerOutgoingPicks,
+    currentWeek,
+    isOffseason,
+  } = payload;
+
+  if (!isOffseason && currentWeek > CBA_CONSTANTS.TRADE_DEADLINE_WEEK) {
+    return {
+      accepted: false,
+      reason: `Bursa pertukaran ditutup: Trade Deadline (Pekan ${CBA_CONSTANTS.TRADE_DEADLINE_WEEK}) sudah terlewati.`,
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+
+  if (
+    userOutgoingPlayers.length + userOutgoingPicks.length === 0 ||
+    partnerOutgoingPlayers.length + partnerOutgoingPicks.length === 0
+  ) {
+    return {
+      accepted: false,
+      reason: 'Pilih minimal 1 aset (pemain atau draft pick) dari masing-masing klub.',
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+
+  // 1. Cek aturan Salary Matching & Apron CBA untuk klub user
+  const userCapStatus = evaluateClubCapStatus(userClub.roster, userClub.finances);
+  const cbaLegality = evaluateTradeProposal({
+    userCapStatus,
+    outgoingPlayers: userOutgoingPlayers,
+    incomingPlayers: partnerOutgoingPlayers,
+    draftPicks: userClub.finances.draftPicks,
+  });
+
+  if (!cbaLegality.isLegal) {
+    return {
+      accepted: false,
+      reason: cbaLegality.reason,
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+
+  // Cek Hard-Cap First Apron jika aktif
+  const userOutSal = userOutgoingPlayers.reduce(
+    (s, p) => s + p.contract.annualSalary,
+    0
+  );
+  const userInSal = partnerOutgoingPlayers.reduce(
+    (s, p) => s + p.contract.annualSalary,
+    0
+  );
+  const projectedUserPayroll = round2(
+    userCapStatus.totalCapPayroll - userOutSal + userInSal
+  );
+  if (
+    userClub.finances.isHardCappedAtFirstApron &&
+    projectedUserPayroll > CBA_CONSTANTS.FIRST_APRON
+  ) {
+    return {
+      accepted: false,
+      reason: 'Ditolak Liga: Proyeksi gaji Anda melewati batas Hard Cap First Apron (€148,0M).',
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+
+  // 2. Simulasikan susunan skuad baru kedua klub & pastikan patuh batas 18-23 pemain utama + min 2 GK
+  const userOutIds = new Set(userOutgoingPlayers.map((p) => p.id));
+  const partnerOutIds = new Set(partnerOutgoingPlayers.map((p) => p.id));
+
+  const nextUserRoster = [
+    ...userClub.roster.filter((p) => !userOutIds.has(p.id)),
+    ...partnerOutgoingPlayers.map((p) => ({
+      ...p,
+      contract: { ...p.contract, yearsWithClub: 0 }, // Reset masa bakti Bird Rights saat pindah klub
+    })),
+  ];
+
+  const nextPartnerRoster = [
+    ...partnerClub.roster.filter((p) => !partnerOutIds.has(p.id)),
+    ...userOutgoingPlayers.map((p) => ({
+      ...p,
+      contract: { ...p.contract, yearsWithClub: 0 },
+    })),
+  ];
+
+  const userMainCount = nextUserRoster.filter((p) => !p.contract.isTwoWay).length;
+  const partnerMainCount = nextPartnerRoster.filter((p) => !p.contract.isTwoWay).length;
+  const userGkCount = nextUserRoster.filter(
+    (p) => !p.contract.isTwoWay && p.position.toUpperCase() === 'GK'
+  ).length;
+  const partnerGkCount = nextPartnerRoster.filter(
+    (p) => !p.contract.isTwoWay && p.position.toUpperCase() === 'GK'
+  ).length;
+
+  if (userMainCount < CBA_CONSTANTS.ROSTER_MIN || userMainCount > CBA_CONSTANTS.ROSTER_MAX) {
+    return {
+      accepted: false,
+      reason: `Pertukaran tidak sah: Jumlah skuad utama Anda menjadi ${userMainCount} pemain (wajib 18–23 pemain).`,
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+  if (
+    partnerMainCount < CBA_CONSTANTS.ROSTER_MIN ||
+    partnerMainCount > CBA_CONSTANTS.ROSTER_MAX
+  ) {
+    return {
+      accepted: false,
+      reason: `${partnerClub.name} menolak karena jumlah skuad utama mereka menjadi ${partnerMainCount} pemain (wajib 18–23 pemain).`,
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+  if (userGkCount < 2 || partnerGkCount < 2) {
+    return {
+      accepted: false,
+      reason: 'Pertukaran ditolak: Kedua klub wajib mempertahankan minimal 2 kiper utama.',
+      userPackageScore: 0,
+      partnerPackageScore: 0,
+    };
+  }
+
+  // 3. Penilaian AI GM terhadap nilai aset yang diterima vs dilepas
+  const userOfferScore = evaluateTradeAssetPackageScore({
+    players: userOutgoingPlayers,
+    picks: userOutgoingPicks,
+  });
+  const partnerOfferScore = evaluateTradeAssetPackageScore({
+    players: partnerOutgoingPlayers,
+    picks: partnerOutgoingPicks,
+  });
+
+  if (userOfferScore < partnerOfferScore * 1.02) {
+    const gap = round2(partnerOfferScore * 1.02 - userOfferScore);
+    return {
+      accepted: false,
+      reason: `${partnerClub.name} menolak paket ini (selisih nilai aset -${gap} poin). Tambahkan Draft Pick atau pemain ber-OVR lebih tinggi.`,
+      userPackageScore: userOfferScore,
+      partnerPackageScore: partnerOfferScore,
+    };
+  }
+
+  // 4. Tukar kepemilikan Draft Pick
+  const userOutPickIds = new Set(userOutgoingPicks.map((pk) => pk.id));
+  const partnerOutPickIds = new Set(partnerOutgoingPicks.map((pk) => pk.id));
+
+  const baseUserPicks = cbaLegality.updatedDraftPicks ?? userClub.finances.draftPicks;
+  const nextUserPicks = [
+    ...baseUserPicks.filter((pk) => !userOutPickIds.has(pk.id)),
+    ...partnerOutgoingPicks,
+  ];
+  const nextPartnerPicks = [
+    ...partnerClub.finances.draftPicks.filter((pk) => !partnerOutPickIds.has(pk.id)),
+    ...userOutgoingPicks,
+  ];
+
+  return {
+    accepted: true,
+    reason: `Kesepakatan Tercapai! Pertukaran resmi disahkan oleh Liga.`,
+    userPackageScore: userOfferScore,
+    partnerPackageScore: partnerOfferScore,
+    updatedUserClub: {
+      ...userClub,
+      roster: nextUserRoster,
+      finances: {
+        ...userClub.finances,
+        draftPicks: nextUserPicks,
+        secondApronPickFrozen: Boolean(
+          userClub.finances.secondApronPickFrozen || cbaLegality.freezeNextFirstRoundPick
+        ),
+      },
+    },
+    updatedPartnerClub: {
+      ...partnerClub,
+      roster: nextPartnerRoster,
+      finances: {
+        ...partnerClub.finances,
+        draftPicks: nextPartnerPicks,
+      },
+    },
   };
 }

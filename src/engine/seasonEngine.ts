@@ -34,6 +34,7 @@ import {
   getClubSupporterProfile,
   getCoachFormationMastery,
   getCoachTacticMastery,
+  getIndonesianPositionLabel,
   prepareSymmetricClubMatchSetup,
   rollQuantumSeasonEvents,
   rollRealisticMatchWeather,
@@ -53,9 +54,12 @@ import {
   processWeeklyClubCashflow,
   resolveClubMarketTier,
   settleLeagueWideLuxuryTaxPool,
+  validateContractSigning,
   validateSquadSizeCompliance,
   type ClubFinancialSheet,
+  type DraftProspect,
   type DynastyPlayer,
+  type FreeAgentListing,
 } from './cbaCapAndDraftEngine';
 import type { ClubAtmosphereState } from './narrativeAdapter';
 
@@ -580,6 +584,38 @@ export function generate38WeekSchedule(clubIds: string[]): Fixture[] {
   });
 
   return [...firstHalfFixtures, ...secondHalfFixtures];
+}
+
+/**
+ * Membangun jadwal liga 38 pekan baru secara deterministik berdasarkan tahun musim
+ * agar pasangan laga & urutan kandang/tandang berganti segar setiap pergantian musim.
+ */
+export function buildNewSeasonSchedule38Weeks(
+  clubIds: string[],
+  seasonYear: number
+): Fixture[] {
+  const uniqueIds = Array.from(new Set(clubIds));
+  if (uniqueIds.length === 0) return [];
+  const shift = Math.abs(Math.floor(seasonYear * 3)) % uniqueIds.length;
+  const rotated = [
+    ...uniqueIds.slice(shift),
+    ...uniqueIds.slice(0, shift),
+  ];
+  const baseFixtures = generate38WeekSchedule(rotated);
+  if (seasonYear % 2 === 0) {
+    return baseFixtures.map((f) => ({
+      ...f,
+      id: `s${seasonYear}_mw_${f.matchweek}_${f.awayClubId}_vs_${f.homeClubId}`,
+      homeClubId: f.awayClubId,
+      awayClubId: f.homeClubId,
+      played: false,
+    }));
+  }
+  return baseFixtures.map((f) => ({
+    ...f,
+    id: `s${seasonYear}_${f.id}`,
+    played: false,
+  }));
 }
 
 export function validateStandingsIntegrity(
@@ -2382,11 +2418,17 @@ export function executeDirectPlayerBarter(
     ...playerIn,
     currentClubId: gamerClubId,
     weeksAtClub: 0,
+    contract: playerIn.contract
+      ? { ...playerIn.contract, yearsWithClub: 0 }
+      : undefined,
   };
   nextPlayers[gamerOutPlayerId] = {
     ...playerOut,
     currentClubId: targetClubId,
     weeksAtClub: 0,
+    contract: playerOut.contract
+      ? { ...playerOut.contract, yearsWithClub: 0 }
+      : undefined,
   };
 
   return { players: nextPlayers, clubs: nextClubs };
@@ -2989,6 +3031,24 @@ export function ensureLeagueClubsSquadCompliance(params: {
       (id) => (nextPlayers[id]?.primaryPos ?? '').toUpperCase() === 'GK'
     ).length;
 
+    const EMERGENCY_GK_NAMES = [
+      'Kasper Lindqvist',
+      'Matteo Bellini',
+      'Tomasz Zielinski',
+      'Henrik Solberg',
+      'Rafał Nowak',
+      'David Hradecky',
+    ];
+    const EMERGENCY_OUTFIELD_NAMES = [
+      'Diego Morales',
+      'Lucas Ferreira',
+      'Jonas Berg',
+      'Niko Kovacic',
+      'Samuel Mensah',
+      'Marco Esposito',
+      'Hugo Lambert',
+      'Tariq Benali',
+    ];
     const createEmergencyAiPlayer = (
       pos: PositionCode,
       idxSeed: number
@@ -2996,12 +3056,14 @@ export function ensureLeagueClubsSquadCompliance(params: {
       const id = `ai_comp_${clonedClub.id}_s${season}_${pos}_${idxSeed}_${Math.floor(Math.random() * 10000)}`;
       const baseOvr = pos === 'GK' ? 67 : 66;
       const age = 19 + (idxSeed % 5);
+      const namePool = pos === 'GK' ? EMERGENCY_GK_NAMES : EMERGENCY_OUTFIELD_NAMES;
+      const clubHash = clonedClub.id
+        .split('')
+        .reduce((sum, ch) => sum + ch.charCodeAt(0), 0);
+      const generatedName = namePool[(clubHash + idxSeed) % namePool.length];
       const created = enrichPlayerBaselineFields({
         id,
-        name:
-          pos === 'GK'
-            ? `K. Lindqvist (${clonedClub.shortName})`
-            : `D. Morales (${clonedClub.shortName})`,
+        name: generatedName,
         age,
         nationality: 'International',
         originClubId: clonedClub.id,
@@ -4286,7 +4348,7 @@ export function buildChronologicalMatchHighlights(
   const items: ChronologicalHighlightItem[] = [];
 
   for (const g of result.goals) {
-    const short = clubs[g.teamId]?.shortName ?? g.teamId;
+    const clubLabel = clubs[g.teamId]?.name ?? g.teamId;
     const tag = g.isOwnGoal
       ? 'Gol Bunuh Diri'
       : g.isPenalty
@@ -4299,12 +4361,12 @@ export function buildChronologicalMatchHighlights(
       category: 'GOAL',
       icon: '⚽',
       teamId: g.teamId,
-      text: `[${short}] ${g.scorerName}${g.assistName ? ` (assist ${g.assistName})` : ''} — ${tag} (${g.scoreAfterGoal})`,
+      text: `[${clubLabel}] ${g.scorerName}${g.assistName ? ` (assist ${g.assistName})` : ''} — ${tag} (${g.scoreAfterGoal})`,
     });
   }
 
   for (const sub of result.substitutions ?? []) {
-    const short = clubs[sub.teamId]?.shortName ?? sub.teamId;
+    const clubLabel = clubs[sub.teamId]?.name ?? sub.teamId;
     const reasonLabel =
       sub.reason === 'EARLY_FATIGUE'
         ? 'Kelelahan Awal'
@@ -4318,19 +4380,19 @@ export function buildChronologicalMatchHighlights(
       category: 'SUB',
       icon: '🔄',
       teamId: sub.teamId,
-      text: `[${short}] ${sub.playerInName} masuk menggantikan ${sub.playerOutName} (${reasonLabel})`,
+      text: `[${clubLabel}] ${sub.playerInName} masuk menggantikan ${sub.playerOutName} (${reasonLabel})`,
     });
   }
 
   for (const ev of result.events) {
-    const short = clubs[ev.teamId]?.shortName ?? ev.teamId;
+    const clubLabel = clubs[ev.teamId]?.name ?? ev.teamId;
     if (ev.type === 'INJURY') {
       items.push({
         minute: ev.minute,
         category: 'INJURY',
         icon: '🚑',
         teamId: ev.teamId,
-        text: `[${short}] ${ev.playerName} mengalami cedera (${ev.injuryWeeks ?? 1} pekan)`,
+        text: `[${clubLabel}] ${ev.playerName} mengalami cedera (${ev.injuryWeeks ?? 1} pekan)`,
       });
     } else if (ev.type === 'RED_CARD') {
       items.push({
@@ -4338,7 +4400,9 @@ export function buildChronologicalMatchHighlights(
         category: 'CARD',
         icon: '🟥',
         teamId: ev.teamId,
-        text: `[${short}] Kartu merah langsung untuk ${ev.playerName}!`,
+        text: ev.isSecondYellow
+          ? `[${clubLabel}] Kartu kuning kedua (kartu merah) untuk ${ev.playerName}!`
+          : `[${clubLabel}] Kartu merah langsung untuk ${ev.playerName}!`,
       });
     } else {
       items.push({
@@ -4346,7 +4410,7 @@ export function buildChronologicalMatchHighlights(
         category: 'CARD',
         icon: '🟨',
         teamId: ev.teamId,
-        text: `[${short}] Kartu kuning untuk ${ev.playerName}${ev.suspendedNextWeek ? ' (akumulasi skors 1 pekan)' : ''}`,
+        text: `[${clubLabel}] Kartu kuning untuk ${ev.playerName}${ev.suspendedNextWeek ? ' (akumulasi skors 1 pekan)' : ''}`,
       });
     }
   }
@@ -4359,7 +4423,7 @@ export function buildChronologicalMatchHighlights(
       category: 'SAVE',
       icon: '🧤',
       teamId: result.homeClubId,
-      text: `[${clubs[result.homeClubId]?.shortName ?? 'HOM'}] ${homeGk.playerName} menggagalkan peluang krusial (${homeGk.saves} penyelamatan)`,
+      text: `[${clubs[result.homeClubId]?.name ?? 'Tuan Rumah'}] ${homeGk.playerName} menggagalkan peluang krusial (${homeGk.saves} penyelamatan)`,
     });
   }
   const awayGk = (result.awayPlayerStats ?? []).find((s) => s.assignedPos === 'GK');
@@ -4369,7 +4433,7 @@ export function buildChronologicalMatchHighlights(
       category: 'SAVE',
       icon: '🧤',
       teamId: result.awayClubId,
-      text: `[${clubs[result.awayClubId]?.shortName ?? 'AWY'}] ${awayGk.playerName} tampil tangguh di bawah mistar (${awayGk.saves} penyelamatan)`,
+      text: `[${clubs[result.awayClubId]?.name ?? 'Tamu'}] ${awayGk.playerName} tampil tangguh di bawah mistar (${awayGk.saves} penyelamatan)`,
     });
   }
 
@@ -6151,7 +6215,7 @@ export function buildWeeklyLeagueMediaDigest(
         authorName: `Suara Fans ${loser.shortName}`,
         handle: `@Fans${loser.shortName.replace(/[^A-Za-z0-9]/g, '')}`,
         roleBadge: 'Suporter',
-        content: `Penampilan mengecewakan kontra ${winner.shortName}. Kalau permainan tidak segera diperbaiki, ${loser.name} bakal makin tertinggal di klasemen!`,
+        content: `Penampilan mengecewakan kontra ${winner.name}. Kalau permainan tidak segera diperbaiki, ${loser.name} bakal makin tertinggal di klasemen!`,
         hashtags: [`#${loser.shortName}`, '#Evaluasi'],
         likes: 1940,
         reposts: 410,
@@ -6457,6 +6521,296 @@ export function computeEndOfSeasonAwardsV3(
     youngPlayerOfTheSeason,
   };
 }
+
+export function simulateAiFreeAgencyWave(params: {
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  gamerClubId: string;
+  freeAgentPool: FreeAgentListing[];
+  wave: 1 | 2 | 3;
+  seasonYear: number;
+}): {
+  updatedClubs: Record<string, ClubState>;
+  updatedPlayers: Record<string, Player>;
+  remainingFreeAgents: FreeAgentListing[];
+  logs: string[];
+} {
+  const { clubs, players, gamerClubId, freeAgentPool, wave, seasonYear } = params;
+  const updatedClubs: Record<string, ClubState> = {};
+  for (const c of Object.values(clubs)) {
+    updatedClubs[c.id] = {
+      ...c,
+      startingXI: [...c.startingXI],
+      bench: [...c.bench],
+    };
+  }
+  const updatedPlayers: Record<string, Player> = { ...players };
+  let remaining = [...freeAgentPool];
+  const logs: string[] = [];
+
+  const aiClubs = Object.values(updatedClubs)
+    .filter((c) => c.id !== gamerClubId && !c.isGamer)
+    .sort((a, b) => (a.initialOvrRank ?? 10) - (b.initialOvrRank ?? 10));
+
+  for (const club of aiClubs) {
+    let aiRoster = buildAiClubDynastyPlayers(club, updatedPlayers);
+    let finances = ensureExtendedClubFinances(
+      club.finances ??
+        buildClubProportionalFinances(
+          club,
+          club.initialOvrRank ?? 10,
+          seasonYear
+        )
+    );
+
+    const maxSigningsPerWave = wave === 1 ? 1 : 2;
+    let signedCount = 0;
+
+    while (
+      signedCount < maxSigningsPerWave &&
+      aiRoster.filter((p) => !p.contract.isTwoWay).length <
+        CBA_CONSTANTS.ROSTER_MAX
+    ) {
+      const capStatus = evaluateClubCapStatus(aiRoster, finances);
+      const gkCount = aiRoster.filter(
+        (p) => !p.contract.isTwoWay && p.position.toUpperCase() === 'GK'
+      ).length;
+      const needsGk = gkCount < 2;
+
+      const eligible = remaining
+        .filter((fa) => fa.waveTier <= wave)
+        .sort((a, b) => {
+          const aGkBoost = needsGk && a.position.toUpperCase() === 'GK' ? 20 : 0;
+          const bGkBoost = needsGk && b.position.toUpperCase() === 'GK' ? 20 : 0;
+          return b.overall + bGkBoost - (a.overall + aGkBoost);
+        });
+
+      let chosen: FreeAgentListing | null = null;
+      let chosenSalary = 0;
+      let chosenMethod:
+        | 'STANDARD'
+        | 'MID_LEVEL_EXCEPTION'
+        | 'VETERAN_MIN' = 'STANDARD';
+      let triggerHardCap = false;
+
+      for (const candidate of eligible.slice(0, 12)) {
+        const ask = candidate.askingSalary;
+        const capProj = capStatus.totalCapPayroll + ask;
+        if (finances.isHardCappedAtFirstApron && capProj > CBA_CONSTANTS.FIRST_APRON) {
+          continue;
+        }
+        const check = validateContractSigning({
+          roster: aiRoster,
+          finances,
+          offeredSalary: ask,
+          isBirdRightsExtension: false,
+          isTwoWaySigning: false,
+        });
+        if (check.allowed && check.methodUsed) {
+          chosen = candidate;
+          chosenSalary = ask;
+          chosenMethod =
+            check.methodUsed === 'MID_LEVEL_EXCEPTION'
+              ? 'MID_LEVEL_EXCEPTION'
+              : check.methodUsed === 'VETERAN_MIN'
+                ? 'VETERAN_MIN'
+                : 'STANDARD';
+          triggerHardCap = Boolean(check.triggersFirstApronHardCap);
+          break;
+        }
+        if (wave >= 2 && ask <= 2.2) {
+          const vetCheck = validateContractSigning({
+            roster: aiRoster,
+            finances,
+            offeredSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+            isBirdRightsExtension: false,
+            isTwoWaySigning: false,
+          });
+          if (vetCheck.allowed) {
+            chosen = candidate;
+            chosenSalary = CBA_CONSTANTS.VETERAN_MINIMUM;
+            chosenMethod = 'VETERAN_MIN';
+            break;
+          }
+        }
+      }
+
+      if (!chosen) break;
+
+      const signedDynasty: DynastyPlayer = {
+        ...chosen,
+        contract: {
+          annualSalary: chosenSalary,
+          yearsRemaining: Math.max(1, Math.min(4, chosen.preferredYears)),
+          contractType: chosenMethod,
+          yearsWithClub: 0,
+          hasTeamOption: false,
+          isTwoWay: false,
+          twoWayCallUpsUsed: 0,
+        },
+      };
+
+      const pos = chosen.position as PositionCode;
+      updatedPlayers[chosen.id] = enrichPlayerBaselineFields({
+        id: chosen.id,
+        name: chosen.name,
+        age: chosen.age,
+        nationality: 'International',
+        originClubId: club.id,
+        currentClubId: club.id,
+        primaryPos: pos,
+        primaryPosition: pos,
+        secondaryPos: null,
+        secondaryPositions: [],
+        baseOvr: chosen.overall,
+        overall: chosen.overall,
+        potential: chosen.potential,
+        form: 75,
+        stamina: chosen.stamina ?? 92,
+        yellowCards: 0,
+        yellowCardsAccumulated: 0,
+        suspendedWeeks: 0,
+        suspendedMatchesRemaining: 0,
+        injuryWeeks: 0,
+        injuredMatchesRemaining: 0,
+        injuryMatchesRemaining: 0,
+        contract: { ...signedDynasty.contract },
+        seasonApps: 0,
+        seasonGoals: 0,
+        seasonAssists: 0,
+        seasonCleanSheets: 0,
+        seasonConceded: 0,
+        seasonSaves: 0,
+        seasonKeyDuelsWon: 0,
+        seasonMotmCount: 0,
+        seasonRedCards: 0,
+        seasonH2hDeltaSum: 0,
+        seasonRatingSum: 0,
+        careerAwards: {
+          goldenBoot: 0,
+          playmaker: 0,
+          goldenGlove: 0,
+          ballonDor: 0,
+        },
+        weeksAtClub: 0,
+      }) as Player;
+
+      club.bench.push(chosen.id);
+      finances = {
+        ...finances,
+        mleRemaining:
+          chosenMethod === 'MID_LEVEL_EXCEPTION'
+            ? Math.max(0, Math.round((finances.mleRemaining - chosenSalary) * 100) / 100)
+            : finances.mleRemaining,
+        isHardCappedAtFirstApron: Boolean(
+          finances.isHardCappedAtFirstApron || triggerHardCap
+        ),
+      };
+      club.finances = finances;
+
+      aiRoster = [...aiRoster, signedDynasty];
+      remaining = remaining.filter((fa) => fa.id !== chosen!.id);
+      signedCount += 1;
+      logs.push(
+        `${club.name} merekrut ${chosen.name} (${getIndonesianPositionLabel(chosen.position)}, OVR ${chosen.overall}) — €${chosenSalary.toFixed(2)}M/thn (${chosenMethod === 'MID_LEVEL_EXCEPTION' ? 'MLE' : chosenMethod === 'VETERAN_MIN' ? 'Vet Min' : 'Cap Space'}).`
+      );
+    }
+  }
+
+  return {
+    updatedClubs,
+    updatedPlayers,
+    remainingFreeAgents: remaining,
+    logs,
+  };
+}
+
+export function applyAiDraftPickToClub(params: {
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+  clubId: string;
+  prospect: DraftProspect;
+}): {
+  clubs: Record<string, ClubState>;
+  players: Record<string, Player>;
+} {
+  const { clubs, players, clubId, prospect } = params;
+  const targetClub = clubs[clubId];
+  if (!targetClub) return { clubs, players };
+
+  const currentCount = targetClub.startingXI.length + targetClub.bench.length;
+  if (currentCount >= CBA_CONSTANTS.ROSTER_MAX) {
+    return { clubs, players };
+  }
+
+  const pos = prospect.position as PositionCode;
+  const simProspect = enrichPlayerBaselineFields({
+    id: prospect.id,
+    name: prospect.name,
+    age: prospect.age,
+    nationality: 'International',
+    originClubId: clubId,
+    currentClubId: clubId,
+    primaryPos: pos,
+    primaryPosition: pos,
+    secondaryPos: null,
+    secondaryPositions: [],
+    baseOvr: prospect.overall,
+    overall: prospect.overall,
+    potential: prospect.potential,
+    form: 76,
+    stamina: 95,
+    yellowCards: 0,
+    yellowCardsAccumulated: 0,
+    suspendedWeeks: 0,
+    suspendedMatchesRemaining: 0,
+    injuryWeeks: 0,
+    injuredMatchesRemaining: 0,
+    injuryMatchesRemaining: 0,
+    contract: {
+      annualSalary: prospect.rookieScaleSalary,
+      yearsRemaining: 3,
+      contractType: 'ROOKIE_SCALE',
+      yearsWithClub: 0,
+      hasTeamOption: true,
+      isTwoWay: false,
+      twoWayCallUpsUsed: 0,
+    },
+    seasonApps: 0,
+    seasonGoals: 0,
+    seasonAssists: 0,
+    seasonCleanSheets: 0,
+    seasonConceded: 0,
+    seasonSaves: 0,
+    seasonKeyDuelsWon: 0,
+    seasonMotmCount: 0,
+    seasonRedCards: 0,
+    seasonH2hDeltaSum: 0,
+    seasonRatingSum: 0,
+    careerAwards: {
+      goldenBoot: 0,
+      playmaker: 0,
+      goldenGlove: 0,
+      ballonDor: 0,
+    },
+    weeksAtClub: 0,
+  }) as Player;
+
+  return {
+    players: {
+      ...players,
+      [prospect.id]: simProspect,
+    },
+    clubs: {
+      ...clubs,
+      [clubId]: {
+        ...targetClub,
+        bench: [...targetClub.bench, prospect.id],
+      },
+    },
+  };
+}
+
 
 
 

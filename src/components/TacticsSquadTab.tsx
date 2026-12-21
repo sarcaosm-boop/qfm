@@ -34,7 +34,6 @@ import {
   getInjuryCauseCategoryLabel,
   getPlayerInjuredRemaining,
   getPlayerSuspendedRemaining,
-  getShortInjuryLabel,
 } from '../engine/seasonEngine';
 import {
   CBA_CONSTANTS,
@@ -42,6 +41,7 @@ import {
   type DynastyPlayer,
   type SquadSizeComplianceReport,
 } from '../engine/cbaCapAndDraftEngine';
+import { getPositionFitMultiplier } from '../types/dynasty';
 import { getPositionGroupColor } from '../utils/clubVisuals';
 import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
@@ -72,6 +72,14 @@ interface TacticsSquadTabProps {
   suspendedPlayerIds?: string[];
   twoWayPlayers?: DynastyPlayer[];
   squadCompliance?: SquadSizeComplianceReport;
+  lineupReadiness?: {
+    canKickOff: boolean;
+    hardBlockers: string[];
+    tacticalWarnings: string[];
+    averageStartingFit?: number;
+    averageStartingStamina?: number;
+  };
+  onAutoRepairLineup?: () => void;
   onPromoteTwoWay?: (playerId: string) => void;
   onCallUpTwoWayToMatchday?: (playerId: string) => void;
   onRecallTwoWayFromMatchday?: (playerId: string) => void;
@@ -107,6 +115,8 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
   suspendedPlayerIds,
   twoWayPlayers = [],
   squadCompliance,
+  lineupReadiness,
+  onAutoRepairLineup,
   onPromoteTwoWay,
   onCallUpTwoWayToMatchday,
   onRecallTwoWayFromMatchday,
@@ -331,22 +341,23 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     () =>
       xiPlayers.filter(
         (p) =>
-          getPlayerInjuredRemaining(p) > 0 || getPlayerSuspendedRemaining(p) > 0
+          getPlayerInjuredRemaining(p) > 0 ||
+          getEffectiveSuspendedRemaining(p) > 0
       ).length,
-    [xiPlayers]
+    [xiPlayers, adapterSuspendedSet]
   );
 
   const getUnavailableReasonLabel = (p: Player): string | null => {
-    const susp = getPlayerSuspendedRemaining(p);
+    const susp = getEffectiveSuspendedRemaining(p);
     const inj = getPlayerInjuredRemaining(p);
     if (susp > 0 && inj > 0) {
-      return `Skorsing (${susp} Laga) & Cedera (${inj} Laga)`;
+      return `SKORSING (${susp} Laga) & CEDERA (${inj} Laga)`;
     }
     if (susp > 0) {
-      return `Skorsing (${susp} Laga)`;
+      return `SKORSING (${susp} Laga)`;
     }
     if (inj > 0) {
-      return `Cedera (${inj} Laga)`;
+      return `CEDERA (${inj} Laga)`;
     }
     return null;
   };
@@ -356,6 +367,10 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
     index: number,
     playerId: string
   ) => {
+    const tappedPlayer = players[playerId];
+    const isReserveSlot =
+      list === 'bench' && index >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX;
+
     if (swapSource) {
       if (swapSource.list === list && swapSource.index === index) {
         setSwapSource(null);
@@ -375,7 +390,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       if (playerEnteringXI) {
         const reason = getUnavailableReasonLabel(playerEnteringXI);
         if (reason) {
-          const msg = `${playerEnteringXI.name} sedang ${reason} dan tidak dapat dimasukkan ke Starting XI.`;
+          const msg = `${playerEnteringXI.name} berstatus ${reason} dan dinonaktifkan sehingga tidak dapat dipasang ke Starting XI.`;
           setBlockedSwapNotice(msg);
           onBlockedSwapWarning?.(msg);
           setSwapSource(null);
@@ -399,13 +414,26 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       }
 
       const playerEnteringMatchdayBench =
-        list === 'bench' && index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX
+        list === 'bench' &&
+        index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX &&
+        (swapSource.list !== 'bench' ||
+          swapSource.index >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX)
           ? srcPlayer
           : swapSource.list === 'bench' &&
-              swapSource.index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX
+              swapSource.index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX &&
+              (list !== 'bench' || index >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX)
             ? tgtPlayer
             : null;
       if (playerEnteringMatchdayBench) {
+        const reason = getUnavailableReasonLabel(playerEnteringMatchdayBench);
+        if (reason) {
+          const msg = `${playerEnteringMatchdayBench.name} berstatus ${reason} dan dinonaktifkan sehingga tidak dapat dipasang ke bangku cadangan hari laga.`;
+          setBlockedSwapNotice(msg);
+          onBlockedSwapWarning?.(msg);
+          setSwapSource(null);
+          setInspected({ list, index, playerId });
+          return;
+        }
         const twMeta = twoWayById.get(playerEnteringMatchdayBench.id);
         if (twMeta) {
           const twCheck = isTwoWayPlayerMatchdayEligible(twMeta);
@@ -430,6 +458,17 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       setSwapSource(null);
       setInspected({ list, index, playerId: swapSource.playerId });
       return;
+    }
+
+    if (isReserveSlot && tappedPlayer) {
+      const reason = getUnavailableReasonLabel(tappedPlayer);
+      if (reason) {
+        const msg = `${tappedPlayer.name} berstatus ${reason} dan dinonaktifkan sehingga tidak bisa dipasang.`;
+        setBlockedSwapNotice(msg);
+        onBlockedSwapWarning?.(msg);
+        setInspected({ list, index, playerId });
+        return;
+      }
     }
 
     setBlockedSwapNotice(null);
@@ -1408,7 +1447,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <table className="w-full border-collapse text-left text-xs">
               <thead>
                 <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold text-slate-400">
-                  <th className="px-3 py-2.5">Pemain</th>
+                  <th className="sticky left-0 z-10 bg-slate-950 px-3 py-2.5">Pemain</th>
                   <th className="px-2 py-2.5 text-center">Pos</th>
                   <th className="px-2 py-2.5 text-right">OVR</th>
                   <th className="px-2 py-2.5 text-right">Apps</th>
@@ -1450,7 +1489,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
 
                   return (
                     <tr key={`season-stat-${p.id}`} className="hover:bg-slate-800/40">
-                      <td className="px-3 py-2.5">
+                      <td className="sticky left-0 z-10 bg-slate-900/95 px-3 py-2.5">
                         <div className="flex min-w-[165px] items-center gap-1.5">
                           <span
                             className={`rounded px-1.5 py-0.5 font-mono text-[10px] font-bold ${
@@ -1646,6 +1685,96 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
         </div>
       )}
 
+      {/* Pre-Match Lineup Readiness Gate & One-Tap Auto-Repair */}
+      {lineupReadiness && (
+        <div
+          className={`rounded-2xl border p-3.5 text-xs ${
+            !lineupReadiness.canKickOff
+              ? 'border-rose-500/55 bg-rose-950/35 text-rose-100'
+              : lineupReadiness.tacticalWarnings.length > 0
+                ? 'border-amber-500/45 bg-amber-950/25 text-amber-100'
+                : 'border-emerald-500/35 bg-emerald-950/20 text-emerald-100'
+          }`}
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-extrabold tracking-wide ${
+                  !lineupReadiness.canKickOff
+                    ? 'bg-rose-500 text-white'
+                    : lineupReadiness.tacticalWarnings.length > 0
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'bg-emerald-500 text-slate-950'
+                }`}
+              >
+                {!lineupReadiness.canKickOff
+                  ? '⛔ LINEUP TERBLOKIR'
+                  : lineupReadiness.tacticalWarnings.length > 0
+                    ? '⚠️ SIAP (ADA CATATAN TAKTIS)'
+                    : '✅ SIAP KICK-OFF'}
+              </span>
+              {typeof lineupReadiness.averageStartingFit === 'number' && (
+                <span className="rounded-md border border-slate-700 bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200">
+                  Fit Posisi XI:{' '}
+                  <strong className="text-emerald-300">
+                    {Math.round(lineupReadiness.averageStartingFit * 100)}%
+                  </strong>
+                </span>
+              )}
+              {typeof lineupReadiness.averageStartingStamina === 'number' && (
+                <span className="rounded-md border border-slate-700 bg-slate-950/80 px-2 py-0.5 font-mono text-[11px] font-bold text-slate-200">
+                  Stamina XI:{' '}
+                  <strong
+                    className={
+                      lineupReadiness.averageStartingStamina >= 70
+                        ? 'text-emerald-300'
+                        : lineupReadiness.averageStartingStamina >= 50
+                          ? 'text-amber-300'
+                          : 'text-rose-300'
+                    }
+                  >
+                    {lineupReadiness.averageStartingStamina}%
+                  </strong>
+                </span>
+              )}
+            </div>
+
+            {onAutoRepairLineup && (
+              <button
+                type="button"
+                onClick={onAutoRepairLineup}
+                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                Perbaiki Lineup Otomatis
+              </button>
+            )}
+          </div>
+
+          {lineupReadiness.hardBlockers.length > 0 && (
+            <ul className="mt-2.5 space-y-1 border-t border-rose-500/30 pt-2 text-[11px] text-rose-200">
+              {lineupReadiness.hardBlockers.map((err, i) => (
+                <li key={`blk_${i}`} className="flex items-start gap-1.5">
+                  <span className="shrink-0 font-bold text-rose-400">•</span>
+                  <span>{err}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+
+          {lineupReadiness.tacticalWarnings.length > 0 && (
+            <ul className="mt-2 space-y-1 border-t border-amber-500/25 pt-2 text-[11px] text-amber-200">
+              {lineupReadiness.tacticalWarnings.map((warn, i) => (
+                <li key={`wrn_${i}`} className="flex items-start gap-1.5">
+                  <span className="shrink-0 font-bold text-amber-400">!</span>
+                  <span>{warn}</span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+
       {/* Main Split: Green Pitch + Selected Player Info (Left) & 3-Group Squad Panel (Right) */}
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
         {/* Left: Spacious Football Pitch & Compact Player Info Card */}
@@ -1750,10 +1879,21 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               const isRhythmRecovering =
                 !isUnavailable &&
                 (player.rhythmRecoveryMatchesRemaining ?? 0) > 0;
-              const injShort = getShortInjuryLabel(
-                player.activeInjuryDiagnosis,
-                player.activeInjuryCause
+              const fitMultiplier = getPositionFitMultiplier(
+                {
+                  primaryPosition: player.primaryPos,
+                  secondaryPositions:
+                    player.secondaryPositions ??
+                    (player.secondaryPos ? [player.secondaryPos] : []),
+                },
+                slot.pos
               );
+              const isOutOfPos = fitMultiplier < 0.9 && slot.pos !== 'GK';
+              const outOfPosPenaltyPct = Math.round((1 - fitMultiplier) * 100);
+              const isLowStamina = !isUnavailable && player.stamina < 42;
+              const yellowAcc =
+                player.yellowCardsAccumulated ?? player.yellowCards ?? 0;
+              const isYellowRisk = !isUnavailable && yellowAcc === 2;
               const injTooltip = player.activeInjuryDiagnosis
                 ? `${player.activeInjuryDiagnosis} (${getInjuryCauseCategoryLabel(player.activeInjuryCause)} • Sisa ${injRem} laga)`
                 : `Cedera • Sisa ${injRem} laga`;
@@ -1765,7 +1905,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
 
               const fitBorder = isUnavailable
                 ? 'border-rose-500/85 ring-1 ring-rose-500/40'
-                : isRhythmRecovering
+                : isOutOfPos || isLowStamina || isYellowRisk || isRhythmRecovering
                   ? 'border-amber-400/80 ring-1 ring-amber-400/35'
                   : evalSlot.positionMultiplier >= 1.0
                     ? 'border-emerald-400/70'
@@ -1791,7 +1931,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     left: `${slot.x}%`,
                     bottom: `${slot.y}%`,
                   }}
-                  className={`absolute -translate-x-1/2 translate-y-1/2 flex w-[76px] sm:w-[90px] flex-col items-center rounded-xl border bg-slate-950/90 px-2 py-1.5 shadow-md transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                  className={`absolute -translate-x-1/2 translate-y-1/2 flex w-[80px] sm:w-[96px] flex-col items-center rounded-xl border bg-slate-950/90 px-2 py-1.5 shadow-md transition-transform focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
                     isSwapActive
                       ? 'z-20 scale-105 border-amber-300 ring-2 ring-amber-400'
                       : isInspected
@@ -1805,20 +1945,35 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-rose-300/70 bg-rose-600 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-white shadow"
                     >
                       {suspRem > 0
-                        ? `🟥 Skorsing • ${suspRem}L`
-                        : `🏥 ${injShort} • ${injRem}L`}
+                        ? `SKORSING (${suspRem} Laga)`
+                        : `CEDERA (${injRem} Laga)`}
                     </span>
                   )}
 
-                  {isRhythmRecovering && (
-                    <span
-                      title={`⚡ Pemulihan Ritme — Baru pulih dari cedera berat (${player.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`}
-                      className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-amber-300/75 bg-amber-500 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-slate-950 shadow"
-                    >
-                      <span className="sm:hidden">⚡ Ritme</span>
-                      <span className="hidden sm:inline">⚡ Pemulihan Ritme</span>
-                    </span>
-                  )}
+                  {!isUnavailable &&
+                    (isLowStamina || isOutOfPos || isYellowRisk) && (
+                      <span className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-amber-300/80 bg-amber-400 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-slate-950 shadow">
+                        {isLowStamina
+                          ? `STAMINA RENDAH (${Math.round(player.stamina)}%)`
+                          : isOutOfPos
+                            ? `LUAR POSISI (-${outOfPosPenaltyPct}%)`
+                            : 'RAWAN SKORSING (2 KK)'}
+                      </span>
+                    )}
+
+                  {!isUnavailable &&
+                    !isLowStamina &&
+                    !isOutOfPos &&
+                    !isYellowRisk &&
+                    isRhythmRecovering && (
+                      <span
+                        title={`⚡ Pemulihan Ritme — Baru pulih dari cedera berat (${player.rhythmRecoveryMatchesRemaining} laga adaptasi tersisa)`}
+                        className="absolute -top-2.5 left-1/2 -translate-x-1/2 whitespace-nowrap rounded-full border border-amber-300/75 bg-amber-500 px-1.5 py-0.5 font-mono text-[8px] font-extrabold leading-none text-slate-950 shadow"
+                      >
+                        <span className="sm:hidden">⚡ Ritme</span>
+                        <span className="hidden sm:inline">⚡ Pemulihan Ritme</span>
+                      </span>
+                    )}
 
                   {(evalSlot.isCaptain || evalSlot.isViceCaptain) && (
                     <span
@@ -1867,7 +2022,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       className={`h-full rounded-full ${
                         player.stamina >= 70
                           ? 'bg-emerald-400'
-                          : player.stamina >= 45
+                          : player.stamina >= 42
                             ? 'bg-amber-400'
                             : 'bg-rose-500'
                       }`}
@@ -1957,51 +2112,73 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         injRem === 0 &&
                         suspRem === 0 &&
                         (ip.rhythmRecoveryMatchesRemaining ?? 0) > 0;
-                      const injShort = getShortInjuryLabel(
-                        ip.activeInjuryDiagnosis,
-                        ip.activeInjuryCause
+                      const fitMultiplier = inspectedDetails.isStarter
+                        ? getPositionFitMultiplier(
+                            {
+                              primaryPosition: ip.primaryPos,
+                              secondaryPositions:
+                                ip.secondaryPositions ??
+                                (ip.secondaryPos ? [ip.secondaryPos] : []),
+                            },
+                            inspectedDetails.assignedPos
+                          )
+                        : 1;
+                      const isOutOfPos =
+                        inspectedDetails.isStarter &&
+                        fitMultiplier < 0.9 &&
+                        inspectedDetails.assignedPos !== 'GK';
+                      const outOfPosPenaltyPct = Math.round(
+                        (1 - fitMultiplier) * 100
                       );
+                      const isLowStamina = ip.stamina < 42;
+                      const isYellowRisk =
+                        (ip.yellowCardsAccumulated ?? ip.yellowCards ?? 0) === 2;
 
-                      if (injRem === 0 && suspRem === 0) {
-                        return (
-                          <>
-                            <span className="text-emerald-300">Siap Main</span>
-                            {isRhythmRecovering && (
-                              <span
-                                title={`Baru pulih dari cedera berat (${ip.rhythmRecoveryMatchesRemaining} laga pemulihan ritme tersisa)`}
-                                className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-200"
-                              >
-                                ⚡ Pemulihan Ritme
-                              </span>
-                            )}
-                          </>
-                        );
-                      }
                       return (
                         <>
+                          {injRem === 0 && suspRem === 0 && (
+                            <span className="text-emerald-300">Siap Main</span>
+                          )}
                           {suspRem > 0 && (
                             <span
                               title={
                                 ip.activeSuspensionReason ??
                                 `Skorsing ${suspRem} laga`
                               }
-                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/45 bg-rose-500/15 px-1.5 py-0.5 text-[11px] text-rose-200"
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200"
                             >
-                              🟥 Skorsing • {suspRem} Laga
-                              {ip.activeSuspensionReason
-                                ? ` (${ip.activeSuspensionReason})`
-                                : ''}
+                              SKORSING ({suspRem} Laga)
                             </span>
                           )}
                           {injRem > 0 && (
                             <span
                               title={`${ip.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(ip.activeInjuryCause)})`}
-                              className="inline-flex items-center gap-1 rounded-md border border-orange-500/45 bg-orange-500/15 px-1.5 py-0.5 text-[11px] text-orange-200"
+                              className="inline-flex items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 text-[10px] font-extrabold text-rose-200"
                             >
-                              🏥 {injShort} • {injRem} Laga
-                              {ip.activeInjuryDiagnosis
-                                ? ` (${ip.activeInjuryDiagnosis})`
-                                : ''}
+                              CEDERA ({injRem} Laga)
+                            </span>
+                          )}
+                          {isLowStamina && (
+                            <span className="inline-flex items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                              STAMINA RENDAH ({Math.round(ip.stamina)}%)
+                            </span>
+                          )}
+                          {isOutOfPos && (
+                            <span className="inline-flex items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                              LUAR POSISI (-{outOfPosPenaltyPct}%)
+                            </span>
+                          )}
+                          {isYellowRisk && (
+                            <span className="inline-flex items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                              RAWAN SKORSING (2 KK)
+                            </span>
+                          )}
+                          {isRhythmRecovering && (
+                            <span
+                              title={`Baru pulih dari cedera berat (${ip.rhythmRecoveryMatchesRemaining} laga pemulihan ritme tersisa)`}
+                              className="inline-flex items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 text-[10px] text-amber-200"
+                            >
+                              ⚡ Pemulihan Ritme
                             </span>
                           )}
                         </>
@@ -2129,21 +2306,36 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const isVice = gamerClub.viceCaptainId === p.id;
                 const suspRem = getEffectiveSuspendedRemaining(p);
                 const injRem = getPlayerInjuredRemaining(p);
-                const injShort = getShortInjuryLabel(
-                  p.activeInjuryDiagnosis,
-                  p.activeInjuryCause
-                );
                 const isRhythmRecovering =
                   suspRem === 0 &&
                   injRem === 0 &&
                   (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+                const fitMultiplier = getPositionFitMultiplier(
+                  {
+                    primaryPosition: p.primaryPos,
+                    secondaryPositions:
+                      p.secondaryPositions ??
+                      (p.secondaryPos ? [p.secondaryPos] : []),
+                  },
+                  slot.assignedPos
+                );
+                const isOutOfPos =
+                  fitMultiplier < 0.9 && slot.assignedPos !== 'GK';
+                const outOfPosPenaltyPct = Math.round(
+                  (1 - fitMultiplier) * 100
+                );
+                const isLowStamina = p.stamina < 42;
+                const isYellowRisk =
+                  (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                 return (
                   <div
                     key={`xi-cap-${p.id}-${idx}`}
                     className={`flex items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs ${
                       suspRem > 0 || injRem > 0
                         ? 'border-rose-500/50 bg-rose-950/25'
-                        : 'border-slate-800/80 bg-slate-950/60'
+                        : isLowStamina || isOutOfPos || isYellowRisk
+                          ? 'border-amber-500/45 bg-amber-950/15'
+                          : 'border-slate-800/80 bg-slate-950/60'
                     }`}
                   >
                     <button
@@ -2162,17 +2354,32 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                           title={
                             p.activeSuspensionReason ?? `Skorsing ${suspRem} Laga`
                           }
-                          className="shrink-0 rounded border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-rose-200"
+                          className="shrink-0 rounded border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-rose-200"
                         >
-                          🟥 Skorsing • {suspRem} Laga
+                          SKORSING ({suspRem} Laga)
                         </span>
                       )}
                       {injRem > 0 && (
                         <span
                           title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
-                          className="shrink-0 rounded border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[9px] font-bold text-orange-200"
+                          className="shrink-0 rounded border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-rose-200"
                         >
-                          🏥 {injShort} • {injRem} Laga
+                          CEDERA ({injRem} Laga)
+                        </span>
+                      )}
+                      {isLowStamina && (
+                        <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
+                          STAMINA RENDAH ({Math.round(p.stamina)}%)
+                        </span>
+                      )}
+                      {isOutOfPos && (
+                        <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
+                          LUAR POSISI (-{outOfPosPenaltyPct}%)
+                        </span>
+                      )}
+                      {isYellowRisk && (
+                        <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
+                          RAWAN SKORSING (2 KK)
                         </span>
                       )}
                       {isRhythmRecovering && (
@@ -2245,12 +2452,14 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const isUnavailable = suspRem > 0 || injRem > 0;
                 const isRhythmRecovering =
                   !isUnavailable && (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
-                const injShort = getShortInjuryLabel(
-                  p.activeInjuryDiagnosis,
-                  p.activeInjuryCause
-                );
+                const isLowStamina = p.stamina < 42;
+                const isYellowRisk =
+                  (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                 const swapBlockedIntoXI =
-                  isUnavailable && swapSource?.list === 'startingXI';
+                  isUnavailable &&
+                  (swapSource?.list === 'startingXI' ||
+                    (swapSource?.list === 'bench' &&
+                      swapSource.index >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX));
                 const isCap = gamerClub.captainId === p.id;
                 const isVice = gamerClub.viceCaptainId === p.id;
                 const twMeta = twoWayById.get(p.id);
@@ -2263,6 +2472,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     key={p.id}
                     role="button"
                     tabIndex={0}
+                    aria-disabled={swapBlockedIntoXI}
                     onClick={() => handleTapPlayer('bench', idx, p.id)}
                     onKeyDown={(e) => {
                       if (e.key === 'Enter' || e.key === ' ') {
@@ -2276,7 +2486,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         : isInspected
                           ? 'bg-emerald-500/15 ring-1 ring-emerald-400/50'
                           : isUnavailable || (twStatus && !twStatus.eligible)
-                            ? 'bg-rose-950/15 hover:bg-rose-950/30'
+                            ? 'bg-rose-950/25 hover:bg-rose-950/35'
                             : 'hover:bg-slate-800/60'
                     }`}
                   >
@@ -2315,17 +2525,27 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                 p.activeSuspensionReason ??
                                 `Skorsing ${suspRem} Laga`
                               }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200"
                             >
-                              🟥 Skorsing • {suspRem} Laga
+                              SKORSING ({suspRem} Laga)
                             </span>
                           )}
                           {injRem > 0 && (
                             <span
                               title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200"
+                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200"
                             >
-                              🏥 {injShort} • {injRem} Laga
+                              CEDERA ({injRem} Laga)
+                            </span>
+                          )}
+                          {isLowStamina && (
+                            <span className="inline-flex shrink-0 items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                              STAMINA RENDAH ({Math.round(p.stamina)}%)
+                            </span>
+                          )}
+                          {isYellowRisk && (
+                            <span className="inline-flex shrink-0 items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                              RAWAN SKORSING (2 KK)
                             </span>
                           )}
                           {isRhythmRecovering && (
@@ -2336,9 +2556,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               ⚡ Pemulihan Ritme
                             </span>
                           )}
-                          {swapBlockedIntoXI && (
+                          {isUnavailable && (
                             <span className="shrink-0 text-[10px] font-semibold text-rose-300">
-                              (Tak bisa masuk XI)
+                              (Dinonaktifkan — Tak bisa dipasang)
                             </span>
                           )}
                         </div>
@@ -2348,7 +2568,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               className={`h-full rounded-full ${
                                 p.stamina >= 70
                                   ? 'bg-emerald-400'
-                                  : p.stamina >= 45
+                                  : p.stamina >= 42
                                     ? 'bg-amber-400'
                                     : 'bg-rose-500'
                               }`}
@@ -2473,18 +2693,21 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     const suspRem = getEffectiveSuspendedRemaining(p);
                     const injRem = getPlayerInjuredRemaining(p);
                     const isUnavailable = suspRem > 0 || injRem > 0;
-                    const injShort = getShortInjuryLabel(
-                      p.activeInjuryDiagnosis,
-                      p.activeInjuryCause
-                    );
+                    const isLowStamina = p.stamina < 42;
+                    const isYellowRisk =
+                      (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                     const swapBlockedIntoXI =
-                      isUnavailable && swapSource?.list === 'startingXI';
+                      isUnavailable &&
+                      (swapSource?.list === 'startingXI' ||
+                        (swapSource?.list === 'bench' &&
+                          swapSource.index < CBA_CONSTANTS.MATCHDAY_BENCH_MAX));
 
                     return (
                       <div
                         key={`res-${p.id}`}
                         role="button"
                         tabIndex={0}
+                        aria-disabled={isUnavailable}
                         onClick={() =>
                           handleTapPlayer('bench', realBenchIdx, p.id)
                         }
@@ -2494,12 +2717,14 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                             handleTapPlayer('bench', realBenchIdx, p.id);
                           }
                         }}
-                        className={`flex min-h-[54px] w-full cursor-pointer items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
-                          isSwapActive
-                            ? 'scale-[1.01] bg-amber-500/20 ring-2 ring-amber-400'
-                            : isInspected
-                              ? 'bg-emerald-500/15 ring-1 ring-emerald-400/50'
-                              : 'hover:bg-slate-800/60'
+                        className={`flex min-h-[54px] w-full items-center justify-between gap-3 rounded-xl px-3 py-2 text-left transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-emerald-400 ${
+                          isUnavailable
+                            ? 'cursor-not-allowed border border-rose-500/35 bg-rose-950/20 opacity-70'
+                            : isSwapActive
+                              ? 'cursor-pointer scale-[1.01] bg-amber-500/20 ring-2 ring-amber-400'
+                              : isInspected
+                                ? 'cursor-pointer bg-emerald-500/15 ring-1 ring-emerald-400/50'
+                                : 'cursor-pointer hover:bg-slate-800/60'
                         }`}
                       >
                         <div className="flex min-w-0 items-center gap-3">
@@ -2519,20 +2744,36 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                 RESERVE
                               </span>
                               {suspRem > 0 && (
-                                <span className="rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200">
-                                  🟥 Skorsing • {suspRem}L
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  SKORSING ({suspRem} Laga)
                                 </span>
                               )}
                               {injRem > 0 && (
-                                <span className="rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200">
-                                  🏥 {injShort} • {injRem}L
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  CEDERA ({injRem} Laga)
+                                </span>
+                              )}
+                              {isLowStamina && (
+                                <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                                  STAMINA RENDAH ({Math.round(p.stamina)}%)
+                                </span>
+                              )}
+                              {isYellowRisk && (
+                                <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                                  RAWAN SKORSING (2 KK)
                                 </span>
                               )}
                             </div>
                             <div className="mt-1 flex items-center gap-2">
                               <div className="h-1 w-16 overflow-hidden rounded-full bg-slate-800">
                                 <div
-                                  className="h-full rounded-full bg-emerald-400"
+                                  className={`h-full rounded-full ${
+                                    p.stamina >= 70
+                                      ? 'bg-emerald-400'
+                                      : p.stamina >= 42
+                                        ? 'bg-amber-400'
+                                        : 'bg-rose-500'
+                                  }`}
                                   style={{ width: `${p.stamina}%` }}
                                 />
                               </div>
@@ -2565,14 +2806,14 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   {reserveIdPlayers.map((p) => {
                     const suspRem = getEffectiveSuspendedRemaining(p);
                     const injRem = getPlayerInjuredRemaining(p);
-                    const injShort = getShortInjuryLabel(
-                      p.activeInjuryDiagnosis,
-                      p.activeInjuryCause
-                    );
+                    const isLowStamina = p.stamina < 42;
+                    const isYellowRisk =
+                      (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                     return (
                       <div
                         key={`res-unavail-${p.id}`}
-                        className="flex min-h-[54px] items-center justify-between gap-3 rounded-xl bg-rose-950/15 px-3 py-2 text-left"
+                        aria-disabled={suspRem > 0 || injRem > 0}
+                        className="flex min-h-[54px] cursor-not-allowed items-center justify-between gap-3 rounded-xl border border-rose-500/35 bg-rose-950/20 px-3 py-2 text-left opacity-70"
                       >
                         <div className="flex min-w-0 items-center gap-3">
                           <span
@@ -2588,13 +2829,23 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                 {p.name}
                               </span>
                               {suspRem > 0 && (
-                                <span className="rounded-md border border-rose-500/50 bg-rose-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-rose-200">
-                                  🟥 Skorsing • {suspRem}L
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  SKORSING ({suspRem} Laga)
                                 </span>
                               )}
                               {injRem > 0 && (
-                                <span className="rounded-md border border-orange-500/50 bg-orange-500/20 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200">
-                                  🏥 {injShort} • {injRem}L
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  CEDERA ({injRem} Laga)
+                                </span>
+                              )}
+                              {isLowStamina && (
+                                <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                                  STAMINA RENDAH ({Math.round(p.stamina)}%)
+                                </span>
+                              )}
+                              {isYellowRisk && (
+                                <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                                  RAWAN SKORSING (2 KK)
                                 </span>
                               )}
                             </div>
@@ -2633,6 +2884,11 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 <div className="space-y-2">
                   {twoWayPlayers.map((tw) => {
                     const twCheck = isTwoWayPlayerMatchdayEligible(tw);
+                    const simTw = players[tw.id];
+                    const twSusp = simTw ? getEffectiveSuspendedRemaining(simTw) : 0;
+                    const twInj = simTw ? getPlayerInjuredRemaining(simTw) : 0;
+                    const twUnavailable = twSusp > 0 || twInj > 0;
+                    const twLowStamina = (simTw?.stamina ?? tw.stamina) < 42;
                     const isCalledUp = matchday18IdSet.has(tw.id);
                     const mainCount =
                       squadCompliance?.mainCount ??
@@ -2643,11 +2899,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       <div
                         key={`tw-card-${tw.id}`}
                         className={`rounded-xl border p-3 space-y-2.5 ${
-                          !twCheck.eligible
-                            ? 'border-amber-500/45 bg-amber-950/20'
-                            : isCalledUp
-                              ? 'border-sky-500/50 bg-sky-950/25'
-                              : 'border-slate-800 bg-slate-950/70'
+                          twUnavailable
+                            ? 'border-rose-500/50 bg-rose-950/20 opacity-80'
+                            : !twCheck.eligible
+                              ? 'border-amber-500/45 bg-amber-950/20'
+                              : isCalledUp
+                                ? 'border-sky-500/50 bg-sky-950/25'
+                                : 'border-slate-800 bg-slate-950/70'
                         }`}
                       >
                         <div className="flex items-start justify-between gap-2">
@@ -2672,6 +2930,21 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               >
                                 TWO-WAY (Sisa: {twCheck.remainingCallUps}/12 Laga)
                               </span>
+                              {twSusp > 0 && (
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  SKORSING ({twSusp} Laga)
+                                </span>
+                              )}
+                              {twInj > 0 && (
+                                <span className="rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
+                                  CEDERA ({twInj} Laga)
+                                </span>
+                              )}
+                              {twLowStamina && (
+                                <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
+                                  STAMINA RENDAH ({Math.round(simTw?.stamina ?? tw.stamina)}%)
+                                </span>
+                              )}
                               {isCalledUp && (
                                 <span className="rounded-md border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-emerald-200">
                                   DI SKUAD HARI LAGA
@@ -2680,7 +2953,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                             </div>
                             <div className="mt-1 text-[11px] text-slate-400">
                               Usia {tw.age} thn · OVR {tw.overall} · POT{' '}
-                              {tw.potential} · Stamina {tw.stamina}%
+                              {tw.potential} · Stamina {simTw?.stamina ?? tw.stamina}%
                             </div>
                             {!twCheck.eligible && twCheck.reason && (
                               <p className="mt-1 text-[11px] font-semibold text-amber-300">
@@ -2726,12 +2999,12 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                             : onCallUpTwoWayToMatchday && (
                                 <button
                                   type="button"
-                                  disabled={!twCheck.eligible}
+                                  disabled={!twCheck.eligible || twUnavailable}
                                   onClick={() =>
                                     onCallUpTwoWayToMatchday(tw.id)
                                   }
                                   className={`inline-flex min-h-[38px] items-center justify-center rounded-xl px-3 text-xs font-bold transition-colors ${
-                                    twCheck.eligible
+                                    twCheck.eligible && !twUnavailable
                                       ? 'border border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
                                       : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'
                                   }`}

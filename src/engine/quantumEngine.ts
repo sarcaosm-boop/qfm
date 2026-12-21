@@ -2,7 +2,13 @@
 
 import type { CommentaryVoiceEmotion } from '../utils/androidBridge';
 import type { PlayerContract } from './cbaCapAndDraftEngine';
-import { getPositionFitMultiplier } from '../types/dynasty';
+import {
+  getPositionFitMultiplier,
+  type DynastyPlayerEntity,
+  type TacticalPosition,
+} from '../types/dynasty';
+export type { TacticalPosition };
+import type { LineupSlotAssignment } from './narrativeAdapter';
 
 export type PositionCode =
   | 'GK'
@@ -3441,8 +3447,10 @@ export function buildRichGoalAndActionCommentary(params: {
 } {
   const rng = params.rng ?? Math.random;
   const philLower = (params.philosophy ?? '').toLowerCase();
-  const formatWithPos = (actor: RichActorRef): string =>
-    actor.primaryPos ? `${actor.name} (${actor.primaryPos})` : actor.name;
+  const formatWithPos = (actor: RichActorRef): string => {
+    const posLabel = actor.primaryPos ? getIndonesianPositionLabel(actor.primaryPos) : '';
+    return posLabel ? `${actor.name} (${posLabel})` : actor.name;
+  };
 
   if (params.kind === 'GOAL_SET_PIECE') {
     const scorer = params.scorer ?? { name: 'Penyerang' };
@@ -5771,14 +5779,1983 @@ function executeInMatchAutomaticSubstitutions(params: {
   return { allParticipants, substitutions };
 }
 
+// ============================================================================
+// 90-MINUTE ACTIVE SQUAD TRACKER, ROLE-AWARE ACTOR RESOLVER & TIMELINE AUDIT
+// ============================================================================
+
+export const POSITION_INDONESIAN_LABELS: Record<TacticalPosition, string> = {
+  GK: 'kiper',
+  CB: 'bek tengah',
+  LB: 'bek sayap kiri',
+  RB: 'bek sayap kanan',
+  LWB: 'bek sayap kiri',
+  RWB: 'bek sayap kanan',
+  CDM: 'gelandang bertahan',
+  CM: 'gelandang tengah',
+  CAM: 'gelandang serang',
+  LW: 'penyerang sayap kiri',
+  RW: 'penyerang sayap kanan',
+  CF: 'penyerang lubang',
+  ST: 'penyerang utama',
+};
+
+export function getIndonesianPositionLabel(pos?: string | null): string {
+  if (!pos) return '';
+  const norm = pos.trim().toUpperCase();
+  if (norm in POSITION_INDONESIAN_LABELS) {
+    return POSITION_INDONESIAN_LABELS[norm as TacticalPosition];
+  }
+  if (norm === 'DEF') return 'bek';
+  if (norm === 'MID') return 'gelandang';
+  if (norm === 'FWD' || norm === 'SS') return 'penyerang';
+  return 'pemain';
+}
+
+export interface ActivePitchParticipant {
+  player: DynastyPlayerEntity;
+  assignedPosition: TacticalPosition;
+  slotIndex: number;
+  enteredMinute: number;
+  exitedMinute: number | null; // terisi saat diganti keluar atau kartu merah
+  exitReason: 'SUBSTITUTED' | 'RED_CARD' | null;
+  yellowCardsInMatch: number;
+  isActingGoalkeeper: boolean;
+}
+
+export interface MatchTeamContext {
+  clubId: string;
+  clubName: string;
+  shortName: string;
+  participants: ActivePitchParticipant[]; // 11 starter + maksimal 7 cadangan
+  subsUsed: number; // maksimal 5
+}
+
+export type MatchActionCategory =
+  | 'OPEN_PLAY_GOAL'
+  | 'SET_PIECE_GOAL'
+  | 'SET_PIECE_HEADER'
+  | 'WING_CROSS_HEADER'
+  | 'COUNTER_ATTACK_GOAL'
+  | 'PENALTY_GOAL'
+  | 'PENALTY_FOUL'
+  | 'SAVE'
+  | 'BIG_CHANCE_MISSED'
+  | 'WOODWORK'
+  | 'FOUL_OR_CARD'
+  | 'INTERCEPT_OR_CLEARANCE';
+
+const MAX_MATCHDAY_SUBS = 5;
+const MAX_MATCHDAY_BENCH = 7;
+
+export function createMatchTeamContext(params: {
+  clubId: string;
+  clubName: string;
+  shortName: string;
+  startingLineup: LineupSlotAssignment[];
+  roster: DynastyPlayerEntity[];
+  benchPlayerIds?: string[];
+}): MatchTeamContext {
+  const { clubId, clubName, shortName, startingLineup, roster, benchPlayerIds = [] } =
+    params;
+
+  const rosterMap = new Map<string, DynastyPlayerEntity>(
+    roster.map((p) => [p.id, p])
+  );
+  const participants: ActivePitchParticipant[] = [];
+  const usedIds = new Set<string>();
+
+  const sortedLineup = [...startingLineup]
+    .sort((a, b) => a.slotIndex - b.slotIndex)
+    .slice(0, 11);
+
+  for (const slot of sortedLineup) {
+    const player = rosterMap.get(slot.playerId);
+    if (!player || usedIds.has(player.id)) continue;
+    usedIds.add(player.id);
+    const assignedPosition = slot.assignedPosition;
+    participants.push({
+      player,
+      assignedPosition,
+      slotIndex: slot.slotIndex,
+      enteredMinute: 0,
+      exitedMinute: null,
+      exitReason: null,
+      yellowCardsInMatch: 0,
+      isActingGoalkeeper: assignedPosition === 'GK',
+    });
+  }
+
+  // Fallback jika lineup belum lengkap 11
+  for (const player of roster) {
+    if (participants.length >= 11) break;
+    if (usedIds.has(player.id)) continue;
+    usedIds.add(player.id);
+    const fallbackPos: TacticalPosition =
+      participants.length === 0 ? 'GK' : player.primaryPosition;
+    participants.push({
+      player,
+      assignedPosition: fallbackPos,
+      slotIndex: participants.length,
+      enteredMinute: 0,
+      exitedMinute: null,
+      exitReason: null,
+      yellowCardsInMatch: 0,
+      isActingGoalkeeper: fallbackPos === 'GK',
+    });
+  }
+
+  let benchAdded = 0;
+  for (const benchId of benchPlayerIds) {
+    if (benchAdded >= MAX_MATCHDAY_BENCH) break;
+    const benchPlayer = rosterMap.get(benchId);
+    if (!benchPlayer || usedIds.has(benchPlayer.id)) continue;
+    usedIds.add(benchPlayer.id);
+    participants.push({
+      player: benchPlayer,
+      assignedPosition: benchPlayer.primaryPosition,
+      slotIndex: 11 + benchAdded,
+      enteredMinute: -1, // belum masuk lapangan
+      exitedMinute: null,
+      exitReason: null,
+      yellowCardsInMatch: 0,
+      isActingGoalkeeper: false,
+    });
+    benchAdded += 1;
+  }
+
+  return {
+    clubId,
+    clubName,
+    shortName,
+    participants,
+    subsUsed: 0,
+  };
+}
+
+export function getActivePitchPlayersAtMinute(
+  context: MatchTeamContext,
+  minute: number
+): ActivePitchParticipant[] {
+  const m = Math.max(0, minute);
+  const active = context.participants.filter(
+    (p) =>
+      p.enteredMinute >= 0 &&
+      p.enteredMinute <= m &&
+      (p.exitedMinute === null || m < p.exitedMinute)
+  );
+  if (active.length > 0) return active;
+  return context.participants.filter(
+    (p) => p.enteredMinute >= 0 && p.exitReason !== 'RED_CARD'
+  );
+}
+
+export function executeControlledSubstitution(params: {
+  context: MatchTeamContext;
+  minute: number;
+  outPlayerId: string;
+  inPlayer: DynastyPlayerEntity;
+  assignedPositionOverride?: TacticalPosition;
+}): {
+  success: boolean;
+  reason: string;
+  outParticipant?: ActivePitchParticipant;
+  inParticipant?: ActivePitchParticipant;
+} {
+  const { context, minute, outPlayerId, inPlayer, assignedPositionOverride } = params;
+
+  if (context.subsUsed >= MAX_MATCHDAY_SUBS) {
+    return {
+      success: false,
+      reason: `Kuota maksimal ${MAX_MATCHDAY_SUBS} pergantian pemain sudah habis.`,
+    };
+  }
+
+  const outParticipant = context.participants.find(
+    (p) =>
+      p.player.id === outPlayerId &&
+      p.enteredMinute >= 0 &&
+      p.enteredMinute <= minute &&
+      p.exitedMinute === null
+  );
+  if (!outParticipant) {
+    return {
+      success: false,
+      reason: 'Pemain yang akan ditarik keluar tidak sedang aktif di lapangan.',
+    };
+  }
+
+  if (outParticipant.player.id === inPlayer.id) {
+    return {
+      success: false,
+      reason: 'Pemain keluar dan masuk tidak boleh sama.',
+    };
+  }
+
+  const existingIn = context.participants.find((p) => p.player.id === inPlayer.id);
+  if (existingIn && existingIn.enteredMinute >= 0) {
+    return {
+      success: false,
+      reason: `${inPlayer.name} sudah pernah masuk atau masih bermain di lapangan.`,
+    };
+  }
+
+  const targetPos = assignedPositionOverride ?? outParticipant.assignedPosition;
+  outParticipant.exitedMinute = minute;
+  outParticipant.exitReason = 'SUBSTITUTED';
+
+  let inParticipant: ActivePitchParticipant;
+  if (existingIn) {
+    existingIn.assignedPosition = targetPos;
+    existingIn.slotIndex = outParticipant.slotIndex;
+    existingIn.enteredMinute = minute;
+    existingIn.exitedMinute = null;
+    existingIn.exitReason = null;
+    existingIn.isActingGoalkeeper =
+      targetPos === 'GK' || outParticipant.isActingGoalkeeper;
+    inParticipant = existingIn;
+  } else {
+    if (context.participants.length >= 11 + MAX_MATCHDAY_BENCH) {
+      return {
+        success: false,
+        reason: 'Daftar peserta hari laga sudah penuh (11 inti + 7 cadangan).',
+      };
+    }
+    inParticipant = {
+      player: inPlayer,
+      assignedPosition: targetPos,
+      slotIndex: outParticipant.slotIndex,
+      enteredMinute: minute,
+      exitedMinute: null,
+      exitReason: null,
+      yellowCardsInMatch: 0,
+      isActingGoalkeeper:
+        targetPos === 'GK' || outParticipant.isActingGoalkeeper,
+    };
+    context.participants.push(inParticipant);
+  }
+
+  context.subsUsed += 1;
+
+  return {
+    success: true,
+    reason: `${inPlayer.name} masuk menggantikan ${outParticipant.player.name} pada menit ${minute}'.`,
+    outParticipant,
+    inParticipant,
+  };
+}
+
+export function recordCardOnActivePlayer(params: {
+  context: MatchTeamContext;
+  minute: number;
+  playerId: string;
+  cardType: 'YELLOW' | 'RED' | 'SECOND_YELLOW';
+  benchCandidates?: DynastyPlayerEntity[];
+}): {
+  recorded: boolean;
+  isSentOff: boolean;
+  isSecondYellow: boolean;
+  emergencyGkSub?: {
+    outOutfieldId: string;
+    outOutfieldName: string;
+    gkInId: string;
+    gkInName: string;
+  };
+  actingGoalkeeper?: ActivePitchParticipant;
+} {
+  const { context, minute, playerId, cardType, benchCandidates = [] } = params;
+  const target = context.participants.find(
+    (p) =>
+      p.player.id === playerId &&
+      p.enteredMinute >= 0 &&
+      p.enteredMinute <= minute &&
+      p.exitedMinute === null
+  );
+
+  if (!target) {
+    return { recorded: false, isSentOff: false, isSecondYellow: false };
+  }
+
+  let isSentOff = cardType === 'RED' || cardType === 'SECOND_YELLOW';
+  let isSecondYellow = cardType === 'SECOND_YELLOW';
+
+  if (cardType === 'YELLOW') {
+    target.yellowCardsInMatch += 1;
+    if (target.yellowCardsInMatch >= 2) {
+      isSentOff = true;
+      isSecondYellow = true;
+    }
+  } else if (isSecondYellow) {
+    target.yellowCardsInMatch = Math.max(2, target.yellowCardsInMatch + 1);
+  }
+
+  if (!isSentOff) {
+    return { recorded: true, isSentOff: false, isSecondYellow: false };
+  }
+
+  target.exitedMinute = minute;
+  target.exitReason = 'RED_CARD';
+
+  const wasGk = target.assignedPosition === 'GK' || target.isActingGoalkeeper;
+  if (!wasGk) {
+    return { recorded: true, isSentOff: true, isSecondYellow };
+  }
+
+  target.isActingGoalkeeper = false;
+
+  // Penanganan Kiper Darurat saat Kiper Utama Terkena Kartu Merah:
+  // 1) Jika kuota pergantian < 5 dan masih ada GK murni di bangku cadangan, korbankan 1 pemain outfield
+  const benchGkFromParticipants = context.participants.find(
+    (p) =>
+      p.enteredMinute < 0 &&
+      p.player.primaryPosition === 'GK' &&
+      p.player.injuryMatchesRemaining === 0 &&
+      p.player.suspendedMatchesRemaining === 0
+  )?.player;
+
+  const enteredIds = new Set(
+    context.participants.filter((p) => p.enteredMinute >= 0).map((p) => p.player.id)
+  );
+  const benchGk =
+    benchGkFromParticipants ??
+    benchCandidates.find(
+      (b) =>
+        !enteredIds.has(b.id) &&
+        b.primaryPosition === 'GK' &&
+        b.injuryMatchesRemaining === 0 &&
+        b.suspendedMatchesRemaining === 0
+    );
+
+  const activeOutfielders = getActivePitchPlayersAtMinute(context, minute).filter(
+    (p) => p.player.id !== target.player.id && p.assignedPosition !== 'GK'
+  );
+
+  if (benchGk && context.subsUsed < MAX_MATCHDAY_SUBS && activeOutfielders.length > 0) {
+    // Korbankan pemain outfield berperingkat terendah agar kiper cadangan masuk ke posisi GK
+    const sacrifice = [...activeOutfielders].sort(
+      (a, b) => a.player.overall - b.player.overall
+    )[0];
+    const subOutcome = executeControlledSubstitution({
+      context,
+      minute,
+      outPlayerId: sacrifice.player.id,
+      inPlayer: benchGk,
+      assignedPositionOverride: 'GK',
+    });
+    if (subOutcome.success && subOutcome.inParticipant) {
+      subOutcome.inParticipant.isActingGoalkeeper = true;
+      subOutcome.inParticipant.slotIndex = 0;
+      return {
+        recorded: true,
+        isSentOff: true,
+        isSecondYellow,
+        emergencyGkSub: {
+          outOutfieldId: sacrifice.player.id,
+          outOutfieldName: sacrifice.player.name,
+          gkInId: benchGk.id,
+          gkInName: benchGk.name,
+        },
+        actingGoalkeeper: subOutcome.inParticipant,
+      };
+    }
+  }
+
+  // 2) Jika kuota habis atau tidak ada GK cadangan: promosikan outfield dengan atribut physical/goalkeeping terbaik
+  if (activeOutfielders.length > 0) {
+    const promoted = [...activeOutfielders].sort(
+      (a, b) =>
+        b.player.attributes.goalkeeping +
+        b.player.attributes.physical -
+        (a.player.attributes.goalkeeping + a.player.attributes.physical)
+    )[0];
+    promoted.assignedPosition = 'GK';
+    promoted.isActingGoalkeeper = true;
+    return {
+      recorded: true,
+      isSentOff: true,
+      isSecondYellow,
+      actingGoalkeeper: promoted,
+    };
+  }
+
+  return { recorded: true, isSentOff: true, isSecondYellow };
+}
+
+function pickWeightedActiveParticipant(
+  pool: ActivePitchParticipant[],
+  weightFn: (p: ActivePitchParticipant) => number
+): ActivePitchParticipant {
+  if (pool.length <= 1) return pool[0];
+  const weights = pool.map((p) => Math.max(0.01, weightFn(p)));
+  const total = weights.reduce((sum, w) => sum + w, 0);
+  if (total <= 0) return pool[0];
+  let roll = Math.random() * total;
+  for (let i = 0; i < pool.length; i++) {
+    roll -= weights[i];
+    if (roll <= 0) return pool[i];
+  }
+  return pool[pool.length - 1];
+}
+
+export function resolveMatchEventActors(params: {
+  attackingContext: MatchTeamContext;
+  defendingContext: MatchTeamContext;
+  minute: number;
+  actionCategory: MatchActionCategory;
+  preferredPrimaryId?: string;
+  preferredSecondaryId?: string;
+  preferredDefenderId?: string;
+}): {
+  primaryActor: ActivePitchParticipant;
+  secondaryActor?: ActivePitchParticipant;
+  defendingActor?: ActivePitchParticipant;
+  defendingGoalkeeper: ActivePitchParticipant;
+  primaryRoleLabel: string;
+  secondaryRoleLabel?: string;
+} {
+  const {
+    attackingContext,
+    defendingContext,
+    minute,
+    actionCategory,
+    preferredPrimaryId,
+    preferredSecondaryId,
+    preferredDefenderId,
+  } = params;
+
+  const activeAtt = getActivePitchPlayersAtMinute(attackingContext, minute);
+  const activeDef = getActivePitchPlayersAtMinute(defendingContext, minute);
+
+  const defendingGoalkeeper =
+    activeDef.find((p) => p.isActingGoalkeeper || p.assignedPosition === 'GK') ??
+    activeDef[0] ??
+    defendingContext.participants[0];
+
+  const attOutfield = activeAtt.filter(
+    (p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK'
+  );
+  const attPool = attOutfield.length > 0 ? attOutfield : activeAtt;
+  const defOutfield = activeDef.filter(
+    (p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK'
+  );
+  const defPool = defOutfield.length > 0 ? defOutfield : activeDef;
+
+  const goalRoleWeights: Record<MatchActionCategory, Partial<Record<TacticalPosition, number>>> = {
+    OPEN_PLAY_GOAL: { ST: 1.0, CF: 0.92, LW: 0.68, RW: 0.68, CAM: 0.55, CM: 0.25, CDM: 0.1, LB: 0.06, RB: 0.06, LWB: 0.08, RWB: 0.08, CB: 0.04, GK: 0.001 },
+    SET_PIECE_GOAL: { CB: 0.95, ST: 0.92, CF: 0.72, CDM: 0.45, CM: 0.35, CAM: 0.25, LW: 0.22, RW: 0.22, LB: 0.18, RB: 0.18, LWB: 0.18, RWB: 0.18, GK: 0.001 },
+    SET_PIECE_HEADER: { CB: 1.0, ST: 0.94, CF: 0.72, CDM: 0.56, CM: 0.36, LB: 0.2, RB: 0.2, LWB: 0.2, RWB: 0.2, CAM: 0.18, LW: 0.16, RW: 0.16, GK: 0.001 },
+    WING_CROSS_HEADER: { ST: 1.0, CF: 0.92, LW: 0.48, RW: 0.48, CAM: 0.42, CM: 0.25, CB: 0.22, CDM: 0.1, LB: 0.04, RB: 0.04, GK: 0.001 },
+    COUNTER_ATTACK_GOAL: { LW: 1.0, RW: 1.0, ST: 0.96, CF: 0.88, CAM: 0.56, CM: 0.3, LWB: 0.24, RWB: 0.24, LB: 0.14, RB: 0.14, CDM: 0.08, CB: 0.02, GK: 0.001 },
+    PENALTY_GOAL: { ST: 1.0, CF: 0.94, CAM: 0.88, LW: 0.75, RW: 0.75, CM: 0.6, CDM: 0.25, LB: 0.15, RB: 0.15, CB: 0.1, GK: 0.01 },
+    PENALTY_FOUL: { CB: 1.0, LB: 0.85, RB: 0.85, CDM: 0.78, LWB: 0.65, RWB: 0.65, CM: 0.4, GK: 0.15 },
+    SAVE: { ST: 1.0, CF: 0.9, LW: 0.82, RW: 0.82, CAM: 0.75, CM: 0.42, CDM: 0.15 },
+    BIG_CHANCE_MISSED: { ST: 1.0, CF: 0.9, LW: 0.8, RW: 0.8, CAM: 0.68, CM: 0.35, CDM: 0.12 },
+    WOODWORK: { ST: 0.95, CF: 0.9, LW: 0.82, RW: 0.82, CAM: 0.85, CM: 0.52, CDM: 0.22 },
+    FOUL_OR_CARD: { CB: 0.95, CDM: 0.92, LB: 0.82, RB: 0.82, CM: 0.76, LWB: 0.65, RWB: 0.65, CAM: 0.42, LW: 0.38, RW: 0.38, ST: 0.34, CF: 0.34, GK: 0.08 },
+    INTERCEPT_OR_CLEARANCE: { CB: 1.0, CDM: 0.92, LB: 0.78, RB: 0.78, LWB: 0.7, RWB: 0.7, CM: 0.52 },
+  };
+
+  const assistWeights: Partial<Record<TacticalPosition, number>> = {
+    CAM: 1.0,
+    LW: 0.88,
+    RW: 0.88,
+    CM: 0.76,
+    LWB: 0.6,
+    RWB: 0.6,
+    LB: 0.48,
+    RB: 0.48,
+    CF: 0.58,
+    ST: 0.34,
+    CDM: 0.36,
+    CB: 0.1,
+    GK: 0.01,
+  };
+
+  const wingCrossAssistWeights: Partial<Record<TacticalPosition, number>> = {
+    LW: 1.0,
+    RW: 1.0,
+    LWB: 0.92,
+    RWB: 0.92,
+    LB: 0.84,
+    RB: 0.84,
+    CAM: 0.36,
+    CM: 0.28,
+    CF: 0.18,
+    ST: 0.1,
+    CDM: 0.1,
+    CB: 0.03,
+    GK: 0.001,
+  };
+
+  let primaryActor: ActivePitchParticipant;
+  let secondaryActor: ActivePitchParticipant | undefined;
+  let defendingActor: ActivePitchParticipant | undefined;
+
+  if (actionCategory === 'SAVE') {
+    primaryActor = defendingGoalkeeper;
+    const preferredShooter = preferredSecondaryId
+      ? attPool.find((p) => p.player.id === preferredSecondaryId)
+      : undefined;
+    secondaryActor =
+      preferredShooter ??
+      pickWeightedActiveParticipant(attPool, (p) => {
+        const w = goalRoleWeights.SAVE[p.assignedPosition] ?? 0.25;
+        return (
+          w *
+          getPositionFitMultiplier(p.player, p.assignedPosition) *
+          (p.player.overall / 75) *
+          (0.65 + p.player.attributes.shooting / 200)
+        );
+      });
+    defendingActor = defendingGoalkeeper;
+  } else if (actionCategory === 'INTERCEPT_OR_CLEARANCE' || actionCategory === 'FOUL_OR_CARD' || actionCategory === 'PENALTY_FOUL') {
+    const preferredDef = preferredPrimaryId
+      ? activeDef.find((p) => p.player.id === preferredPrimaryId)
+      : undefined;
+    const weights = goalRoleWeights[actionCategory];
+    primaryActor =
+      preferredDef ??
+      pickWeightedActiveParticipant(defPool, (p) => {
+        const w = weights[p.assignedPosition] ?? 0.25;
+        return (
+          w *
+          getPositionFitMultiplier(p.player, p.assignedPosition) *
+          (0.65 + p.player.attributes.defending / 200)
+        );
+      });
+    const preferredAtt = preferredSecondaryId
+      ? attPool.find((p) => p.player.id === preferredSecondaryId && p.player.id !== primaryActor.player.id)
+      : undefined;
+    secondaryActor =
+      preferredAtt ??
+      pickWeightedActiveParticipant(
+        attPool.filter((p) => p.player.id !== primaryActor.player.id),
+        (p) => goalRoleWeights.BIG_CHANCE_MISSED[p.assignedPosition] ?? 0.35
+      );
+    defendingActor = primaryActor;
+  } else {
+    const preferredScorer = preferredPrimaryId
+      ? activeAtt.find((p) => p.player.id === preferredPrimaryId)
+      : undefined;
+    const weights = goalRoleWeights[actionCategory];
+    primaryActor =
+      preferredScorer ??
+      pickWeightedActiveParticipant(attPool, (p) => {
+        const w = weights[p.assignedPosition] ?? 0.2;
+        const attrBoost =
+          actionCategory === 'SET_PIECE_HEADER' || actionCategory === 'WING_CROSS_HEADER' || actionCategory === 'SET_PIECE_GOAL'
+            ? 0.55 + (p.player.attributes.heading / 100) * 0.95
+            : actionCategory === 'COUNTER_ATTACK_GOAL'
+              ? 0.55 + ((p.player.attributes.pace + p.player.attributes.shooting) / 200) * 0.85
+              : 0.6 + (p.player.attributes.shooting / 100) * 0.75;
+        return w * getPositionFitMultiplier(p.player, p.assignedPosition) * (p.player.overall / 75) * attrBoost;
+      });
+
+    const eligibleAssistPool = attPool.filter(
+      (p) => p.player.id !== primaryActor.player.id
+    );
+    if (eligibleAssistPool.length > 0) {
+      const preferredAssist =
+        preferredSecondaryId && preferredSecondaryId !== primaryActor.player.id
+          ? eligibleAssistPool.find((p) => p.player.id === preferredSecondaryId)
+          : undefined;
+      if (preferredAssist) {
+        secondaryActor = preferredAssist;
+      } else if (actionCategory !== 'BIG_CHANCE_MISSED' && actionCategory !== 'WOODWORK') {
+        const activeAssistMap =
+          actionCategory === 'WING_CROSS_HEADER' ? wingCrossAssistWeights : assistWeights;
+        secondaryActor = pickWeightedActiveParticipant(eligibleAssistPool, (p) => {
+          const w = activeAssistMap[p.assignedPosition] ?? 0.25;
+          const creatorBoost =
+            actionCategory === 'WING_CROSS_HEADER'
+              ? 0.55 + ((p.player.attributes.passing + p.player.attributes.pace) / 200) * 0.85
+              : 0.55 + ((p.player.attributes.passing + p.player.attributes.vision) / 200) * 0.85;
+          return w * getPositionFitMultiplier(p.player, p.assignedPosition) * creatorBoost;
+        });
+      }
+    }
+
+    const preferredDef = preferredDefenderId
+      ? activeDef.find((p) => p.player.id === preferredDefenderId)
+      : undefined;
+    defendingActor =
+      preferredDef ??
+      pickWeightedActiveParticipant(defPool, (p) => {
+        const w = goalRoleWeights.INTERCEPT_OR_CLEARANCE[p.assignedPosition] ?? 0.25;
+        return w;
+      });
+  }
+
+  // Jaminan mutlak: bebas self-assist
+  if (secondaryActor && secondaryActor.player.id === primaryActor.player.id) {
+    secondaryActor = undefined;
+  }
+
+  return {
+    primaryActor,
+    secondaryActor,
+    defendingActor,
+    defendingGoalkeeper,
+    primaryRoleLabel: getIndonesianPositionLabel(primaryActor.assignedPosition),
+    secondaryRoleLabel: secondaryActor
+      ? getIndonesianPositionLabel(secondaryActor.assignedPosition)
+      : undefined,
+  };
+}
+
+function toDynastyPlayerEntityFromEnginePlayer(p: Player): DynastyPlayerEntity {
+  const rawPos = (p.primaryPosition ?? p.primaryPos ?? 'CM') as TacticalPosition;
+  const secondaryPositions: TacticalPosition[] =
+    p.secondaryPositions && p.secondaryPositions.length > 0
+      ? (p.secondaryPositions as TacticalPosition[])
+      : p.secondaryPos
+        ? [p.secondaryPos as TacticalPosition]
+        : [];
+  const baseOvr = p.overall ?? p.baseOvr ?? 72;
+  const isGk = rawPos === 'GK';
+  return {
+    id: p.id,
+    name: p.name,
+    age: p.age ?? 25,
+    shirtNumber: p.shirtNumber ?? 10,
+    primaryPosition: rawPos,
+    secondaryPositions,
+    attributes: {
+      pace: p.pace ?? baseOvr,
+      shooting: p.shooting ?? (isGk ? 25 : baseOvr - 4),
+      passing: p.passing ?? baseOvr - 2,
+      dribbling: p.dribbling ?? (isGk ? 30 : baseOvr - 3),
+      defending: p.defending ?? (isGk ? 25 : baseOvr - 8),
+      physical: p.physical ?? baseOvr,
+      vision: p.vision ?? baseOvr - 3,
+      heading: p.heading ?? baseOvr - 5,
+      goalkeeping: p.goalkeeping ?? (isGk ? baseOvr : 18),
+    },
+    overall: baseOvr,
+    potential: p.potential ?? Math.max(baseOvr, 80),
+    stamina: clamp(p.stamina ?? 90, 0, 100),
+    injuryMatchesRemaining: p.injuryMatchesRemaining ?? p.injuredMatchesRemaining ?? p.injuryWeeks ?? 0,
+    yellowCardsAccumulated: p.yellowCardsAccumulated ?? p.yellowCards ?? 0,
+    suspendedMatchesRemaining: p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0,
+    seasonStats: {
+      appearances: p.seasonAppearances ?? p.seasonApps ?? 0,
+      goals: p.seasonGoals ?? 0,
+      assists: p.seasonAssists ?? 0,
+      cleanSheets: p.seasonCleanSheets ?? 0,
+      averageRating: p.seasonAvgRating ?? 6.5,
+    },
+    contract: p.contract ?? {
+      annualSalary: 2.5,
+      yearsRemaining: 2,
+      contractType: 'STANDARD',
+      yearsWithClub: 1,
+      hasTeamOption: false,
+      isTwoWay: false,
+      twoWayCallUpsUsed: 0,
+    },
+  };
+}
+
+function buildMatchTeamContextFromEvaluated(
+  club: ClubSetup,
+  evaluatedXI: EvaluatedPlayerSlot[]
+): MatchTeamContext {
+  const starterPlayers = evaluatedXI.map((s) => toDynastyPlayerEntityFromEnginePlayer(s.player));
+  const benchPlayers = (club.bench ?? []).map((p) => toDynastyPlayerEntityFromEnginePlayer(p));
+  const roster = [...starterPlayers, ...benchPlayers];
+  const startingLineup: LineupSlotAssignment[] = evaluatedXI.map((s) => ({
+    slotIndex: s.slotIndex,
+    assignedPosition: s.assignedPos as TacticalPosition,
+    playerId: s.player.id,
+  }));
+  return createMatchTeamContext({
+    clubId: club.id,
+    clubName: club.name,
+    shortName: club.shortName,
+    startingLineup,
+    roster,
+    benchPlayerIds: benchPlayers.slice(0, MAX_MATCHDAY_BENCH).map((b) => b.id),
+  });
+}
+
+// ============================================================================
+// MID-MATCH INTERVENTION & REMAINING-MINUTES RESIMULATION ENGINE
+// ============================================================================
+
+export interface TacticalInterventionPayload {
+  currentMinute: number; // Menit saat user menekan jeda (1 - 89)
+  newFormation?: string; // Misal: "4-3-3", "5-3-2", "4-2-3-1"
+  newPhilosophy?: string; // Misal: "Gegenpressing", "Park the Bus", "Counter-Attack"
+  substitutions: Array<{
+    playerOutId: string;
+    playerInId: string;
+    assignedPosition?: TacticalPosition;
+  }>;
+  positionSwaps?: Array<{
+    playerId: string;
+    newPosition: TacticalPosition;
+  }>;
+}
+
+export interface LiveMatchTimelineEvent {
+  id: string;
+  minute: number;
+  side: 'HOME' | 'AWAY';
+  type:
+    | 'GOAL'
+    | 'GOAL_SET_PIECE'
+    | 'SHOT_SAVED'
+    | 'SHOT_OFF_TARGET'
+    | 'YELLOW_CARD'
+    | 'RED_CARD'
+    | 'SUBSTITUTION'
+    | 'TACTICAL_SHIFT'
+    | 'HALF_TIME'
+    | 'FULL_TIME';
+  primaryPlayerId?: string;
+  primaryPlayerName?: string;
+  secondaryPlayerId?: string;
+  secondaryPlayerName?: string;
+  commentaryText: string;
+  homeScoreAfter: number;
+  awayScoreAfter: number;
+}
+
+export interface FrozenMatchStateSnapshot {
+  frozenMinute: number;
+  homeScore: number;
+  awayScore: number;
+  preservedEvents: LiveMatchTimelineEvent[];
+  homeTeamContext: MatchTeamContext;
+  awayTeamContext: MatchTeamContext;
+  homeFormation: string;
+  awayFormation: string;
+  homePhilosophy: string;
+  awayPhilosophy: string;
+  stoppageTimeSecondHalf: number; // 2 - 6 menit tambahan
+  randomSeed: number;
+}
+
+function cloneMatchTeamContext(team: MatchTeamContext): MatchTeamContext {
+  return {
+    ...team,
+    participants: team.participants.map((pt) => ({ ...pt })),
+  };
+}
+
+function createSeededSegmentRng(seed: number): () => number {
+  let state = (Math.floor(seed) || 1) >>> 0;
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0;
+    let t = Math.imul(state ^ (state >>> 15), 1 | state);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+
+/**
+ * 1. MEMBEKUKAN STATUS PERTANDINGAN PADA MENIT INTERVENSI (1' s.d. M)
+ */
+export function freezeMatchSnapshotAtMinute(params: {
+  allCurrentEvents: LiveMatchTimelineEvent[];
+  currentMinute: number;
+  homeTeamContext: MatchTeamContext;
+  awayTeamContext: MatchTeamContext;
+  homeFormation: string;
+  awayFormation: string;
+  homePhilosophy: string;
+  awayPhilosophy: string;
+  stoppageTimeSecondHalf: number;
+  randomSeed: number;
+}): FrozenMatchStateSnapshot {
+  const {
+    allCurrentEvents,
+    currentMinute,
+    homeTeamContext,
+    awayTeamContext,
+    homeFormation,
+    awayFormation,
+    homePhilosophy,
+    awayPhilosophy,
+    stoppageTimeSecondHalf,
+    randomSeed,
+  } = params;
+
+  const clampedMinute = clamp(Math.round(currentMinute), 1, 89);
+
+  const preservedEvents = allCurrentEvents.filter(
+    (ev) => ev.minute <= clampedMinute && ev.type !== 'FULL_TIME'
+  );
+
+  const lastEvent = preservedEvents[preservedEvents.length - 1];
+  const homeScore = lastEvent ? lastEvent.homeScoreAfter : 0;
+  const awayScore = lastEvent ? lastEvent.awayScoreAfter : 0;
+
+  const yellowCountByPlayerId = new Map<string, number>();
+  for (const ev of preservedEvents) {
+    if (ev.type === 'YELLOW_CARD' && ev.primaryPlayerId) {
+      yellowCountByPlayerId.set(
+        ev.primaryPlayerId,
+        (yellowCountByPlayerId.get(ev.primaryPlayerId) ?? 0) + 1
+      );
+    }
+  }
+
+  // Kembalikan status peserta tim tepat ke kondisi pada menit M
+  const rewindTeamContext = (team: MatchTeamContext): MatchTeamContext => {
+    const rewoundParticipants = team.participants.map((pt) => {
+      const enteredBeforeOrAtM =
+        pt.enteredMinute >= 0 && pt.enteredMinute <= clampedMinute;
+      const exitedAfterM =
+        pt.exitedMinute !== null && pt.exitedMinute > clampedMinute;
+      return {
+        ...pt,
+        enteredMinute: enteredBeforeOrAtM ? pt.enteredMinute : -1,
+        exitedMinute: exitedAfterM ? null : pt.exitedMinute,
+        exitReason: exitedAfterM ? null : pt.exitReason,
+        yellowCardsInMatch: enteredBeforeOrAtM
+          ? yellowCountByPlayerId.get(pt.player.id) ?? 0
+          : 0,
+      };
+    });
+
+    const hasActiveGk = rewoundParticipants.some(
+      (pt) =>
+        pt.enteredMinute >= 0 &&
+        pt.enteredMinute <= clampedMinute &&
+        pt.exitedMinute === null &&
+        (pt.isActingGoalkeeper || pt.assignedPosition === 'GK')
+    );
+    if (!hasActiveGk) {
+      const fallbackKeeper = rewoundParticipants.find(
+        (pt) =>
+          pt.enteredMinute >= 0 &&
+          pt.enteredMinute <= clampedMinute &&
+          pt.exitedMinute === null
+      );
+      if (fallbackKeeper) fallbackKeeper.isActingGoalkeeper = true;
+    }
+
+    return {
+      ...team,
+      subsUsed: rewoundParticipants.filter(
+        (pt) => pt.enteredMinute > 0 && pt.enteredMinute <= clampedMinute
+      ).length,
+      participants: rewoundParticipants,
+    };
+  };
+
+  return {
+    frozenMinute: clampedMinute,
+    homeScore,
+    awayScore,
+    preservedEvents,
+    homeTeamContext: rewindTeamContext(homeTeamContext),
+    awayTeamContext: rewindTeamContext(awayTeamContext),
+    homeFormation,
+    awayFormation,
+    homePhilosophy,
+    awayPhilosophy,
+    stoppageTimeSecondHalf: clamp(Math.round(stoppageTimeSecondHalf), 2, 6),
+    randomSeed,
+  };
+}
+
+/**
+ * 2. MENGHITUNG STAMINA REAL-TIME PEMAIN AKTIF PADA MENIT TERTENTU
+ */
+export function computeEffectiveInMatchStamina(params: {
+  baseStamina: number;
+  age: number;
+  enteredMinute: number;
+  currentMinute: number;
+  philosophy: string;
+}): number {
+  const { baseStamina, age, enteredMinute, currentMinute, philosophy } = params;
+  const minutesPlayed = Math.max(0, currentMinute - Math.max(0, enteredMinute));
+
+  const highIntensityTactics = [
+    'Gegenpressing',
+    'High-Line Offside',
+    'High Line & Offside Trap',
+    'Total Football',
+  ];
+  const lowTempoTactics = ['Park the Bus', 'Catenaccio'];
+
+  let drainPerMinute = 0.33;
+  if (highIntensityTactics.includes(philosophy)) drainPerMinute = 0.42;
+  else if (lowTempoTactics.includes(philosophy)) drainPerMinute = 0.24;
+
+  // Kelelahan tambahan di atas menit ke-65 untuk pemain veteran (31+ tahun)
+  let lateAgeMultiplier = 1.0;
+  if (currentMinute >= 65 && age >= 31) {
+    lateAgeMultiplier = age >= 34 ? 1.32 : 1.2;
+  }
+
+  // Pemain pengganti (masuk setelah menit 45) mendapat efisiensi kaki segar
+  const freshSubBonus = enteredMinute >= 45 ? 4 : 0;
+
+  const remaining =
+    baseStamina -
+    minutesPlayed * drainPerMinute * lateAgeMultiplier +
+    freshSubBonus;
+  return Math.max(18, Math.min(100, Math.round(remaining)));
+}
+
+function getPhilosophyAttackDefenseBias(philosophy: string): {
+  attackMult: number;
+  defenseMult: number;
+} {
+  switch (philosophy) {
+    case 'Gegenpressing':
+    case 'Total Football':
+      return { attackMult: 1.16, defenseMult: 0.94 };
+    case 'Counter-Attack':
+      return { attackMult: 1.06, defenseMult: 1.08 };
+    case 'Park the Bus':
+    case 'Catenaccio':
+      return { attackMult: 0.8, defenseMult: 1.22 };
+    case 'Wing Play':
+    case 'Overload Midfield':
+      return { attackMult: 1.1, defenseMult: 0.98 };
+    case 'Tiki-Taka':
+      return { attackMult: 1.08, defenseMult: 1.06 };
+    default:
+      return { attackMult: 1.0, defenseMult: 1.0 };
+  }
+}
+
+function getFormationAttackDefenseBias(formation: string): {
+  attackMult: number;
+  defenseMult: number;
+} {
+  const f = formation.toLowerCase();
+  if (f.startsWith('5-')) return { attackMult: 0.86, defenseMult: 1.16 };
+  if (f.startsWith('3-4-3') || f.startsWith('4-2-4'))
+    return { attackMult: 1.16, defenseMult: 0.9 };
+  if (f.startsWith('4-3-3') || f.startsWith('3-4-2-1'))
+    return { attackMult: 1.08, defenseMult: 0.98 };
+  if (f.startsWith('4-5-1') || f.startsWith('4-1-4-1'))
+    return { attackMult: 0.95, defenseMult: 1.08 };
+  return { attackMult: 1.0, defenseMult: 1.0 };
+}
+
+function computeTeamSegmentStrength(
+  team: MatchTeamContext,
+  minute: number,
+  philosophy: string
+): number {
+  const active = getActivePitchPlayersAtMinute(team, minute);
+  if (active.length === 0) return 68;
+  const total = active.reduce((sum, pt) => {
+    const liveStamina = computeEffectiveInMatchStamina({
+      baseStamina: pt.player.stamina,
+      age: pt.player.age,
+      enteredMinute: pt.enteredMinute,
+      currentMinute: minute,
+      philosophy,
+    });
+    // Penurunan performa bertahap apabila stamina aktif turun di bawah 45%
+    const staminaFactor =
+      liveStamina < 45
+        ? Math.max(0.66, 0.88 - ((45 - liveStamina) / 45) * 0.22)
+        : 0.88 + ((liveStamina - 45) / 55) * 0.12;
+    // Bonus kebugaran kaki segar (+8% efektivitas pressing & lari di menit 70+) bagi pemain pengganti babak kedua
+    const freshSubPressingBonus =
+      minute >= 70 && pt.enteredMinute >= 45 ? 1.08 : 1.0;
+    const fitMult = getPositionFitMultiplier(pt.player, pt.assignedPosition);
+    return sum + pt.player.overall * staminaFactor * freshSubPressingBonus * fitMult;
+  }, 0);
+  // Penalti kekurangan pemain akibat kartu merah
+  const manPenalty = Math.max(0.65, active.length / 11);
+  return (total / active.length) * manPenalty;
+}
+
+export function simulateMatchSegment(segmentConfig: {
+  startMinute: number;
+  endMinute: number;
+  initialHomeScore: number;
+  initialAwayScore: number;
+  homeTeam: MatchTeamContext;
+  awayTeam: MatchTeamContext;
+  homeFormation: string;
+  awayFormation: string;
+  homePhilosophy: string;
+  awayPhilosophy: string;
+  seed: number;
+}): LiveMatchTimelineEvent[] {
+  return simulateDefaultRemainingSegment(segmentConfig);
+}
+
+function simulateDefaultRemainingSegment(segmentConfig: {
+  startMinute: number;
+  endMinute: number;
+  initialHomeScore: number;
+  initialAwayScore: number;
+  homeTeam: MatchTeamContext;
+  awayTeam: MatchTeamContext;
+  homeFormation: string;
+  awayFormation: string;
+  homePhilosophy: string;
+  awayPhilosophy: string;
+  seed: number;
+}): LiveMatchTimelineEvent[] {
+  const {
+    startMinute,
+    endMinute,
+    initialHomeScore,
+    initialAwayScore,
+    homeTeam,
+    awayTeam,
+    homeFormation,
+    awayFormation,
+    homePhilosophy,
+    awayPhilosophy,
+    seed,
+  } = segmentConfig;
+
+  const rng = createSeededSegmentRng(seed);
+  const events: LiveMatchTimelineEvent[] = [];
+  let homeScore = initialHomeScore;
+  let awayScore = initialAwayScore;
+
+  const homePhilBias = getPhilosophyAttackDefenseBias(homePhilosophy);
+  const awayPhilBias = getPhilosophyAttackDefenseBias(awayPhilosophy);
+  const homeFormBias = getFormationAttackDefenseBias(homeFormation);
+  const awayFormBias = getFormationAttackDefenseBias(awayFormation);
+
+  for (let min = startMinute; min <= endMinute; min++) {
+    const homeStr = computeTeamSegmentStrength(homeTeam, min, homePhilosophy);
+    const awayStr = computeTeamSegmentStrength(awayTeam, min, awayPhilosophy);
+
+    const homeAttackEdge =
+      (homeStr / Math.max(40, awayStr)) *
+      homePhilBias.attackMult *
+      homeFormBias.attackMult *
+      (1 / (awayPhilBias.defenseMult * awayFormBias.defenseMult));
+    const awayAttackEdge =
+      (awayStr / Math.max(40, homeStr)) *
+      awayPhilBias.attackMult *
+      awayFormBias.attackMult *
+      (1 / (homePhilBias.defenseMult * homeFormBias.defenseMult));
+
+    // Intensitas peluang meningkat tipis di menit krusial
+    const lateDramaMult = min >= 78 ? 1.18 : 1.0;
+    const eventChance = clamp(
+      0.135 * ((homeAttackEdge + awayAttackEdge) / 2) * lateDramaMult,
+      0.08,
+      0.24
+    );
+
+    if (rng() > eventChance) continue;
+
+    const homeShare = homeAttackEdge / Math.max(0.01, homeAttackEdge + awayAttackEdge);
+    const isHomeSide = rng() < homeShare;
+    const side: 'HOME' | 'AWAY' = isHomeSide ? 'HOME' : 'AWAY';
+    const attTeam = isHomeSide ? homeTeam : awayTeam;
+    const defTeam = isHomeSide ? awayTeam : homeTeam;
+    const attEdge = isHomeSide ? homeAttackEdge : awayAttackEdge;
+    const actionRoll = rng();
+
+    if (actionRoll < clamp(0.145 * attEdge, 0.08, 0.24)) {
+      const isSetPiece = rng() < 0.24;
+      const actionCategory: MatchActionCategory = isSetPiece
+        ? 'SET_PIECE_HEADER'
+        : rng() < 0.28
+          ? 'WING_CROSS_HEADER'
+          : 'OPEN_PLAY_GOAL';
+      const actors = resolveMatchEventActors({
+        attackingContext: attTeam,
+        defendingContext: defTeam,
+        minute: min,
+        actionCategory,
+      });
+      const scorer = actors.primaryActor;
+      const assister =
+        actors.secondaryActor && actors.secondaryActor.player.id !== scorer.player.id
+          ? actors.secondaryActor
+          : undefined;
+      const gk = actors.defendingGoalkeeper;
+
+      if (isHomeSide) homeScore += 1;
+      else awayScore += 1;
+
+      const scorerRole =
+        POSITION_INDONESIAN_LABELS[scorer.assignedPosition] ?? 'pemain';
+      const assisterClause = assister
+        ? ` memanfaatkan umpan ${assister.player.name} (${POSITION_INDONESIAN_LABELS[assister.assignedPosition] ?? 'pemain'})`
+        : '';
+      const goalPrefix = isSetPiece ? 'GOL BOLA MATI!' : 'GOL!';
+
+      events.push({
+        id: `seg_goal_${side}_${min}_${scorer.player.id}_${Math.floor(rng() * 1000)}`,
+        minute: min,
+        side,
+        type: isSetPiece ? 'GOAL_SET_PIECE' : 'GOAL',
+        primaryPlayerId: scorer.player.id,
+        primaryPlayerName: scorer.player.name,
+        secondaryPlayerId: assister?.player.id,
+        secondaryPlayerName: assister?.player.name,
+        commentaryText: `${min}' ${goalPrefix} ${scorer.player.name} (${scorerRole}) membawa ${attTeam.clubName} menaklukkan ${gk.player.name} (kiper)${assisterClause}. Skor kini ${homeScore}-${awayScore}.`,
+        homeScoreAfter: homeScore,
+        awayScoreAfter: awayScore,
+      });
+    } else if (actionRoll < 0.56) {
+      const actors = resolveMatchEventActors({
+        attackingContext: attTeam,
+        defendingContext: defTeam,
+        minute: min,
+        actionCategory: 'SAVE',
+      });
+      const shooter = actors.primaryActor;
+      const gk = actors.defendingGoalkeeper;
+      const shooterRole =
+        POSITION_INDONESIAN_LABELS[shooter.assignedPosition] ?? 'pemain';
+      events.push({
+        id: `seg_save_${side}_${min}_${shooter.player.id}_${Math.floor(rng() * 1000)}`,
+        minute: min,
+        side,
+        type: 'SHOT_SAVED',
+        primaryPlayerId: shooter.player.id,
+        primaryPlayerName: shooter.player.name,
+        secondaryPlayerId: gk.player.id,
+        secondaryPlayerName: gk.player.name,
+        commentaryText: `${min}' Peluang emas ${attTeam.clubName}! Sepakan ${shooter.player.name} (${shooterRole}) berhasil ditepis ${gk.player.name} (kiper) ${defTeam.clubName}.`,
+        homeScoreAfter: homeScore,
+        awayScoreAfter: awayScore,
+      });
+    } else if (actionRoll < 0.8) {
+      const actors = resolveMatchEventActors({
+        attackingContext: attTeam,
+        defendingContext: defTeam,
+        minute: min,
+        actionCategory: 'BIG_CHANCE_MISSED',
+      });
+      const shooter = actors.primaryActor;
+      const shooterRole =
+        POSITION_INDONESIAN_LABELS[shooter.assignedPosition] ?? 'pemain';
+      events.push({
+        id: `seg_miss_${side}_${min}_${shooter.player.id}_${Math.floor(rng() * 1000)}`,
+        minute: min,
+        side,
+        type: 'SHOT_OFF_TARGET',
+        primaryPlayerId: shooter.player.id,
+        primaryPlayerName: shooter.player.name,
+        commentaryText: `${min}' Tembakan ${shooter.player.name} (${shooterRole}) untuk ${attTeam.clubName} masih melenceng dari sasaran gawang ${defTeam.clubName}.`,
+        homeScoreAfter: homeScore,
+        awayScoreAfter: awayScore,
+      });
+    } else {
+      const actors = resolveMatchEventActors({
+        attackingContext: attTeam,
+        defendingContext: defTeam,
+        minute: min,
+        actionCategory: 'FOUL_OR_CARD',
+      });
+      const offender = actors.primaryActor;
+      const isDirectRed = rng() < 0.08;
+      const cardRes = recordCardOnActivePlayer({
+        context: attTeam,
+        minute: min,
+        playerId: offender.player.id,
+        cardType: isDirectRed ? 'RED' : 'YELLOW',
+      });
+      if (!cardRes.recorded) continue;
+      const roleLabel =
+        POSITION_INDONESIAN_LABELS[offender.assignedPosition] ?? 'pemain';
+      events.push({
+        id: `seg_card_${side}_${min}_${offender.player.id}_${Math.floor(rng() * 1000)}`,
+        minute: min,
+        side,
+        type: cardRes.isSentOff ? 'RED_CARD' : 'YELLOW_CARD',
+        primaryPlayerId: offender.player.id,
+        primaryPlayerName: offender.player.name,
+        commentaryText: cardRes.isSentOff
+          ? cardRes.isSecondYellow
+            ? `${min}' KARTU KUNING KEDUA! ${offender.player.name} (${roleLabel}) dari ${attTeam.clubName} diusir keluar lapangan.`
+            : `${min}' KARTU MERAH LANGSUNG! ${offender.player.name} (${roleLabel}) dari ${attTeam.clubName} harus meninggalkan pertandingan.`
+          : `${min}' Kartu kuning untuk ${offender.player.name} (${roleLabel}) dari ${attTeam.clubName} akibat pelanggaran keras.`,
+        homeScoreAfter: homeScore,
+        awayScoreAfter: awayScore,
+      });
+    }
+  }
+
+  events.push({
+    id: `seg_ft_${endMinute}_${Math.floor(rng() * 1000)}`,
+    minute: endMinute,
+    side: 'HOME',
+    type: 'FULL_TIME',
+    commentaryText: `${endMinute}' Peluit panjang berbunyi! ${homeTeam.clubName} ${homeScore}-${awayScore} ${awayTeam.clubName}.`,
+    homeScoreAfter: homeScore,
+    awayScoreAfter: awayScore,
+  });
+
+  return events;
+}
+
+/**
+ * 3. MENJALANKAN INTERVENSI MANAJER & MENSIMULASIKAN ULANG SISA MENIT (M+1 s.d. 90+')
+ */
+export function resimulateRemainingMatchSegment(params: {
+  snapshot: FrozenMatchStateSnapshot;
+  userSide: 'HOME' | 'AWAY';
+  intervention: TacticalInterventionPayload;
+  aiCoachTacticalRating: number;
+  availableBenchPool?: DynastyPlayerEntity[];
+  simulateSegmentFn?: (segmentConfig: {
+    startMinute: number;
+    endMinute: number;
+    initialHomeScore: number;
+    initialAwayScore: number;
+    homeTeam: MatchTeamContext;
+    awayTeam: MatchTeamContext;
+    homeFormation: string;
+    awayFormation: string;
+    homePhilosophy: string;
+    awayPhilosophy: string;
+    seed: number;
+  }) => LiveMatchTimelineEvent[];
+}): {
+  updatedEvents: LiveMatchTimelineEvent[];
+  updatedHomeTeam: MatchTeamContext;
+  updatedAwayTeam: MatchTeamContext;
+  activeHomeFormation: string;
+  activeAwayFormation: string;
+  activeHomePhilosophy: string;
+  activeAwayPhilosophy: string;
+  appliedNotices: string[];
+} {
+  const {
+    snapshot,
+    userSide,
+    intervention,
+    aiCoachTacticalRating,
+    availableBenchPool = [],
+    simulateSegmentFn = simulateDefaultRemainingSegment,
+  } = params;
+
+  const m = snapshot.frozenMinute;
+  const appliedNotices: string[] = [];
+  const interventionEvents: LiveMatchTimelineEvent[] = [];
+
+  // Kloning konteks agar snapshot asli tetap utuh (tidak termutasi in-place)
+  const homeTeam = cloneMatchTeamContext(snapshot.homeTeamContext);
+  const awayTeam = cloneMatchTeamContext(snapshot.awayTeamContext);
+  const userTeam = userSide === 'HOME' ? homeTeam : awayTeam;
+  const aiTeam = userSide === 'HOME' ? awayTeam : homeTeam;
+
+  let activeHomeFormation = snapshot.homeFormation;
+  let activeAwayFormation = snapshot.awayFormation;
+  let activeHomePhilosophy = snapshot.homePhilosophy;
+  let activeAwayPhilosophy = snapshot.awayPhilosophy;
+
+  const currentHomeScore = snapshot.homeScore;
+  const currentAwayScore = snapshot.awayScore;
+
+  // A. Terapkan Pergantian Pemain User (maksimal total 5 subs)
+  for (const sub of intervention.substitutions) {
+    const inPlayer =
+      userTeam.participants.find((pt) => pt.player.id === sub.playerInId)?.player ??
+      availableBenchPool.find((p) => p.id === sub.playerInId);
+    if (!inPlayer) continue;
+
+    const res = executeControlledSubstitution({
+      context: userTeam,
+      minute: m,
+      outPlayerId: sub.playerOutId,
+      inPlayer,
+      assignedPositionOverride: sub.assignedPosition,
+    });
+
+    if (res.success && res.outParticipant && res.inParticipant) {
+      const pOut = res.outParticipant;
+      const pIn = res.inParticipant;
+      const posLabel =
+        POSITION_INDONESIAN_LABELS[pIn.assignedPosition] ?? 'pemain';
+      const msg = `${m}' Pergantian pemain ${userTeam.clubName}: ${pIn.player.name} (${posLabel}) masuk menggantikan ${pOut.player.name}.`;
+      appliedNotices.push(msg);
+      interventionEvents.push({
+        id: `sub_${userSide}_${m}_${pIn.player.id}`,
+        minute: m,
+        side: userSide,
+        type: 'SUBSTITUTION',
+        primaryPlayerId: pIn.player.id,
+        primaryPlayerName: pIn.player.name,
+        secondaryPlayerId: pOut.player.id,
+        secondaryPlayerName: pOut.player.name,
+        commentaryText: msg,
+        homeScoreAfter: currentHomeScore,
+        awayScoreAfter: currentAwayScore,
+      });
+    }
+  }
+
+  // B. Terapkan Pertukaran Posisi Antar-Pemain Aktif di Lapangan
+  if (intervention.positionSwaps) {
+    const activeNow = getActivePitchPlayersAtMinute(userTeam, m);
+    for (const swap of intervention.positionSwaps) {
+      const target = activeNow.find((pt) => pt.player.id === swap.playerId);
+      if (target && !target.isActingGoalkeeper && swap.newPosition !== 'GK') {
+        target.assignedPosition = swap.newPosition;
+      }
+    }
+  }
+
+  // C. Terapkan Perubahan Formasi & Filosofi User
+  const prevUserFormation =
+    userSide === 'HOME' ? activeHomeFormation : activeAwayFormation;
+  const prevUserPhilosophy =
+    userSide === 'HOME' ? activeHomePhilosophy : activeAwayPhilosophy;
+
+  const nextUserFormation = intervention.newFormation ?? prevUserFormation;
+  const nextUserPhilosophy = intervention.newPhilosophy ?? prevUserPhilosophy;
+
+  if (userSide === 'HOME') {
+    activeHomeFormation = nextUserFormation;
+    activeHomePhilosophy = nextUserPhilosophy;
+  } else {
+    activeAwayFormation = nextUserFormation;
+    activeAwayPhilosophy = nextUserPhilosophy;
+  }
+
+  if (
+    nextUserFormation !== prevUserFormation ||
+    nextUserPhilosophy !== prevUserPhilosophy
+  ) {
+    const shiftMsg = `${m}' Perubahan taktik ${userTeam.clubName}: Beralih ke formasi ${nextUserFormation} dengan gaya ${nextUserPhilosophy}.`;
+    appliedNotices.push(shiftMsg);
+    interventionEvents.push({
+      id: `tactic_${userSide}_${m}_${Date.now()}`,
+      minute: m,
+      side: userSide,
+      type: 'TACTICAL_SHIFT',
+      commentaryText: shiftMsg,
+      homeScoreAfter: currentHomeScore,
+      awayScoreAfter: currentAwayScore,
+    });
+  }
+
+  // D. Respons Taktis Pelatih AI (jika rating taktis memadai & menit >= 55)
+  const aiScore = userSide === 'HOME' ? currentAwayScore : currentHomeScore;
+  const userScore = userSide === 'HOME' ? currentHomeScore : currentAwayScore;
+  const aiGoalDiff = aiScore - userScore;
+
+  if (m >= 55 && aiCoachTacticalRating >= 74) {
+    const aiSide: 'HOME' | 'AWAY' = userSide === 'HOME' ? 'AWAY' : 'HOME';
+    const currentAiPhil =
+      aiSide === 'HOME' ? activeHomePhilosophy : activeAwayPhilosophy;
+
+    // Jika AI unggul tipis di menit 72+, AI merapatkan pertahanan
+    if (m >= 72 && aiGoalDiff === 1 && currentAiPhil !== 'Counter-Attack') {
+      if (aiSide === 'HOME') activeHomePhilosophy = 'Counter-Attack';
+      else activeAwayPhilosophy = 'Counter-Attack';
+
+      interventionEvents.push({
+        id: `ai_tactic_${m}`,
+        minute: m,
+        side: aiSide,
+        type: 'TACTICAL_SHIFT',
+        commentaryText: `${m}' Pelatih ${aiTeam.clubName} merespons dari pinggir lapangan dengan menginstruksikan blok pertahanan rapat dan serangan balik cepat.`,
+        homeScoreAfter: currentHomeScore,
+        awayScoreAfter: currentAwayScore,
+      });
+    } else if (m >= 72 && aiGoalDiff < 0 && currentAiPhil !== 'Gegenpressing') {
+      if (aiSide === 'HOME') activeHomePhilosophy = 'Gegenpressing';
+      else activeAwayPhilosophy = 'Gegenpressing';
+
+      interventionEvents.push({
+        id: `ai_tactic_push_${m}`,
+        minute: m,
+        side: aiSide,
+        type: 'TACTICAL_SHIFT',
+        commentaryText: `${m}' Pelatih ${aiTeam.clubName} mengambil risiko di pinggir lapangan dengan menaikkan garis tekanan demi mengejar ketertinggalan.`,
+        homeScoreAfter: currentHomeScore,
+        awayScoreAfter: currentAwayScore,
+      });
+    }
+  }
+
+  // E. Simulasikan Ulang Hanya Sisa Menit (M + 1 hingga 90 + stoppageTime)
+  const finalMinute = 90 + Math.max(2, snapshot.stoppageTimeSecondHalf);
+  const startNextMinute = Math.min(finalMinute, m + 1);
+
+  const regeneratedEvents =
+    m < finalMinute
+      ? simulateSegmentFn({
+          startMinute: startNextMinute,
+          endMinute: finalMinute,
+          initialHomeScore: currentHomeScore,
+          initialAwayScore: currentAwayScore,
+          homeTeam,
+          awayTeam,
+          homeFormation: activeHomeFormation,
+          awayFormation: activeAwayFormation,
+          homePhilosophy: activeHomePhilosophy,
+          awayPhilosophy: activeAwayPhilosophy,
+          seed: snapshot.randomSeed + m * 31 + userTeam.subsUsed * 7,
+        })
+      : [];
+
+  const updatedEvents = [
+    ...snapshot.preservedEvents,
+    ...interventionEvents,
+    ...regeneratedEvents,
+  ];
+
+  // Pastikan selalu ada penutup FULL_TIME dengan skor akhir yang sinkron
+  if (!updatedEvents.some((ev) => ev.type === 'FULL_TIME')) {
+    const tailEvent = updatedEvents[updatedEvents.length - 1];
+    const finalHome = tailEvent ? tailEvent.homeScoreAfter : currentHomeScore;
+    const finalAway = tailEvent ? tailEvent.awayScoreAfter : currentAwayScore;
+    updatedEvents.push({
+      id: `ft_${finalMinute}_${snapshot.randomSeed}`,
+      minute: finalMinute,
+      side: 'HOME',
+      type: 'FULL_TIME',
+      commentaryText: `${finalMinute}' Peluit panjang berbunyi! ${homeTeam.clubName} ${finalHome}-${finalAway} ${awayTeam.clubName}.`,
+      homeScoreAfter: finalHome,
+      awayScoreAfter: finalAway,
+    });
+  }
+
+  return {
+    updatedEvents,
+    updatedHomeTeam: homeTeam,
+    updatedAwayTeam: awayTeam,
+    activeHomeFormation,
+    activeAwayFormation,
+    activeHomePhilosophy,
+    activeAwayPhilosophy,
+    appliedNotices,
+  };
+}
+
+/**
+ * Mengonversi MatchSimulationResult yang sedang diputar menjadi LiveMatchTimelineEvent[]
+ * beserta MatchTeamContext kedua tim untuk keperluan pembekuan & simulasi ulang segmen.
+ */
+export function createLiveTimelineFromMatchResult(params: {
+  result: MatchSimulationResult;
+  homeClub: ClubSetup;
+  awayClub: ClubSetup;
+  cutoffMinute?: number;
+}): {
+  events: LiveMatchTimelineEvent[];
+  homeTeamContext: MatchTeamContext;
+  awayTeamContext: MatchTeamContext;
+  stoppageTimeSecondHalf: number;
+} {
+  const { result, homeClub, awayClub, cutoffMinute } = params;
+
+  const homeTeamContext = buildMatchTeamContextFromEvaluated(
+    homeClub,
+    result.homeEvaluatedXI
+  );
+  const awayTeamContext = buildMatchTeamContextFromEvaluated(
+    awayClub,
+    result.awayEvaluatedXI
+  );
+
+  const rawEntries = result.threePhaseBroadcast?.phase2LiveMatch?.entries ?? [];
+  const filteredRaw =
+    cutoffMinute !== undefined
+      ? rawEntries.filter((e) => e.minute <= cutoffMinute && e.eventType !== 'FULLTIME')
+      : rawEntries;
+
+  // Replay substitutions & red cards onto MatchTeamContext so rewind state matches the match accurately
+  const rosterById = new Map<string, DynastyPlayerEntity>();
+  for (const pt of [...homeTeamContext.participants, ...awayTeamContext.participants]) {
+    rosterById.set(pt.player.id, pt.player);
+  }
+  for (const p of [...(homeClub.bench ?? []), ...(awayClub.bench ?? [])]) {
+    if (!rosterById.has(p.id)) {
+      rosterById.set(p.id, toDynastyPlayerEntityFromEnginePlayer(p));
+    }
+  }
+
+  for (const sub of result.substitutions ?? []) {
+    if (cutoffMinute !== undefined && sub.minute > cutoffMinute) continue;
+    const ctx = sub.teamId === homeClub.id ? homeTeamContext : awayTeamContext;
+    const inPlayer = rosterById.get(sub.playerInId);
+    if (!inPlayer) continue;
+    executeControlledSubstitution({
+      context: ctx,
+      minute: sub.minute,
+      outPlayerId: sub.playerOutId,
+      inPlayer,
+      assignedPositionOverride: sub.playerInPos as TacticalPosition,
+    });
+  }
+
+  for (const ev of result.events ?? []) {
+    if (cutoffMinute !== undefined && ev.minute > cutoffMinute) continue;
+    if (ev.type !== 'YELLOW_CARD' && ev.type !== 'RED_CARD') continue;
+    const ctx = ev.teamId === homeClub.id ? homeTeamContext : awayTeamContext;
+    recordCardOnActivePlayer({
+      context: ctx,
+      minute: ev.minute,
+      playerId: ev.playerId,
+      cardType:
+        ev.type === 'RED_CARD'
+          ? ev.isSecondYellow
+            ? 'SECOND_YELLOW'
+            : 'RED'
+          : 'YELLOW',
+    });
+  }
+
+  const events: LiveMatchTimelineEvent[] = filteredRaw
+    .map((entry, idx): LiveMatchTimelineEvent | null => {
+      const side: 'HOME' | 'AWAY' = entry.teamSide === 'AWAY' ? 'AWAY' : 'HOME';
+      let mappedType: LiveMatchTimelineEvent['type'] | null = null;
+      if (entry.eventType === 'GOAL') {
+        const lower = `${entry.headline} ${entry.commentary}`.toLowerCase();
+        mappedType =
+          lower.includes('pojok') ||
+          lower.includes('sudut') ||
+          lower.includes('bola mati') ||
+          lower.includes('tendangan bebas') ||
+          lower.includes('penalti')
+            ? 'GOAL_SET_PIECE'
+            : 'GOAL';
+      } else if (entry.eventType === 'GREAT_SAVE') {
+        mappedType = 'SHOT_SAVED';
+      } else if (
+        entry.eventType === 'BIG_CHANCE_MISSED' ||
+        entry.eventType === 'WOODWORK'
+      ) {
+        mappedType = 'SHOT_OFF_TARGET';
+      } else if (entry.eventType === 'CARD') {
+        mappedType = (entry.badge ?? '').toUpperCase().includes('MERAH')
+          ? 'RED_CARD'
+          : 'YELLOW_CARD';
+      } else if (entry.eventType === 'SUBSTITUTION') {
+        mappedType = 'SUBSTITUTION';
+      } else if (entry.eventType === 'TACTICAL_SHIFT') {
+        mappedType = 'TACTICAL_SHIFT';
+      } else if (entry.eventType === 'HALFTIME') {
+        mappedType = 'HALF_TIME';
+      } else if (entry.eventType === 'FULLTIME') {
+        mappedType = 'FULL_TIME';
+      }
+      if (!mappedType) return null;
+      return {
+        id: entry.id ?? `evt_${entry.minute}_${idx}_${entry.eventType}`,
+        minute: entry.minute,
+        side,
+        type: mappedType,
+        primaryPlayerId: entry.animationCue?.actorPlayerId,
+        primaryPlayerName: entry.animationCue?.actorPlayerName,
+        secondaryPlayerId: entry.animationCue?.partnerPlayerId,
+        secondaryPlayerName: entry.animationCue?.partnerPlayerName,
+        commentaryText: entry.commentary,
+        homeScoreAfter: entry.runningHomeGoals,
+        awayScoreAfter: entry.runningAwayGoals,
+      };
+    })
+    .filter((ev): ev is LiveMatchTimelineEvent => ev !== null);
+
+  const ftEntry = rawEntries.find((e) => e.eventType === 'FULLTIME');
+  const stoppageTimeSecondHalf = clamp(
+    (ftEntry?.minute ?? 94) - 90,
+    2,
+    6
+  );
+
+  return {
+    events,
+    homeTeamContext,
+    awayTeamContext,
+    stoppageTimeSecondHalf,
+  };
+}
+
+/**
+ * Menggabungkan hasil simulasi ulang segmen sisa menit kembali ke MatchSimulationResult
+ * agar papan skor, komentar langsung, animasi lapangan 2D, statistik, dan klasemen
+ * tetap sinkron 1:1.
+ */
+export function applyResimulationToMatchResult(params: {
+  baseResult: MatchSimulationResult;
+  preservedRawEntries: LiveCommentaryEntry[];
+  frozenMinute: number;
+  updatedEvents: LiveMatchTimelineEvent[];
+  homeClub: ClubSetup;
+  awayClub: ClubSetup;
+  activeHomeFormation: string;
+  activeAwayFormation: string;
+  activeHomePhilosophy: string;
+  activeAwayPhilosophy: string;
+  userSide: 'HOME' | 'AWAY';
+  appliedNotices: string[];
+}): MatchSimulationResult {
+  const {
+    baseResult,
+    preservedRawEntries,
+    frozenMinute,
+    updatedEvents,
+    homeClub,
+    awayClub,
+    activeHomeFormation,
+    activeAwayFormation,
+    activeHomePhilosophy,
+    activeAwayPhilosophy,
+    userSide,
+    appliedNotices,
+  } = params;
+
+  const toPositionCode = (pos?: string): PositionCode => {
+    const allowed: PositionCode[] = [
+      'GK',
+      'CB',
+      'LB',
+      'RB',
+      'CDM',
+      'CM',
+      'CAM',
+      'LW',
+      'RW',
+      'CF',
+      'ST',
+    ];
+    const norm = (pos ?? 'CM').toUpperCase();
+    if (norm === 'LWB') return 'LB';
+    if (norm === 'RWB') return 'RB';
+    return (allowed.includes(norm as PositionCode) ? norm : 'CM') as PositionCode;
+  };
+
+  const getPlayerPos = (playerId?: string): PositionCode => {
+    if (!playerId) return 'CM';
+    const found =
+      homeClub.startingXI.find((p) => p.id === playerId) ??
+      homeClub.bench?.find((p) => p.id === playerId) ??
+      awayClub.startingXI.find((p) => p.id === playerId) ??
+      awayClub.bench?.find((p) => p.id === playerId);
+    return toPositionCode(found?.primaryPos);
+  };
+
+  // Pisahkan kejadian yang baru (setelah titik intervensi atau berjenis intervensi di menit M)
+  const preservedIds = new Set(
+    preservedRawEntries.map((e) => e.id).filter((id): id is string => Boolean(id))
+  );
+  const newSegmentEvents = updatedEvents.filter(
+    (ev) =>
+      !preservedIds.has(ev.id) &&
+      (ev.minute > frozenMinute ||
+        (ev.minute === frozenMinute &&
+          (ev.type === 'SUBSTITUTION' || ev.type === 'TACTICAL_SHIFT')))
+  );
+
+  // Bangun LiveCommentaryEntry baru untuk segmen hasil intervensi & simulasi ulang
+  const mappedNewEntries: LiveCommentaryEntry[] = newSegmentEvents.map((ev, idx) => {
+    const isHome = ev.side === 'HOME';
+    const teamClub = isHome ? homeClub : awayClub;
+    const oppClub = isHome ? awayClub : homeClub;
+    const periodLabel: LiveCommentaryEntry['periodLabel'] =
+      ev.minute <= 45
+        ? 'BABAK PERTAMA'
+        : ev.minute <= 90
+          ? 'BABAK KEDUA'
+          : 'MASA INJURY TIME';
+
+    let eventType: LiveCommentaryEntry['eventType'] = 'TACTICAL_NOTE';
+    let badge = 'CATATAN';
+    let headline = `${teamClub.name}`;
+    let isHighlight = false;
+    let animationCue: LiveCommentaryEntry['animationCue'] | undefined;
+    let newFormation: FormationId | undefined;
+    let newPhilosophy: PlayingPhilosophyId | undefined;
+
+    if (ev.type === 'GOAL' || ev.type === 'GOAL_SET_PIECE') {
+      eventType = 'GOAL';
+      badge = ev.type === 'GOAL_SET_PIECE' ? 'GOL BOLA MATI' : 'GOL!';
+      headline = `GOL! ${ev.primaryPlayerName ?? teamClub.name} Bawa ${teamClub.name} Menjebol Gawang ${oppClub.name}`;
+      isHighlight = true;
+      animationCue = {
+        pattern: ev.type === 'GOAL_SET_PIECE' ? 'SET_PIECE_AERIAL' : 'THROUGH_BALL_1V1',
+        zone: 'CENTER_BOX',
+        actorPlayerId: ev.primaryPlayerId,
+        actorPlayerName: ev.primaryPlayerName,
+        actorPosition: getPlayerPos(ev.primaryPlayerId),
+        partnerPlayerId:
+          ev.secondaryPlayerId && ev.secondaryPlayerId !== ev.primaryPlayerId
+            ? ev.secondaryPlayerId
+            : undefined,
+        partnerPlayerName:
+          ev.secondaryPlayerId && ev.secondaryPlayerId !== ev.primaryPlayerId
+            ? ev.secondaryPlayerName
+            : undefined,
+        partnerPosition: ev.secondaryPlayerId
+          ? getPlayerPos(ev.secondaryPlayerId)
+          : undefined,
+        isLoftedBall: ev.type === 'GOAL_SET_PIECE',
+      };
+    } else if (ev.type === 'SHOT_SAVED') {
+      eventType = 'GREAT_SAVE';
+      badge = 'PENYELAMATAN';
+      headline = `Penyelamatan Krusial ${ev.secondaryPlayerName ?? oppClub.name}`;
+      isHighlight = true;
+      animationCue = {
+        pattern: 'GK_PARRY_DIVE',
+        zone: 'CENTER_BOX',
+        actorPlayerId: ev.primaryPlayerId,
+        actorPlayerName: ev.primaryPlayerName,
+        actorPosition: getPlayerPos(ev.primaryPlayerId),
+        goalkeeperId: ev.secondaryPlayerId,
+        goalkeeperName: ev.secondaryPlayerName,
+      };
+    } else if (ev.type === 'SHOT_OFF_TARGET') {
+      eventType = 'BIG_CHANCE_MISSED';
+      badge = 'PELUANG EMAS';
+      headline = `Tembakan ${ev.primaryPlayerName ?? teamClub.name} Melenceng`;
+      isHighlight = false;
+      animationCue = {
+        pattern: 'LONG_SHOT_THUNDERBOLT',
+        zone: 'EDGE_OF_BOX',
+        actorPlayerId: ev.primaryPlayerId,
+        actorPlayerName: ev.primaryPlayerName,
+        actorPosition: getPlayerPos(ev.primaryPlayerId),
+      };
+    } else if (ev.type === 'YELLOW_CARD' || ev.type === 'RED_CARD') {
+      eventType = 'CARD';
+      const isRed = ev.type === 'RED_CARD';
+      badge = isRed ? 'KARTU MERAH' : 'KARTU KUNING';
+      headline = isRed
+        ? `KARTU MERAH! ${ev.primaryPlayerName ?? teamClub.name} (${teamClub.name})`
+        : `Kartu Kuning untuk ${ev.primaryPlayerName ?? teamClub.name} (${teamClub.name})`;
+      isHighlight = isRed;
+      animationCue = {
+        pattern: 'SLIDE_TACKLE_FOUL',
+        zone: 'MIDFIELD_CIRCLE',
+        actorPlayerId: ev.primaryPlayerId,
+        actorPlayerName: ev.primaryPlayerName,
+        actorPosition: getPlayerPos(ev.primaryPlayerId),
+      };
+    } else if (ev.type === 'SUBSTITUTION') {
+      eventType = 'SUBSTITUTION';
+      badge = 'PERGANTIAN';
+      headline = `Pergantian Pemain ${teamClub.name}: ${ev.primaryPlayerName ?? 'Pemain Baru'} Masuk`;
+      isHighlight = true;
+      // Di ClassicMatchPitch2D/MatchdayBroadcastOverlay: actor = playerOut, partner = playerIn
+      animationCue = {
+        pattern: 'SUB_WALK_OFF_ON',
+        zone: 'MIDFIELD_CIRCLE',
+        actorPlayerId: ev.secondaryPlayerId,
+        actorPlayerName: ev.secondaryPlayerName,
+        actorPosition: getPlayerPos(ev.secondaryPlayerId),
+        partnerPlayerId: ev.primaryPlayerId,
+        partnerPlayerName: ev.primaryPlayerName,
+        partnerPosition: getPlayerPos(ev.primaryPlayerId),
+      };
+    } else if (ev.type === 'TACTICAL_SHIFT') {
+      eventType = 'TACTICAL_SHIFT';
+      badge = 'UBAH TAKTIK';
+      newFormation = isHome ? activeHomeFormation : activeAwayFormation;
+      newPhilosophy = isHome ? activeHomePhilosophy : activeAwayPhilosophy;
+      headline = `Perubahan Taktik ${teamClub.name}: ${newFormation} (${newPhilosophy})`;
+      isHighlight = true;
+      animationCue = {
+        pattern: 'TACTICAL_REORG',
+        zone: 'MIDFIELD_CIRCLE',
+      };
+    } else if (ev.type === 'FULL_TIME') {
+      eventType = 'FULLTIME';
+      badge = 'PELUIT PANJANG';
+      headline = `Peluit Panjang! ${homeClub.name} ${ev.homeScoreAfter}-${ev.awayScoreAfter} ${awayClub.name}`;
+      isHighlight = true;
+    }
+
+    return {
+      id: ev.id || `resim_${ev.minute}_${idx}_${ev.type}`,
+      minute: ev.minute,
+      periodLabel,
+      eventType,
+      badge,
+      headline,
+      commentary: ev.commentaryText,
+      runningHomeGoals: ev.homeScoreAfter,
+      runningAwayGoals: ev.awayScoreAfter,
+      isHighlight,
+      teamSide: ev.side,
+      ...(newFormation ? { newFormation } : {}),
+      ...(newPhilosophy ? { newPhilosophy } : {}),
+      ...(animationCue ? { animationCue } : {}),
+    };
+  });
+
+  // Pertahankan seluruh kejadian <= frozenMinute, lalu sambungkan hasil intervensi & simulasi ulang
+  const combinedEntries: LiveCommentaryEntry[] = [
+    ...preservedRawEntries.map((e) => ({ ...e })),
+    ...mappedNewEntries,
+  ];
+
+  // Rekonsiliasi ulang goals[], substitutions[], dan events[] agar sinkron 1:1
+  const preservedGoals = baseResult.goals.filter((g) => g.minute <= frozenMinute);
+  const newGoals: GoalEvent[] = newSegmentEvents
+    .filter((ev) => ev.type === 'GOAL' || ev.type === 'GOAL_SET_PIECE')
+    .map((ev) => ({
+      minute: ev.minute,
+      teamId: ev.side === 'HOME' ? homeClub.id : awayClub.id,
+      scorerId: ev.primaryPlayerId ?? `${ev.side}_unknown`,
+      scorerName: ev.primaryPlayerName ?? 'Pemain',
+      assistId:
+        ev.secondaryPlayerId && ev.secondaryPlayerId !== ev.primaryPlayerId
+          ? ev.secondaryPlayerId
+          : undefined,
+      assistName:
+        ev.secondaryPlayerId && ev.secondaryPlayerId !== ev.primaryPlayerId
+          ? ev.secondaryPlayerName
+          : undefined,
+      goalType: ev.type === 'GOAL_SET_PIECE' ? 'SET_PIECE_SCRAMBLE' : 'PLACING_FINESSE',
+      goalTypeLabel: ev.type === 'GOAL_SET_PIECE' ? 'Bola Mati' : 'Permainan Terbuka',
+      isPenalty: false,
+      isOwnGoal: false,
+      isQuantumTunneling: false,
+      scoreAfterGoal: `${ev.homeScoreAfter}-${ev.awayScoreAfter}`,
+      narrative: ev.commentaryText,
+    }));
+
+  const preservedSubs = (baseResult.substitutions ?? []).filter(
+    (s) => s.minute < frozenMinute
+  );
+  const keptSameMinSubs = (baseResult.substitutions ?? []).filter(
+    (s) =>
+      s.minute === frozenMinute &&
+      !newSegmentEvents.some(
+        (ev) =>
+          ev.type === 'SUBSTITUTION' &&
+          ev.primaryPlayerId === s.playerInId &&
+          ev.secondaryPlayerId === s.playerOutId
+      )
+  );
+  const newSubs: MatchSubstitutionEvent[] = newSegmentEvents
+    .filter((ev) => ev.type === 'SUBSTITUTION' && ev.primaryPlayerId && ev.secondaryPlayerId)
+    .map((ev) => ({
+      minute: ev.minute,
+      teamId: ev.side === 'HOME' ? homeClub.id : awayClub.id,
+      playerOutId: ev.secondaryPlayerId!,
+      playerOutName: ev.secondaryPlayerName ?? 'Pemain',
+      playerOutPos: getPlayerPos(ev.secondaryPlayerId),
+      playerInId: ev.primaryPlayerId!,
+      playerInName: ev.primaryPlayerName ?? 'Pemain',
+      playerInPos: getPlayerPos(ev.primaryPlayerId),
+      reason: 'TACTICAL' as SubstitutionReason,
+    }));
+
+  const preservedDiscipline = baseResult.events.filter(
+    (e) => e.minute <= frozenMinute
+  );
+  const newDiscipline: DisciplineInjuryEvent[] = newSegmentEvents
+    .filter((ev) => ev.type === 'YELLOW_CARD' || ev.type === 'RED_CARD')
+    .map((ev) => ({
+      minute: ev.minute,
+      playerId: ev.primaryPlayerId ?? `${ev.side}_unknown`,
+      playerName: ev.primaryPlayerName ?? 'Pemain',
+      teamId: ev.side === 'HOME' ? homeClub.id : awayClub.id,
+      type: ev.type === 'RED_CARD' ? 'RED_CARD' : 'YELLOW_CARD',
+      isSecondYellow:
+        ev.type === 'RED_CARD' &&
+        ev.commentaryText.toUpperCase().includes('KUNING KEDUA'),
+      suspendedNextWeek: ev.type === 'RED_CARD',
+    }));
+
+  const allGoals = [...preservedGoals, ...newGoals].sort((a, b) => a.minute - b.minute);
+  const allSubs = [...preservedSubs, ...keptSameMinSubs, ...newSubs].sort(
+    (a, b) => a.minute - b.minute
+  );
+  const allEvents = [...preservedDiscipline, ...newDiscipline].sort(
+    (a, b) => a.minute - b.minute
+  );
+
+  const finalHomeGoals = allGoals.filter((g) => g.teamId === homeClub.id).length;
+  const finalAwayGoals = allGoals.filter((g) => g.teamId === awayClub.id).length;
+
+  const updatedSavesHome = newSegmentEvents.filter(
+    (ev) => ev.type === 'SHOT_SAVED' && ev.side === 'AWAY'
+  ).length;
+  const updatedSavesAway = newSegmentEvents.filter(
+    (ev) => ev.type === 'SHOT_SAVED' && ev.side === 'HOME'
+  ).length;
+  const updatedShotsHome = newSegmentEvents.filter(
+    (ev) =>
+      ev.side === 'HOME' &&
+      (ev.type === 'GOAL' ||
+        ev.type === 'GOAL_SET_PIECE' ||
+        ev.type === 'SHOT_SAVED' ||
+        ev.type === 'SHOT_OFF_TARGET')
+  ).length;
+  const updatedShotsAway = newSegmentEvents.filter(
+    (ev) =>
+      ev.side === 'AWAY' &&
+      (ev.type === 'GOAL' ||
+        ev.type === 'GOAL_SET_PIECE' ||
+        ev.type === 'SHOT_SAVED' ||
+        ev.type === 'SHOT_OFF_TARGET')
+  ).length;
+
+  const updatedResult: MatchSimulationResult = {
+    ...baseResult,
+    homeGoals: finalHomeGoals,
+    awayGoals: finalAwayGoals,
+    outcome:
+      finalHomeGoals > finalAwayGoals
+        ? 'HOME_WIN'
+        : finalAwayGoals > finalHomeGoals
+          ? 'AWAY_WIN'
+          : 'DRAW',
+    goals: allGoals,
+    substitutions: allSubs,
+    events: allEvents,
+    matchStats: {
+      ...baseResult.matchStats,
+      home: {
+        ...baseResult.matchStats.home,
+        shots: Math.max(finalHomeGoals, baseResult.matchStats.home.shots + Math.round(updatedShotsHome * 0.5)),
+        shotsOnTarget: Math.max(
+          finalHomeGoals,
+          baseResult.matchStats.home.shotsOnTarget + Math.round(updatedSavesAway * 0.5)
+        ),
+        saves: Math.max(0, baseResult.matchStats.home.saves + Math.round(updatedSavesHome * 0.5)),
+      },
+      away: {
+        ...baseResult.matchStats.away,
+        shots: Math.max(finalAwayGoals, baseResult.matchStats.away.shots + Math.round(updatedShotsAway * 0.5)),
+        shotsOnTarget: Math.max(
+          finalAwayGoals,
+          baseResult.matchStats.away.shotsOnTarget + Math.round(updatedSavesHome * 0.5)
+        ),
+        saves: Math.max(0, baseResult.matchStats.away.saves + Math.round(updatedSavesAway * 0.5)),
+      },
+    },
+    threePhaseBroadcast: {
+      ...baseResult.threePhaseBroadcast,
+      phase2LiveMatch: {
+        ...baseResult.threePhaseBroadcast.phase2LiveMatch,
+        entries: combinedEntries,
+      },
+      phase3PostMatch: {
+        ...baseResult.threePhaseBroadcast.phase3PostMatch,
+        newspaperHeadline:
+          appliedNotices.length > 0
+            ? `${homeClub.name} ${finalHomeGoals}-${finalAwayGoals} ${awayClub.name} — Intervensi Taktik ${userSide === 'HOME' ? homeClub.name : awayClub.name} Mengubah Jalannya Laga`
+            : `${homeClub.name} ${finalHomeGoals}-${finalAwayGoals} ${awayClub.name}`,
+      },
+    },
+  };
+
+  return validateMatchIntegrity(updatedResult, homeClub, awayClub);
+}
+
 function getActiveSlotsAtMinute(
   participants: EvaluatedPlayerSlot[],
   minute: number
 ): EvaluatedPlayerSlot[] {
   const active = participants.filter(
-    (s) => s.enteredMinute <= minute && minute <= s.exitedMinute
+    (s) => s.enteredMinute <= minute && minute < s.exitedMinute
   );
-  return active.length > 0 ? active : participants.slice(0, 11);
+  if (active.length > 0) return active;
+  const nonExited = participants.filter((s) => s.enteredMinute <= minute && minute <= s.exitedMinute);
+  return nonExited.length > 0 ? nonExited : participants.slice(0, 11);
 }
 
 export function selectQuantumGoalScorer(
@@ -6002,6 +7979,7 @@ function buildRichGoalProcess(params: {
   newHomeGoals: number;
   newAwayGoals: number;
   isHomeScoring: boolean;
+  suggestedGoalType?: GoalProcessType;
 }): {
   goalType: GoalProcessType;
   goalTypeLabel: string;
@@ -6024,6 +8002,7 @@ function buildRichGoalProcess(params: {
     newHomeGoals,
     newAwayGoals,
     isHomeScoring,
+    suggestedGoalType,
   } = params;
 
   const scorerName = scorerSlot.player.name;
@@ -6038,13 +8017,13 @@ function buildRichGoalProcess(params: {
 
   let scoreContext = `mengubah papan skor menjadi ${scoreAfterGoal}`;
   if (totalNew === 1) {
-    scoreContext = `memecah kebuntuan dan membawa ${scoringClub.shortName} unggul ${scoreAfterGoal}`;
+    scoreContext = `memecah kebuntuan dan membawa ${scoringClub.name} unggul ${scoreAfterGoal}`;
   } else if (teamNew === oppNew) {
     scoreContext = `menyamakan kedudukan menjadi ${scoreAfterGoal}`;
   } else if (teamPrev === oppPrev && teamNew > oppNew) {
-    scoreContext = `membalikkan keadaan dan membawa ${scoringClub.shortName} memimpin ${scoreAfterGoal}`;
+    scoreContext = `membalikkan keadaan dan membawa ${scoringClub.name} memimpin ${scoreAfterGoal}`;
   } else if (teamNew - oppNew >= 2) {
-    scoreContext = `memperlebar jarak keunggulan ${scoringClub.shortName} menjadi ${scoreAfterGoal}`;
+    scoreContext = `memperlebar jarak keunggulan ${scoringClub.name} menjadi ${scoreAfterGoal}`;
   }
 
   const timeTag =
@@ -6061,7 +8040,7 @@ function buildRichGoalProcess(params: {
       assistType: 'Tekanan Lini Serang',
       narrative: pickRandom([
         `${timeTag} Petaka bagi ${defendingClub.name}! Bermaksud menyapu umpan silang deras di mulut gawang, kaki ${scorerName} justru membelokkan bola ke gawang sendiri dan ${scoreContext}.`,
-        `${timeTag} Salah komunikasi di kotak penalti membuat sundulan antisipasi ${scorerName} meluncur masuk ke gawang ${defendingClub.shortName}, gol bunuh diri yang ${scoreContext}.`,
+        `${timeTag} Salah komunikasi di kotak penalti membuat sundulan antisipasi ${scorerName} meluncur masuk ke gawang ${defendingClub.name}, gol bunuh diri yang ${scoreContext}.`,
       ]),
     };
   }
@@ -6072,8 +8051,8 @@ function buildRichGoalProcess(params: {
       foulerName && assistName
         ? `Wasit menunjuk titik putih setelah ${foulerName} melanggar ${assistName} di kotak terlarang.`
         : foulerName
-        ? `Pelanggaran keras ${foulerName} di area terlarang berbuah hadiah penalti bagi ${scoringClub.shortName}.`
-        : `Wasit menghadiahi penalti setelah bek ${defendingClub.shortName} menjatuhkan penyerang lawan.`;
+        ? `Pelanggaran keras ${foulerName} di area terlarang berbuah hadiah penalti bagi ${scoringClub.name}.`
+        : `Wasit menghadiahi penalti setelah bek ${defendingClub.name} menjatuhkan penyerang lawan.`;
 
     return {
       goalType: 'PENALTY',
@@ -6081,7 +8060,7 @@ function buildRichGoalProcess(params: {
       assistType: assistName ? `Dilanggar (${assistName})` : 'Eksekusi Titik Putih',
       narrative: pickRandom([
         `${timeTag} ${foulDetail} ${scorerName}${subTag} maju sebagai eksekutor dan mengarahkan bola dengan tenang ke pojok gawang, ${scoreContext}.`,
-        `${timeTag} ${foulDetail} Sepakan penalti keras ${scorerName}${subTag} gagal dibaca kiper ${defendingClub.shortName} dan ${scoreContext}.`,
+        `${timeTag} ${foulDetail} Sepakan penalti keras ${scorerName}${subTag} gagal dibaca kiper ${defendingClub.name} dan ${scoreContext}.`,
       ]),
     };
   }
@@ -6092,20 +8071,20 @@ function buildRichGoalProcess(params: {
       goalTypeLabel: 'Tembakan Jarak Jauh',
       assistType: assistName ? `Sodoran ${assistName}` : 'Spekulasi Jarak Jauh',
       narrative: pickRandom([
-        `${timeTag} Spekulasi spektakuler! Dari luar kotak penalti, ${scorerName}${subTag}${assistName ? ` menerima sodoran ${assistName} lalu` : ''} melepaskan tembakan roket jarak jauh yang menghujam sudut atas gawang ${defendingClub.shortName}, ${scoreContext}.`,
-        `${timeTag} Gol kejutan dari jarak 25 meter! Tembakan keras ${scorerName}${subTag} membelah padatnya pertahanan ${defendingClub.shortName} dan ${scoreContext}.`,
+        `${timeTag} Spekulasi spektakuler! Dari luar kotak penalti, ${scorerName}${subTag}${assistName ? ` menerima sodoran ${assistName} lalu` : ''} melepaskan tembakan roket jarak jauh yang menghujam sudut atas gawang ${defendingClub.name}, ${scoreContext}.`,
+        `${timeTag} Gol kejutan dari jarak 25 meter! Tembakan keras ${scorerName}${subTag} membelah padatnya pertahanan ${defendingClub.name} dan ${scoreContext}.`,
       ]),
     };
   }
 
-  if (['CB', 'LB', 'RB'].includes(scorerSlot.assignedPos)) {
+  if (suggestedGoalType === 'SET_PIECE_SCRAMBLE' || ['CB', 'LB', 'RB'].includes(scorerSlot.assignedPos)) {
     return {
       goalType: 'SET_PIECE_SCRAMBLE',
       goalTypeLabel: 'Bola Mati',
       assistType: assistName ? `Sepak Pojok ${assistName}` : 'Umpan Bola Mati',
       narrative: pickRandom([
         `${timeTag} Skema sepak pojok berjalan sempurna! ${assistName ? `Umpan lambung terukur ${assistName}` : 'Bola mati ke tiang jauh'} disambut tandukan bertenaga ${scorerName}${subTag} yang ${scoreContext}.`,
-        `${timeTag} Memenangi duel udara di tengah kemelut depan gawang ${defendingClub.shortName}, ${scorerName}${subTag} menyambar bola mati dan ${scoreContext}.`,
+        `${timeTag} Memenangi duel udara di tengah kemelut depan gawang ${defendingClub.name}, ${scorerName}${subTag} menyambar bola mati dan ${scoreContext}.`,
       ]),
     };
   }
@@ -6121,38 +8100,38 @@ function buildRichGoalProcess(params: {
     assistSlot?.assignedPos === 'LB' ||
     assistSlot?.assignedPos === 'RB';
 
-  if (!assistSlot && isWingerOrCam && scorerSlot.effectiveOvr >= 80 && rollTech < 0.16) {
+  if (!assistSlot && isWingerOrCam && scorerSlot.effectiveOvr >= 80 && rollTech < 0.16 && suggestedGoalType !== 'HEADER') {
     return {
       goalType: 'FREE_KICK_DIRECT',
       goalTypeLabel: 'Tendangan Bebas',
       assistType: 'Bola Mati Langsung',
       narrative: pickRandom([
-        `${timeTag} Eksekusi tendangan bebas kelas dunia! ${scorerName}${subTag} melepaskan sepakan melengkung melewati pagar betis ${defendingClub.shortName} yang bersarang mulus di pojok gawang, ${scoreContext}.`,
-        `${timeTag} Dari jarak ideal di depan kotak penalti, tendangan bebas terukur ${scorerName}${subTag} tak mampu dijangkau kiper ${defendingClub.shortName} dan ${scoreContext}.`,
+        `${timeTag} Eksekusi tendangan bebas kelas dunia! ${scorerName}${subTag} melepaskan sepakan melengkung melewati pagar betis ${defendingClub.name} yang bersarang mulus di pojok gawang, ${scoreContext}.`,
+        `${timeTag} Dari jarak ideal di depan kotak penalti, tendangan bebas terukur ${scorerName}${subTag} tak mampu dijangkau kiper ${defendingClub.name} dan ${scoreContext}.`,
       ]),
     };
   }
 
-  if (isHighFormDribbler && rollTech < 0.28) {
+  if (suggestedGoalType !== 'HEADER' && isHighFormDribbler && rollTech < 0.28) {
     return {
       goalType: 'SOLO_DRIBBLE',
       goalTypeLabel: 'Aksi Dribble Individu',
       assistType: assistName ? `Umpan Awal ${assistName}` : 'Aksi Individu',
       narrative: pickRandom([
-        `${timeTag} Aksi individu memukau! ${scorerName}${subTag}${assistName ? ` menerima bola dari ${assistName},` : ''} melewati dua kawalan bek ${defendingClub.shortName} lewat gerakan tipu lincah sebelum menaklukkan kiper dari jarak dekat, ${scoreContext}.`,
-        `${timeTag} Tusukan solo dari ${scorerName}${subTag} mengobrak-abrik pertahanan ${defendingClub.shortName}! Setelah mengecoh bek terakhir, ia menceploskan bola dengan dingin dan ${scoreContext}.`,
+        `${timeTag} Aksi individu memukau! ${scorerName}${subTag}${assistName ? ` menerima bola dari ${assistName},` : ''} melewati dua kawalan bek ${defendingClub.name} lewat gerakan tipu lincah sebelum menaklukkan kiper dari jarak dekat, ${scoreContext}.`,
+        `${timeTag} Tusukan solo dari ${scorerName}${subTag} mengobrak-abrik pertahanan ${defendingClub.name}! Setelah mengecoh bek terakhir, ia menceploskan bola dengan dingin dan ${scoreContext}.`,
       ]),
     };
   }
 
-  if (fromFlank && rollTech < 0.56) {
+  if (suggestedGoalType === 'HEADER' || (fromFlank && rollTech < 0.56)) {
     return {
       goalType: 'HEADER',
       goalTypeLabel: 'Heading / Sundulan',
       assistType: assistName ? `Umpan Silang ${assistName}` : 'Umpan Lambung Sayap',
       narrative: pickRandom([
         `${timeTag} Umpan silang memanjakan dari sisi sayap! ${assistName ? `${assistName} mengirim bola lambung akurat yang` : 'Bola kiriman ke jantung pertahanan'} disambut sundulan tajam ${scorerName}${subTag} ke tiang jauh, ${scoreContext}.`,
-        `${timeTag} Melompat paling tinggi di kotak penalti ${defendingClub.shortName}, ${scorerName}${subTag} menanduk umpan silang${assistName ? ` ${assistName}` : ''} dengan akurat dan ${scoreContext}.`,
+        `${timeTag} Melompat paling tinggi di kotak penalti ${defendingClub.name}, ${scorerName}${subTag} menanduk umpan silang${assistName ? ` ${assistName}` : ''} dengan akurat dan ${scoreContext}.`,
       ]),
     };
   }
@@ -6163,8 +8142,8 @@ function buildRichGoalProcess(params: {
       goalTypeLabel: 'Cutback Tap-In',
       assistType: `Umpan Tarik ${assistName}`,
       narrative: pickRandom([
-        `${timeTag} Penetrasi hingga garis akhir! ${assistName} mengirim umpan tarik (cutback) mendatar yang disontek mudah oleh ${scorerName}${subTag} di depan gawang kosong, ${scoreContext}.`,
-        `${timeTag} Kombinasi sayap cepat dibongkar lewat umpan mendatar ${assistName} kepada ${scorerName}${subTag} yang berdiri bebas untuk melakukan tap-in klinis, ${scoreContext}.`,
+        `${timeTag} Penetrasi hingga garis akhir! ${assistName} mengirim umpan tarik mendatar yang disontek mudah oleh ${scorerName}${subTag} di depan gawang kosong, ${scoreContext}.`,
+        `${timeTag} Kombinasi sayap cepat dibongkar lewat umpan mendatar ${assistName} kepada ${scorerName}${subTag} yang berdiri bebas untuk melakukan penyelesaian jarak dekat yang klinis, ${scoreContext}.`,
       ]),
     };
   }
@@ -6178,7 +8157,7 @@ function buildRichGoalProcess(params: {
       goalTypeLabel: 'Serangan Balik',
       assistType: assistName ? `Umpan Terobosan ${assistName}` : 'Transisi Cepat',
       narrative: pickRandom([
-        `${timeTag} Transisi serangan balik secepat kilat! ${assistName ? `Umpan terobosan jauh ${assistName} membelah garis tinggi ${defendingClub.shortName}, membuat ${scorerName}${subTag}` : `${scorerName}${subTag} berlari sendirian menembus ruang kosong dan`} menaklukkan kiper dalam duel satu lawan satu, ${scoreContext}.`,
+        `${timeTag} Transisi serangan balik secepat kilat! ${assistName ? `Umpan terobosan jauh ${assistName} membelah garis tinggi ${defendingClub.name}, membuat ${scorerName}${subTag}` : `${scorerName}${subTag} berlari sendirian menembus ruang kosong dan`} menaklukkan kiper dalam duel satu lawan satu, ${scoreContext}.`,
         `${timeTag} Dari bertahan berbalik menghukum: ${scorerName}${subTag}${assistName ? ` menuntaskan umpan vertikal ${assistName} lewat` : ' melancarkan'} penyelesaian klinis yang ${scoreContext}.`,
       ]),
     };
@@ -6190,7 +8169,7 @@ function buildRichGoalProcess(params: {
       goalTypeLabel: 'Tendangan Voli',
       assistType: assistName ? `Umpan Lambung ${assistName}` : 'Bola Pantul Kotak Penalti',
       narrative: pickRandom([
-        `${timeTag} Penyelesaian akrobatik! Menyambut bola pantul di kotak penalti${assistName ? ` kiriman ${assistName}` : ''}, ${scorerName}${subTag} melepaskan tendangan voli first-time yang menghujam jala ${defendingClub.shortName}, ${scoreContext}.`,
+        `${timeTag} Penyelesaian akrobatik! Menyambut bola pantul di kotak penalti${assistName ? ` kiriman ${assistName}` : ''}, ${scorerName}${subTag} melepaskan tendangan voli langsung yang menghujam jala ${defendingClub.name}, ${scoreContext}.`,
         `${timeTag} Tanpa mengontrol bola lebih dulu, ${scorerName}${subTag} menyambar umpan${assistName ? ` ${assistName}` : ''} dengan sepakan voli keras yang ${scoreContext}.`,
       ]),
     };
@@ -6201,8 +8180,8 @@ function buildRichGoalProcess(params: {
     goalTypeLabel: 'Tembakan Placing',
     assistType: assistName ? `Umpan Terobosan ${assistName}` : 'Ruang Tembak Kotak Penalti',
     narrative: pickRandom([
-      `${timeTag} Penyelesaian penuh perhitungan! ${assistName ? `Menerima umpan matang ${assistName} di tepi kotak penalti,` : 'Menemukan ruang tembak ideal,'} ${scorerName}${subTag} melepaskan tembakan placing melengkung ke tiang jauh yang tak terjangkau kiper ${defendingClub.shortName}, ${scoreContext}.`,
-      `${timeTag} Aliran bola rapi ${scoringClub.shortName} diakhiri dengan sepakan placing mendatar nan terarah dari ${scorerName}${subTag}${assistName ? ` hasil kerja sama dengan ${assistName}` : ''}, ${scoreContext}.`,
+      `${timeTag} Penyelesaian penuh perhitungan! ${assistName ? `Menerima umpan matang ${assistName} di tepi kotak penalti,` : 'Menemukan ruang tembak ideal,'} ${scorerName}${subTag} melepaskan tembakan placing melengkung ke tiang jauh yang tak terjangkau kiper ${defendingClub.name}, ${scoreContext}.`,
+      `${timeTag} Aliran bola rapi ${scoringClub.name} diakhiri dengan sepakan placing mendatar nan terarah dari ${scorerName}${subTag}${assistName ? ` hasil kerja sama dengan ${assistName}` : ''}, ${scoreContext}.`,
     ]),
   };
 }
@@ -6836,7 +8815,7 @@ export function resolveCardInfractionAndSuspension(params: {
         cause: 'TACTICAL_CYNICAL_FOUL',
         cardKind: 'RED',
         suspensionMatches: 1,
-        disciplineLabel: 'Pelanggaran Terakhir Menggagalkan Peluang Gol (DOGSO)',
+        disciplineLabel: 'Pelanggaran Terakhir Menggagalkan Peluang Gol Bersih',
       };
     }
     if (aggression >= 75 || params.isDerbyOrRivalry) {
@@ -6852,7 +8831,7 @@ export function resolveCardInfractionAndSuspension(params: {
         cause: 'TACTICAL_CYNICAL_FOUL',
         cardKind: 'RED',
         suspensionMatches: 1,
-        disciplineLabel: 'Pelanggaran Terakhir Menggagalkan Peluang Gol (DOGSO)',
+        disciplineLabel: 'Pelanggaran Terakhir Menggagalkan Peluang Gol Bersih',
       };
     }
     return {
@@ -7925,7 +9904,7 @@ function generateCausalActionMatchEvents(params: {
     attPool: EvaluatedPlayerSlot[]
   ) => {
     const shooter = pickPlayer(attPool, 'penyerang lawan');
-    const gkName = gk?.player.name ?? `Kiper ${defClub.shortName}`;
+    const gkName = gk?.player.name ?? `Kiper ${defClub.name}`;
     const minute = pickMin(14, 88);
     events.push({
       minute,
@@ -7936,11 +9915,11 @@ function generateCausalActionMatchEvents(params: {
       opponentPlayerId: shooter.player.id,
       opponentPlayerName: shooter.player.name,
       icon: '🧤',
-      title: `${minute}' Penyelamatan Refleks (${defClub.shortName})`,
+      title: `${minute}' Penyelamatan Refleks (${defClub.name})`,
       narrative: pickRandom([
-        `Menit ${minute}': Penyelamatan refleks luar biasa dari ${gkName} (${defClub.shortName})! Ia terbang menepis sepakan pojok atas ${shooter.player.name} yang tampak nyaris masuk.`,
-        `Menit ${minute}': ${gkName} menjadi tembok bagi ${defClub.shortName} setelah mementahkan tembakan jarak dekat ${shooter.player.name} lewat refleks kaki gemilang.`,
-        `Menit ${minute}': Aksi heroik ${gkName} (${defClub.shortName})! Bola melengkung ${shooter.player.name} berhasil ditepis tipis ke luar lapangan.`,
+        `Menit ${minute}': Penyelamatan refleks luar biasa dari ${gkName} (${defClub.name})! Ia terbang menepis sepakan pojok atas ${shooter.player.name} yang tampak nyaris masuk.`,
+        `Menit ${minute}': ${gkName} menjadi tembok bagi ${defClub.name} setelah mementahkan tembakan jarak dekat ${shooter.player.name} lewat refleks kaki gemilang.`,
+        `Menit ${minute}': Aksi heroik ${gkName} (${defClub.name})! Bola melengkung ${shooter.player.name} berhasil ditepis tipis ke luar lapangan.`,
       ]),
     });
   };
@@ -7979,11 +9958,11 @@ function generateCausalActionMatchEvents(params: {
       opponentPlayerId: gk?.player.id,
       opponentPlayerName: gkName,
       icon: '😮',
-      title: `${minute}' Peluang Emas Gagal (${attClub.shortName})`,
+      title: `${minute}' Peluang Emas Gagal (${attClub.name})`,
       narrative: pickRandom([
-        `Menit ${minute}': Peluang emas terbuang! ${missPlayer.player.name} (${attClub.shortName}) tinggal berhadapan satu lawan satu dengan ${gkName}, namun sepakannya melebar tipis di sisi gawang.`,
-        `Menit ${minute}': Sundulan bebas ${missPlayer.player.name} (${attClub.shortName}) tepat di muka gawang justru melambung tipis di atas mistar—momen yang membuat bangku cadangan memegang kepala.`,
-        `Menit ${minute}': Umpan tarik matang ke jantung pertahanan gagal disambut sempurna oleh ${missPlayer.player.name} (${attClub.shortName}) saat gawang sudah terbuka.`,
+        `Menit ${minute}': Peluang emas terbuang! ${missPlayer.player.name} (${attClub.name}) tinggal berhadapan satu lawan satu dengan ${gkName}, namun sepakannya melebar tipis di sisi gawang.`,
+        `Menit ${minute}': Sundulan bebas ${missPlayer.player.name} (${attClub.name}) tepat di muka gawang justru melambung tipis di atas mistar—momen yang membuat bangku cadangan memegang kepala.`,
+        `Menit ${minute}': Umpan tarik matang ke jantung pertahanan gagal disambut sempurna oleh ${missPlayer.player.name} (${attClub.name}) saat gawang sudah terbuka.`,
       ]),
     });
   };
@@ -8015,10 +9994,10 @@ function generateCausalActionMatchEvents(params: {
       playerId: shooter.player.id,
       playerName: shooter.player.name,
       icon: '🥅',
-      title: `${minute}' Menghantam Tiang (${club.shortName})`,
+      title: `${minute}' Menghantam Tiang (${club.name})`,
       narrative: pickRandom([
-        `Menit ${minute}': NYARIS! Tembakan keras ${shooter.player.name} (${club.shortName}) menghantam mistar gawang dengan dentuman keras sebelum memantul keluar lapangan.`,
-        `Menit ${minute}': Dewi fortuna belum berpihak kepada ${club.shortName}—sepakan mendatar ${shooter.player.name} hanya membentur tiang gawang bagian dalam!`,
+        `Menit ${minute}': NYARIS! Tembakan keras ${shooter.player.name} (${club.name}) menghantam mistar gawang dengan dentuman keras sebelum memantul keluar lapangan.`,
+        `Menit ${minute}': Dewi fortuna belum berpihak kepada ${club.name}—sepakan mendatar ${shooter.player.name} hanya membentur tiang gawang bagian dalam!`,
       ]),
     });
   }
@@ -8053,10 +10032,10 @@ function generateCausalActionMatchEvents(params: {
       opponentPlayerId: victim.player.id,
       opponentPlayerName: victim.player.name,
       icon: '⚡',
-      title: `${minute}' Tekel Keras (${defClub.shortName})`,
+      title: `${minute}' Tekel Keras (${defClub.name})`,
       narrative: pickRandom([
-        `Menit ${minute}': Tekel keras ${tackler.player.name} (${defClub.shortName}) memutus serangan balik cepat ${victim.player.name} (${oppClub.shortName}) dan langsung memicu ketegangan antarpemain.`,
-        `Menit ${minute}': Duel panas di area krusial! ${tackler.player.name} (${defClub.shortName}) menjatuhkan ${victim.player.name} (${oppClub.shortName}) dengan sapuan agresif yang memaksa wasit memberi peringatan keras.`,
+        `Menit ${minute}': Tekel keras ${tackler.player.name} (${defClub.name}) memutus serangan balik cepat ${victim.player.name} (${oppClub.name}) dan langsung memicu ketegangan antarpemain.`,
+        `Menit ${minute}': Duel panas di area krusial! ${tackler.player.name} (${defClub.name}) menjatuhkan ${victim.player.name} (${oppClub.name}) dengan sapuan agresif yang memaksa wasit memberi peringatan keras.`,
       ]),
     });
   }
@@ -8083,8 +10062,8 @@ function generateCausalActionMatchEvents(params: {
         opponentPlayerId: victim.player.id,
         opponentPlayerName: victim.player.name,
         icon: '⚡',
-        title: `${minute}' Tekel Taktis (${home.shortName})`,
-        narrative: `Menit ${minute}': Pelanggaran taktis ${tackler.player.name} (${home.shortName}) menghentikan laju ${victim.player.name} (${away.shortName}) di lini tengah.`,
+        title: `${minute}' Tekel Taktis (${home.name})`,
+        narrative: `Menit ${minute}': Pelanggaran taktis ${tackler.player.name} (${home.name}) menghentikan laju ${victim.player.name} (${away.name}) di lini tengah.`,
       });
     }
   }
@@ -8170,7 +10149,7 @@ export function generateDynamicPostMatchEditorial(params: {
     : supporterImpact.effectiveMatchdayAtmosphere >= 92
       ? pickRandom([
           `Atmosfer membara ${stadium} menjadi panggung utama drama ${home.name} kontra ${away.name} yang berakhir ${homeGoals}-${awayGoals}.`,
-          `Di bawah gemuruh pendukung setia di ${stadium}, pertarungan ${home.shortName} melawan ${away.shortName} berlangsung dengan ritme yang menguras emosi.`,
+          `Di bawah gemuruh pendukung setia di ${stadium}, pertarungan ${home.name} melawan ${away.name} berlangsung dengan ritme yang menguras emosi.`,
         ])
       : pickRandom([
           `Pertandingan di ${stadium} berjalan dengan dinamika taktis menarik sebelum papan skor akhirnya berhenti di angka ${homeGoals}-${awayGoals}.`,
@@ -8243,19 +10222,19 @@ function buildChronologicalMatchHighlights(params: {
   const timeline: ChronologicalHighlightEvent[] = [];
 
   for (const g of goals) {
-    const teamShort = g.teamId === home.id ? home.shortName : away.shortName;
+    const teamName = g.teamId === home.id ? home.name : away.name;
     timeline.push({
       minute: g.minute,
       category: 'GOAL',
       teamId: g.teamId,
       icon: '⚽',
-      title: `${g.minute}' GOL (${teamShort}) — ${g.scorerName} [${g.goalTypeLabel}]`,
+      title: `${g.minute}' GOL (${teamName}) — ${g.scorerName} [${g.goalTypeLabel}]`,
       narrative: g.narrative,
     });
   }
 
   for (const sub of substitutions) {
-    const teamShort = sub.teamId === home.id ? home.shortName : away.shortName;
+    const teamName = sub.teamId === home.id ? home.name : away.name;
     const narrative =
       sub.reason === 'EARLY_FATIGUE'
         ? `Menit ${sub.minute}': Pelatih terpaksa menarik ${sub.playerOutName} lebih awal di babak pertama demi menyelamatkan ritme permainan — ${sub.playerInName} masuk menggantikannya.`
@@ -8271,23 +10250,23 @@ function buildChronologicalMatchHighlights(params: {
       icon: '🔄',
       title:
         sub.reason === 'EARLY_FATIGUE'
-          ? `${sub.minute}' Pergantian Babak Pertama (${teamShort})`
-          : `${sub.minute}' Pergantian (${teamShort})`,
+          ? `${sub.minute}' Pergantian Babak Pertama (${teamName})`
+          : `${sub.minute}' Pergantian (${teamName})`,
       narrative,
     });
   }
 
   for (const ev of events) {
-    const teamShort = ev.teamId === home.id ? home.shortName : away.shortName;
-    const oppShort = ev.teamId === home.id ? away.shortName : home.shortName;
+    const teamName = ev.teamId === home.id ? home.name : away.name;
+    const oppName = ev.teamId === home.id ? away.name : home.name;
     if (ev.type === 'RED_CARD') {
       timeline.push({
         minute: ev.minute,
         category: 'CARD',
         teamId: ev.teamId,
         icon: '🟥',
-        title: `${ev.minute}' Kartu Merah (${teamShort})`,
-        narrative: `Menit ${ev.minute}': Wasit mengacungkan kartu merah langsung kepada ${ev.playerName} (${teamShort})!`,
+        title: `${ev.minute}' Kartu Merah (${teamName})`,
+        narrative: `Menit ${ev.minute}': Wasit mengacungkan kartu merah langsung kepada ${ev.playerName} (${teamName})!`,
       });
     } else if (ev.type === 'YELLOW_CARD') {
       timeline.push({
@@ -8295,21 +10274,21 @@ function buildChronologicalMatchHighlights(params: {
         category: 'CARD',
         teamId: ev.teamId,
         icon: '🟨',
-        title: `${ev.minute}' Kartu Kuning (${teamShort})`,
-        narrative: `Menit ${ev.minute}': ${ev.playerName} (${teamShort}) diganjar kartu kuning akibat pelanggaran keras.`,
+        title: `${ev.minute}' Kartu Kuning (${teamName})`,
+        narrative: `Menit ${ev.minute}': ${ev.playerName} (${teamName}) diganjar kartu kuning akibat pelanggaran keras.`,
       });
     } else if (ev.type === 'INJURY') {
       const causeText =
         ev.injurySource === 'OPPONENT_FOUL'
-          ? `usai menerima tekel keras pemain ${oppShort}`
+          ? `usai menerima tekel keras pemain ${oppName}`
           : `akibat ketegangan otot di tengah intensitas laga`;
       timeline.push({
         minute: ev.minute,
         category: 'INJURY',
         teamId: ev.teamId,
         icon: '🚑',
-        title: `${ev.minute}' Cedera (${teamShort})`,
-        narrative: `Menit ${ev.minute}': ${ev.playerName} (${teamShort}) mengalami cedera ${causeText} dan diperkirakan menepi ${ev.injuryWeeks ?? 1} pekan.`,
+        title: `${ev.minute}' Cedera (${teamName})`,
+        narrative: `Menit ${ev.minute}': ${ev.playerName} (${teamName}) mengalami cedera ${causeText} dan diperkirakan menepi ${ev.injuryWeeks ?? 1} pekan.`,
       });
     }
   }
@@ -8552,7 +10531,7 @@ export function detectMatchSpotlightHooks(params: {
         totalRed >= 1 && redEvent
           ? `${rivalry.rivalryName} Membara! Kartu Merah ${redEvent.playerName} Warnai Laga ${totalCards} Kartu`
           : `Hujan Kartu di ${rivalry.rivalryName}! Wasit Keluarkan ${totalCards} Kartu dalam Duel ${homeGoals}-${awayGoals}`,
-      summary: `Tensi rivalitas benar-benar meledak di lapangan dengan total ${matchStats.home.fouls + matchStats.away.fouls} pelanggaran, ${totalYellow} kartu kuning, dan ${totalRed} kartu merah${redEvent && redClub ? `, termasuk pengusiran ${redEvent.playerName} (${redClub.shortName}) di menit ke-${redEvent.minute}` : ''}.`,
+      summary: `Tensi rivalitas benar-benar meledak di lapangan dengan total ${matchStats.home.fouls + matchStats.away.fouls} pelanggaran, ${totalYellow} kartu kuning, dan ${totalRed} kartu merah${redEvent && redClub ? `, termasuk pengusiran ${redEvent.playerName} (${redClub.name}) di menit ke-${redEvent.minute}` : ''}.`,
       teamId: redEvent?.teamId,
       playerName: redEvent?.playerName,
       minute: redEvent?.minute,
@@ -8640,7 +10619,7 @@ export function detectMatchSpotlightHooks(params: {
     const gkSlot = (wallIsHome ? homeEvaluatedXI : awayEvaluatedXI).find(
       (s) => s.assignedPos === 'GK'
     );
-    const gkName = gkSlot?.player.name ?? `Kiper ${wallClub.shortName}`;
+    const gkName = gkSlot?.player.name ?? `Kiper ${wallClub.name}`;
     hooks.push({
       code: 'GOALKEEPER_WALL',
       priority: 85,
@@ -8727,7 +10706,7 @@ export function detectMatchSpotlightHooks(params: {
         genSpotlight.label === 'bintang muda'
           ? `Masa Depan Cerah! ${genSpotlight.name} (${genSpotlight.age} Tahun) Curi Panggung untuk ${genSpotlight.team.name}`
           : `Pengalaman Tak Pernah Bohong! Veteran ${genSpotlight.name} (${genSpotlight.age} Tahun) Jadi Kunci ${genSpotlight.team.name}`,
-      summary: `Kontribusi ${genSpotlight.role} dari ${genSpotlight.label} ${genSpotlight.name} pada menit ke-${genSpotlight.minute} menjadi sorotan utama laga ${home.shortName} kontra ${away.shortName}.`,
+      summary: `Kontribusi ${genSpotlight.role} dari ${genSpotlight.label} ${genSpotlight.name} pada menit ke-${genSpotlight.minute} menjadi sorotan utama laga ${home.name} kontra ${away.name}.`,
       teamId: genSpotlight.team.id,
       playerName: genSpotlight.name,
       minute: genSpotlight.minute,
@@ -8788,8 +10767,8 @@ export function detectMatchSpotlightHooks(params: {
         code: 'GOALKEEPER_WALL',
         priority: 38,
         headlineTag: 'FOKUS PENJAGA GAWANG',
-        headline: `Ketenangan ${gkSlot?.player.name ?? `Kiper ${gkClub.shortName}`} Jaga Gawang ${gkClub.shortName}`,
-        summary: `${gkSlot?.player.name ?? `Penjaga gawang ${gkClub.shortName}`} mencatatkan ${saves} penyelamatan penting untuk membantu ${gkClub.name} menjaga keseimbangan di pertandingan ini.`,
+        headline: `Ketenangan ${gkSlot?.player.name ?? `Kiper ${gkClub.name}`} Jaga Gawang ${gkClub.name}`,
+        summary: `${gkSlot?.player.name ?? `Penjaga gawang ${gkClub.name}`} mencatatkan ${saves} penyelamatan penting untuk membantu ${gkClub.name} menjaga keseimbangan di pertandingan ini.`,
         teamId: gkClub.id,
         playerName: gkSlot?.player.name,
       });
@@ -8808,7 +10787,7 @@ export function detectMatchSpotlightHooks(params: {
           code: 'GENERATIONAL_SPOTLIGHT',
           priority: 34,
           headlineTag: 'JAM TERBANG PEMAIN MUDA',
-          headline: `${youngestSlot.player.name} (${youngestSlot.player.age} Tahun) Tampil Berani di Laga ${home.shortName} vs ${away.shortName}`,
+          headline: `${youngestSlot.player.name} (${youngestSlot.player.age} Tahun) Tampil Berani di Laga ${home.name} vs ${away.name}`,
           summary: `Di tengah ketatnya atmosfer pertandingan, ${youngestSlot.player.name} (${yTeam.name}) mendapat pengalaman berharga menghadapi intensitas tinggi selama sembilan puluh menit.`,
           teamId: yTeam.id,
           playerName: youngestSlot.player.name,
@@ -8821,7 +10800,7 @@ export function detectMatchSpotlightHooks(params: {
         priority: 30,
         headlineTag: 'UJIAN IDENTITAS BERMAIN',
         headline: `Perang Filosofi: ${home.strategy.name} Kontra ${away.strategy.name}`,
-        summary: `Duel taktis antara arahan ${home.coach.name} dan ${away.coach.name} mewarnai setiap pergantian fase sepanjang laga ${home.shortName} vs ${away.shortName}.`,
+        summary: `Duel taktis antara arahan ${home.coach.name} dan ${away.coach.name} mewarnai setiap pergantian fase sepanjang laga ${home.name} vs ${away.name}.`,
       });
     }
     for (const c of candidates) {
@@ -9860,12 +11839,12 @@ export function buildUnifiedMatchLedger(params: {
         eventType: 'GREAT_SAVE',
         primaryPlayerId: gk?.player.id ?? seed?.playerId,
         primaryPlayerName:
-          gk?.player.name ?? seed?.playerName ?? `Kiper ${defTeam.shortName}`,
+          gk?.player.name ?? seed?.playerName ?? `Kiper ${defTeam.name}`,
         secondaryPlayerId: shooter?.player.id ?? seed?.opponentPlayerId,
         secondaryPlayerName:
           shooter?.player.name ??
           seed?.opponentPlayerName ??
-          `penyerang ${attTeam.shortName}`,
+          `penyerang ${attTeam.name}`,
       });
     }
   };
@@ -9938,13 +11917,17 @@ export function buildUnifiedMatchLedger(params: {
       suspendedNextWeek: false,
     });
 
-    // Automatic emergency substitution if quota (< 5) allows
+    // Automatic emergency substitution if quota (< 5) allows & no duplicate entry
     const teamSubsUsed = substitutions.filter((s) => s.teamId === victimClub.id);
     if (teamSubsUsed.length < 5) {
-      const usedBenchIds = new Set(teamSubsUsed.map((s) => s.playerInId));
+      const usedOrEnteredIds = new Set<string>([
+        ...teamSubsUsed.map((s) => s.playerInId),
+        ...teamSubsUsed.map((s) => s.playerOutId),
+        ...victimParticipants.map((p) => p.player.id),
+      ]);
       const replacement = findBestBenchReplacement(
         victimClub.bench ?? [],
-        usedBenchIds,
+        usedOrEnteredIds,
         activeVictim.assignedPos,
         48
       );
@@ -10141,7 +12124,7 @@ export function buildUnifiedMatchLedger(params: {
       isQuantumTunneling: tunnelBreakthrough || undefined,
       quantumPrincipleTag: tunnelBreakthrough ? 'QUANTUM_TUNNELING' : undefined,
       quantumDetailNote: tunnelBreakthrough
-        ? `Bola pantul tembakan ${de.opponentPlayerName ?? 'penyerang'} menembus barikade ${defClub.shortName} lewat sudut sempit!`
+        ? `Bola pantul tembakan ${de.opponentPlayerName ?? 'penyerang'} menembus barikade ${defClub.name} lewat sudut sempit!`
         : undefined,
     });
   }
@@ -10207,7 +12190,7 @@ export function buildUnifiedMatchLedger(params: {
       eventType: cat,
       primaryPlayerId: chosenSlot?.player.id,
       primaryPlayerName:
-        chosenSlot?.player.name ?? `Pemain ${team.shortName}`,
+        chosenSlot?.player.name ?? `Pemain ${team.name}`,
     });
   }
 
@@ -10671,17 +12654,17 @@ export function buildThreePhaseMatchBroadcast(params: {
     ? pickFresh('p1h', [
         `Aroma Kartu di ${rivalry.rivalryName}! ${home.name} vs ${away.name} Diprediksi Berlangsung Keras`,
         `Siap Beradu Fisik! Tensi ${rivalry.rivalryName} Memuncak Sebelum Kickoff di ${stadium}`,
-        `${home.shortName} vs ${away.shortName}: Benturan Keras Menanti dalam Edisi Panas ${rivalry.rivalryName}`,
+        `${home.name} vs ${away.name}: Benturan Keras Menanti dalam Edisi Panas ${rivalry.rivalryName}`,
       ])
     : rivalryImpact.isGrittyDeadlock
       ? pickFresh('p1h', [
           `Catur Taktik Ketat di ${rivalry.rivalryName}: ${home.name} dan ${away.name} Berjarak Tipis`,
-          `Minim Ruang di ${stadium}! ${home.shortName} Kontra ${away.shortName} Berpotensi Ditentukan Satu Momen`,
+          `Minim Ruang di ${stadium}! ${home.name} Kontra ${away.name} Berpotensi Ditentukan Satu Momen`,
         ])
       : rivalry.intensity === 'HISTORIC_DERBY'
         ? pickFresh('p1h', [
             `${rivalry.rivalryName} Membara: ${home.name} Siap Meladeni ${away.name} di ${stadium}`,
-            `Harga Diri Dipertaruhkan! ${home.shortName} dan ${away.shortName} Bentrok dalam ${rivalry.rivalryName}`,
+            `Harga Diri Dipertaruhkan! ${home.name} dan ${away.name} Bentrok dalam ${rivalry.rivalryName}`,
           ])
         : homePhilosophy.tier === 'BENTURAN_FILOSOFI'
           ? `Tekanan Besar di ${stadium}: ${home.name} Pertaruhkan Eksperimen Baru Melawan ${away.name}`
@@ -10692,7 +12675,7 @@ export function buildThreePhaseMatchBroadcast(params: {
               : pickFresh('p1h', [
                   `Duel Strategi di ${stadium}: ${home.name} Bertekad Redam ${away.name}`,
                   `${home.name} vs ${away.name}: Siapa Penguasa Papan Skor Pekan Ini?`,
-                  `Ujian Konsistensi Pekan Ini: ${home.shortName} Tantang ${away.shortName} di ${stadium}`,
+                  `Ujian Konsistensi Pekan Ini: ${home.name} Tantang ${away.name} di ${stadium}`,
                 ]);
 
   const pressureReasons: string[] = [];
@@ -10767,7 +12750,8 @@ export function buildThreePhaseMatchBroadcast(params: {
     return top
       .map((s) => {
         const capTag = s.isCaptain ? ' (Kapten)' : '';
-        return `${s.player.name}${capTag} [${s.assignedPos}]`;
+        const roleLabel = getIndonesianPositionLabel(s.assignedPos);
+        return `${s.player.name}${capTag} (${roleLabel})`;
       })
       .join(' dan ');
   };
@@ -10778,8 +12762,8 @@ export function buildThreePhaseMatchBroadcast(params: {
   // FASE 2: JALANNYA PERTANDINGAN (MULTI-VARIASI & SADAR KONTEKS LIVE)
   // =========================================================================
   const broadcastTitle = rivalry.isRivalry
-    ? `SIARAN LANGSUNG ${rivalry.rivalryName.toUpperCase()}: ${home.shortName} vs ${away.shortName}`
-    : `SIARAN LANGSUNG: ${home.shortName} vs ${away.shortName} — ${stadium}`;
+    ? `SIARAN LANGSUNG ${rivalry.rivalryName.toUpperCase()}: ${home.name} vs ${away.name}`
+    : `SIARAN LANGSUNG: ${home.name} vs ${away.name} — ${stadium}`;
 
   const getPeriodLabel = (
     minute: number
@@ -10864,9 +12848,9 @@ export function buildThreePhaseMatchBroadcast(params: {
   const homeKeeperSlot = homeEvaluatedXI.find((s) => s.assignedPos === 'GK');
   const awayKeeperSlot = awayEvaluatedXI.find((s) => s.assignedPos === 'GK');
   const homeKeeperName =
-    homeKeeperSlot?.player.name ?? `Kiper ${home.shortName}`;
+    homeKeeperSlot?.player.name ?? `Kiper ${home.name}`;
   const awayKeeperName =
-    awayKeeperSlot?.player.name ?? `Kiper ${away.shortName}`;
+    awayKeeperSlot?.player.name ?? `Kiper ${away.name}`;
   const richActorById = new Map<string, RichActorRef>();
   for (const s of [
     ...homeEvaluatedXI,
@@ -10904,11 +12888,31 @@ export function buildThreePhaseMatchBroadcast(params: {
   const homeDefenderName =
     homeEvaluatedXI.find((s) =>
       ['CB', 'LB', 'RB', 'CDM'].includes(s.assignedPos)
-    )?.player.name ?? `Bek ${home.shortName}`;
+    )?.player.name ?? `Bek ${home.name}`;
   const awayDefenderName =
     awayEvaluatedXI.find((s) =>
       ['CB', 'LB', 'RB', 'CDM'].includes(s.assignedPos)
-    )?.player.name ?? `Bek ${away.shortName}`;
+    )?.player.name ?? `Bek ${away.name}`;
+  const getActiveKeeperNameAtMinute = (
+    side: 'HOME' | 'AWAY',
+    minute: number
+  ): string => {
+    const active = getActiveRosterAtMinute(side, minute);
+    const gk = active.find((s) => s.assignedPos === 'GK') ?? active[0];
+    if (gk) return gk.player.name;
+    return side === 'HOME' ? homeKeeperName : awayKeeperName;
+  };
+  const getActiveDefenderNameAtMinute = (
+    side: 'HOME' | 'AWAY',
+    minute: number
+  ): string => {
+    const active = getActiveRosterAtMinute(side, minute);
+    const def =
+      active.find((s) => ['CB', 'LB', 'RB', 'CDM'].includes(s.assignedPos)) ??
+      active.find((s) => s.assignedPos !== 'GK');
+    if (def) return def.player.name;
+    return side === 'HOME' ? homeDefenderName : awayDefenderName;
+  };
 
   const pickPreferredCardCommentary = (
     preferredIndices: number[],
@@ -10981,11 +12985,13 @@ export function buildThreePhaseMatchBroadcast(params: {
       const team = isHomeSide ? home : away;
       const opp = isHomeSide ? away : home;
       const teamId = team.id;
-      const teamKeeper = isHomeSide ? homeKeeperName : awayKeeperName;
-      const oppKeeper = isHomeSide ? awayKeeperName : homeKeeperName;
-      const teamDefender = isHomeSide ? homeDefenderName : awayDefenderName;
-      const oppDefender = isHomeSide ? awayDefenderName : homeDefenderName;
-      const actor = entry.primaryPlayerName ?? `Pemain ${team.shortName}`;
+      const teamSide: 'HOME' | 'AWAY' = isHomeSide ? 'HOME' : 'AWAY';
+      const oppSide: 'HOME' | 'AWAY' = isHomeSide ? 'AWAY' : 'HOME';
+      const teamKeeper = getActiveKeeperNameAtMinute(teamSide, entry.minute);
+      const oppKeeper = getActiveKeeperNameAtMinute(oppSide, entry.minute);
+      const teamDefender = getActiveDefenderNameAtMinute(teamSide, entry.minute);
+      const oppDefender = getActiveDefenderNameAtMinute(oppSide, entry.minute);
+      const actor = entry.primaryPlayerName ?? `Pemain ${team.name}`;
       const secondary = entry.secondaryPlayerName ?? oppKeeper;
 
       switch (entry.eventType) {
@@ -11011,24 +13017,24 @@ export function buildThreePhaseMatchBroadcast(params: {
                   ? 'GOL KEJUTAN!'
                   : 'GOL!';
           const headline = entry.isOwnGoal
-            ? `GOL BUNUH DIRI! ${actor} (${team.shortName})`
+            ? `GOL BUNUH DIRI! ${actor} (${team.name})`
             : entry.isPenalty
-              ? `EKSEKUSI PENALTI! ${actor} (${team.shortName})`
+              ? `EKSEKUSI PENALTI! ${actor} (${team.name})`
               : entry.goalType === 'LONG_RANGE_SCREAMER'
-                ? `ROKET JARAK JAUH! ${actor} (${team.shortName})`
+                ? `ROKET JARAK JAUH! ${actor} (${team.name})`
                 : entry.goalType === 'HEADER'
-                  ? `SUNDULAN MAUT! ${actor} (${team.shortName})`
+                  ? `SUNDULAN MAUT! ${actor} (${team.name})`
                   : entry.goalType === 'COUNTER_ATTACK'
-                    ? `SERANGAN BALIK KILAT! ${actor} (${team.shortName})`
+                    ? `SERANGAN BALIK KILAT! ${actor} (${team.name})`
                     : `GOL! ${actor} Membawa ${team.name} Bergemuruh`;
 
           let baseCommentary: string;
           if (entry.isOwnGoal) {
             baseCommentary = pickFresh('goal_og', [
               `Petaka di kotak penalti! Sapuan yang tak sempurna dari ${actor} justru mengarah ke gawang sendiri dan menguntungkan ${team.name}.`,
-              `Nasib malang menimpa lini belakang ${opp.shortName}! Bola pantul mengenai ${actor} sebelum bergulir melewati garis gawang.`,
+              `Nasib malang menimpa lini belakang ${opp.name}! Bola pantul mengenai ${actor} sebelum bergulir melewati garis gawang.`,
               `Kesalahpahaman fatal di area pertahanan berujung gol bunuh diri dari ${actor}. ${team.name} mendapat berkah tak terduga!`,
-              `Momen horor bagi ${opp.shortName} — upaya memotong umpan silang malah berubah menjadi gol bunuh diri oleh ${actor}.`,
+              `Momen horor bagi ${opp.name} — upaya memotong umpan silang malah berubah menjadi gol bunuh diri oleh ${actor}.`,
             ]);
           } else {
             const goalCategory: IconicCommentaryCategory =
@@ -11139,7 +13145,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'TIANG GAWANG!',
-            headline: `${entry.minute}' Menghantam Tiang (${team.shortName})`,
+            headline: `${entry.minute}' Menghantam Tiang (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'WOODWORK',
               vars: {
@@ -11166,12 +13172,12 @@ export function buildThreePhaseMatchBroadcast(params: {
             secondaryPlayerId: entry.secondaryPlayerId,
             secondaryPlayerName: entry.secondaryPlayerName,
             badge: 'PENYELAMATAN',
-            headline: `${entry.minute}' Penyelamatan Refleks (${team.shortName})`,
+            headline: `${entry.minute}' Penyelamatan Refleks (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'GREAT_SAVE',
               vars: {
                 keeper: actor,
-                player: entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`,
+                player: entry.secondaryPlayerName ?? `penyerang ${opp.name}`,
                 team: team.name,
                 opponent: opp.name,
                 minute: entry.minute,
@@ -11205,7 +13211,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'NYARIS GOL!',
-            headline: `${entry.minute}' Peluang Emas Gagal (${team.shortName})`,
+            headline: `${entry.minute}' Peluang Emas Gagal (${team.name})`,
             baseCommentary: missCommentary,
             isHighlight: true,
           });
@@ -11214,7 +13220,7 @@ export function buildThreePhaseMatchBroadcast(params: {
         case 'SHOT_BLOCKED': {
           const isTunnelRebound = Boolean(entry.isQuantumTunneling);
           const shooterName =
-            entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`;
+            entry.secondaryPlayerName ?? `penyerang ${opp.name}`;
           rawItems.push({
             minute: entry.minute,
             priority: isTunnelRebound ? 4 : 5,
@@ -11224,10 +13230,10 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerName: actor,
             badge: isTunnelRebound ? 'CELAH PERTAHANAN!' : 'BLOK KRUSIAL',
             headline: isTunnelRebound
-              ? `${entry.minute}' Tembakan Pantul Tembus Barikade (${opp.shortName})`
-              : `${entry.minute}' Blok Badan Krusial (${team.shortName})`,
+              ? `${entry.minute}' Tembakan Pantul Tembus Barikade (${opp.name})`
+              : `${entry.minute}' Blok Badan Krusial (${team.name})`,
             baseCommentary: isTunnelRebound
-              ? `${entry.minute}' — Bola sepakan ${shooterName} sempat membentur blok ${actor} (${team.shortName}), namun pantulan sudut sempit justru menembus barikade pertahanan rapat dan memaksa kiper berjibaku!`
+              ? `${entry.minute}' — Bola sepakan ${shooterName} sempat membentur blok ${actor} (${team.name}), namun pantulan sudut sempit justru menembus barikade pertahanan rapat dan memaksa kiper berjibaku!`
               : pickUniqueIconicCommentary({
                   category: 'SHOT_BLOCKED',
                   vars: {
@@ -11252,12 +13258,12 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'SWEEPER KEEPER',
-            headline: `${entry.minute}' Aksi Sweeper Keeper (${team.shortName})`,
+            headline: `${entry.minute}' Aksi Sweeper Keeper (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'GK_SWEEPER_RUSH',
               vars: {
                 keeper: actor,
-                player: entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`,
+                player: entry.secondaryPlayerName ?? `penyerang ${opp.name}`,
                 team: team.name,
                 opponent: opp.name,
                 minute: entry.minute,
@@ -11277,12 +13283,12 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'INTERSEP',
-            headline: `${entry.minute}' Intersep Krusial (${team.shortName})`,
+            headline: `${entry.minute}' Intersep Krusial (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'INTERCEPT',
               vars: {
                 defender: actor,
-                player: entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`,
+                player: entry.secondaryPlayerName ?? `penyerang ${opp.name}`,
                 team: team.name,
                 opponent: opp.name,
                 minute: entry.minute,
@@ -11302,13 +13308,13 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'SAPUAN BERSIH',
-            headline: `${entry.minute}' Sapuan Bersih (${team.shortName})`,
+            headline: `${entry.minute}' Sapuan Bersih (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'CLEARANCE',
               vars: {
                 defender: actor,
                 keeper: teamKeeper,
-                player: entry.secondaryPlayerName ?? `penyerang ${opp.shortName}`,
+                player: entry.secondaryPlayerName ?? `penyerang ${opp.name}`,
                 team: team.name,
                 opponent: opp.name,
                 minute: entry.minute,
@@ -11328,7 +13334,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'TEKEL KERAS',
-            headline: `${entry.minute}' Tekel Keras (${team.shortName})`,
+            headline: `${entry.minute}' Tekel Keras (${team.name})`,
             baseCommentary: pickUniqueIconicCommentary({
               category: 'HARD_TACKLE',
               vars: {
@@ -11348,7 +13354,7 @@ export function buildThreePhaseMatchBroadcast(params: {
           const rep = entry.injuryReport;
           const commentary = rep
             ? `${entry.minute}' — ${rep.commentaryNote} (${rep.diagnosisLabel}; estimasi menepi ${rep.matchesOut} laga).`
-            : `${entry.minute}' — Tim medis bergegas masuk menangani ${actor} (${team.shortName}) yang mengalami cedera di atas lapangan.`;
+            : `${entry.minute}' — Tim medis bergegas masuk menangani ${actor} (${team.name}) yang mengalami cedera di atas lapangan.`;
           rawItems.push({
             minute: entry.minute,
             priority: 6,
@@ -11357,7 +13363,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: 'CEDERA',
-            headline: `Momen Cemas: ${actor} (${team.shortName}) Mengalami Cedera`,
+            headline: `Momen Cemas: ${actor} (${team.name}) Mengalami Cedera`,
             baseCommentary: commentary,
             isHighlight: true,
           });
@@ -11386,16 +13392,16 @@ export function buildThreePhaseMatchBroadcast(params: {
               secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'SECOND_YELLOW',
               badge: 'KARTU MERAH',
-              headline: `KARTU KUNING KEDUA! ${actor} (${team.shortName}) Diusir Keluar`,
+              headline: `KARTU KUNING KEDUA! ${actor} (${team.name}) Diusir Keluar`,
               baseCommentary,
               isHighlight: true,
             });
           } else if (entry.cardKind === 'RED') {
             const baseCommentary =
               inc?.cause === 'VIOLENT_CONDUCT_BRAWL'
-                ? `${entry.minute}' — KARTU MERAH LANGSUNG! ${actor} (${team.shortName}) diganjar hukuman berat akibat aksi kekerasan di tengah keributan dan terancam larangan tampil ${inc.suspensionMatches} pertandingan!`
+                ? `${entry.minute}' — KARTU MERAH LANGSUNG! ${actor} (${team.name}) diganjar hukuman berat akibat aksi kekerasan di tengah keributan dan terancam larangan tampil ${inc.suspensionMatches} pertandingan!`
                 : inc?.cause === 'TACTICAL_CYNICAL_FOUL'
-                  ? `${entry.minute}' — KARTU MERAH! Sebagai pemain bertahan terakhir, ${actor} (${team.shortName}) menjatuhkan pemain ${opp.name} untuk menggagalkan peluang gol bersih (DOGSO)!`
+                  ? `${entry.minute}' — KARTU MERAH! Sebagai pemain bertahan terakhir, ${actor} (${team.name}) menjatuhkan pemain ${opp.name} untuk menggagalkan peluang gol bersih!`
                   : pickPreferredCardCommentary([2, 7, 4], {
                       player: actor,
                       team: team.name,
@@ -11413,14 +13419,14 @@ export function buildThreePhaseMatchBroadcast(params: {
               secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'RED',
               badge: 'KARTU MERAH',
-              headline: `KARTU MERAH LANGSUNG! ${actor} (${team.shortName}) Diusir Wasit`,
+              headline: `KARTU MERAH LANGSUNG! ${actor} (${team.name}) Diusir Wasit`,
               baseCommentary,
               isHighlight: true,
             });
           } else {
             const baseCommentary =
               inc?.cause === 'DISSENT_TIME_WASTING'
-                ? `${entry.minute}' — Kartu kuning untuk ${actor} (${team.shortName})! Wasit menilai ia sengaja mengulur waktu dan melancarkan protes berlebihan di menit krusial.`
+                ? `${entry.minute}' — Kartu kuning untuk ${actor} (${team.name})! Wasit menilai ia sengaja mengulur waktu dan melancarkan protes berlebihan di menit krusial.`
                 : inc?.cause === 'TACTICAL_CYNICAL_FOUL'
                   ? pickPreferredCardCommentary([1, 0, 5], {
                       player: actor,
@@ -11445,7 +13451,7 @@ export function buildThreePhaseMatchBroadcast(params: {
               secondaryPlayerName: entry.secondaryPlayerName,
               isCardType: 'YELLOW',
               badge: 'KARTU KUNING',
-              headline: `Kartu Kuning untuk ${actor} (${team.shortName})`,
+              headline: `Kartu Kuning untuk ${actor} (${team.name})`,
               baseCommentary,
               isHighlight: Boolean(
                 entry.suspendedNextWeek || rivalryImpact.isHighCardWarzone
@@ -11469,12 +13475,12 @@ export function buildThreePhaseMatchBroadcast(params: {
             subReason: entry.subReason,
             badge: isFirstHalf ? 'BABAK 1' : 'PERGANTIAN',
             headline: isFirstHalf
-              ? `Pergantian Cepat ${team.shortName}: ${actor} Masuk`
-              : `Penyegaran ${team.shortName}: ${actor} Gantikan ${outName}`,
+              ? `Pergantian Cepat ${team.name}: ${actor} Masuk`
+              : `Penyegaran ${team.name}: ${actor} Gantikan ${outName}`,
             baseCommentary: isFirstHalf
               ? `Keputusan berani di tepi lapangan! Pelatih menarik ${outName} yang tampak kesulitan menjaga napas di babak pertama dan memasukkan tenaga segar ${actor}.`
               : entry.subReason === 'INJURY'
-                ? `Pergantian terpaksa dilakukan kubu ${team.shortName} — ${actor} segera mengambil tempat ${outName} yang tak bisa melanjutkan pertandingan.`
+                ? `Pergantian terpaksa dilakukan kubu ${team.name} — ${actor} segera mengambil tempat ${outName} yang tak bisa melanjutkan pertandingan.`
                 : entry.subReason === 'FATIGUE'
                   ? `Kaki-kaki segar diturunkan! ${actor} masuk menggantikan ${outName} demi menjaga intensitas hingga peluit panjang.`
                   : `Sentuhan taktis dari bangku cadangan saat ${actor} masuk mengisi peran ${outName}.`,
@@ -11496,7 +13502,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             playerId: entry.primaryPlayerId,
             playerName: actor,
             badge: meta.badge,
-            headline: `${meta.headlinePrefix} ${team.shortName}: ${actor}`,
+            headline: `${meta.headlinePrefix} ${team.name}: ${actor}`,
             baseCommentary: pickUniqueIconicCommentary({
               category: entry.eventType,
               vars: {
@@ -11548,12 +13554,12 @@ export function buildThreePhaseMatchBroadcast(params: {
         continue;
       }
       const isHomeEv = ev.teamId === home.id;
-      const teamShort = isHomeEv ? home.shortName : away.shortName;
-      const oppShort = isHomeEv ? away.shortName : home.shortName;
+      const teamLabel = isHomeEv ? home.name : away.name;
+      const oppLabel = isHomeEv ? away.name : home.name;
       const rep = ev.injuryReport;
       const cause =
         ev.injurySource === 'OPPONENT_FOUL'
-          ? `usai berbenturan keras dengan pemain ${oppShort}`
+          ? `usai berbenturan keras dengan pemain ${oppLabel}`
           : 'akibat ketegangan otot di tengah tempo tinggi pertandingan';
       rawItems.push({
         minute: ev.minute,
@@ -11563,10 +13569,10 @@ export function buildThreePhaseMatchBroadcast(params: {
         playerId: ev.playerId,
         playerName: ev.playerName,
         badge: 'CEDERA',
-        headline: `Momen Cemas: ${ev.playerName} (${teamShort}) Terkapar`,
+        headline: `Momen Cemas: ${ev.playerName} (${teamLabel}) Terkapar`,
         baseCommentary: rep
           ? `${ev.minute}' — ${rep.commentaryNote} (${rep.diagnosisLabel}; estimasi absen ${rep.matchesOut} laga).`
-          : `Tim medis bergegas masuk ke lapangan! ${ev.playerName} (${teamShort}) mengalami cedera ${cause} dan terancam menepi sekitar ${ev.injuryWeeks ?? 1} laga.`,
+          : `Tim medis bergegas masuk ke lapangan! ${ev.playerName} (${teamLabel}) mengalami cedera ${cause} dan terancam menepi sekitar ${ev.injuryWeeks ?? 1} laga.`,
         isHighlight: true,
       });
     }
@@ -11589,12 +13595,13 @@ export function buildThreePhaseMatchBroadcast(params: {
       (prevHome < prevAway && goalTrackHome > goalTrackAway) ||
       (prevAway < prevHome && goalTrackAway > goalTrackHome);
 
-    const teamShort = isHomeScoring ? home.shortName : away.shortName;
+    const teamShort = isHomeScoring ? home.name : away.name;
     const teamName = isHomeScoring ? home.name : away.name;
     const oppName = isHomeScoring ? away.name : home.name;
-    const oppShort = isHomeScoring ? away.shortName : home.shortName;
-    const oppKeeper = isHomeScoring ? awayKeeperName : homeKeeperName;
-    const oppDefender = isHomeScoring ? awayDefenderName : homeDefenderName;
+    const oppShort = isHomeScoring ? away.name : home.name;
+    const oppSideForGoal: 'HOME' | 'AWAY' = isHomeScoring ? 'AWAY' : 'HOME';
+    const oppKeeper = getActiveKeeperNameAtMinute(oppSideForGoal, g.minute);
+    const oppDefender = getActiveDefenderNameAtMinute(oppSideForGoal, g.minute);
 
     const badge = g.isOwnGoal
       ? 'BUNUH DIRI'
@@ -11684,8 +13691,8 @@ export function buildThreePhaseMatchBroadcast(params: {
     ) {
       continue;
     }
-    const teamShort = me.teamId === home.id ? home.shortName : away.shortName;
-    const oppShort = me.teamId === home.id ? away.shortName : home.shortName;
+    const teamShort = me.teamId === home.id ? home.name : away.name;
+    const oppShort = me.teamId === home.id ? away.name : home.name;
     const actor = me.playerName ?? 'pemain';
     const oppActor = me.opponentPlayerName ?? `pemain ${oppShort}`;
 
@@ -11727,11 +13734,13 @@ export function buildThreePhaseMatchBroadcast(params: {
                     : 6;
 
     const isHomeTeam = me.teamId === home.id;
+    const teamSideKey: 'HOME' | 'AWAY' = isHomeTeam ? 'HOME' : 'AWAY';
+    const oppSideKey: 'HOME' | 'AWAY' = isHomeTeam ? 'AWAY' : 'HOME';
     const teamName = isHomeTeam ? home.name : away.name;
     const oppName = isHomeTeam ? away.name : home.name;
-    const teamKeeper = isHomeTeam ? homeKeeperName : awayKeeperName;
-    const oppKeeper = isHomeTeam ? awayKeeperName : homeKeeperName;
-    const teamDefender = isHomeTeam ? homeDefenderName : awayDefenderName;
+    const teamKeeper = getActiveKeeperNameAtMinute(teamSideKey, me.minute);
+    const oppKeeper = getActiveKeeperNameAtMinute(oppSideKey, me.minute);
+    const teamDefender = getActiveDefenderNameAtMinute(teamSideKey, me.minute);
 
     let baseCommentary = me.narrative;
     if (me.type === 'PITCH_BRAWL') {
@@ -11877,9 +13886,9 @@ export function buildThreePhaseMatchBroadcast(params: {
 
   for (const ev of events) {
     const isHomeEv = ev.teamId === home.id;
-    const teamShort = isHomeEv ? home.shortName : away.shortName;
+    const teamShort = isHomeEv ? home.name : away.name;
     const teamName = isHomeEv ? home.name : away.name;
-    const oppShort = isHomeEv ? away.shortName : home.shortName;
+    const oppShort = isHomeEv ? away.name : home.name;
     const oppName = isHomeEv ? away.name : home.name;
     if (ev.type === 'RED_CARD') {
       if (ev.isSecondYellow) {
@@ -11964,7 +13973,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   }
 
   for (const sub of substitutions) {
-    const teamShort = sub.teamId === home.id ? home.shortName : away.shortName;
+    const teamShort = sub.teamId === home.id ? home.name : away.name;
     const isFirstHalf = sub.reason === 'EARLY_FATIGUE';
     const badge = isFirstHalf ? 'BABAK 1' : 'PERGANTIAN';
     const headline = isFirstHalf
@@ -12129,7 +14138,7 @@ export function buildThreePhaseMatchBroadcast(params: {
     const opp = useHome ? away : home;
     const activeSlots = getActiveSlotsAtMinute(team.id, m);
     const chosenSlot = resolveActivePlayerForCommentaryCategory(cat, activeSlots);
-    const playerName = chosenSlot?.player.name ?? `Pemain ${team.shortName}`;
+    const playerName = chosenSlot?.player.name ?? `Pemain ${team.name}`;
     const meta = positionalMeta[cat];
 
     rawItems.push({
@@ -12140,7 +14149,7 @@ export function buildThreePhaseMatchBroadcast(params: {
       playerId: chosenSlot?.player.id,
       playerName,
       badge: meta.badge,
-      headline: `${meta.headlinePrefix} ${team.shortName}: ${playerName}`,
+      headline: `${meta.headlinePrefix} ${team.name}: ${playerName}`,
       baseCommentary: pickUniqueIconicCommentary({
         category: cat,
         vars: {
@@ -12195,8 +14204,8 @@ export function buildThreePhaseMatchBroadcast(params: {
         .sort((a, b) => b.baseOvr - a.baseOvr)[0];
       if (highOvrBench) {
         return {
-          headline: `Rotasi Skuad ${team.shortName}: ${highOvrBench.name} di Bangku Cadangan`,
-          commentary: `Salah satu cerita menarik dari susunan pemain malam ini: ${highOvrBench.name} (OVR ${highOvrBench.baseOvr}) disimpan di bangku cadangan ${team.name} sebagai opsi pemecah kebuntuan, sementara lini ${team.shortName} tampil dengan energi berbeda.`,
+          headline: `Rotasi Skuad ${team.name}: ${highOvrBench.name} di Bangku Cadangan`,
+          commentary: `Salah satu cerita menarik dari susunan pemain malam ini: ${highOvrBench.name} (OVR ${highOvrBench.baseOvr}) disimpan di bangku cadangan ${team.name} sebagai opsi pemecah kebuntuan, sementara lini serang ${team.name} tampil dengan energi berbeda.`,
         };
       }
       const youngStarter = pool
@@ -12204,7 +14213,7 @@ export function buildThreePhaseMatchBroadcast(params: {
         .sort((a, b) => a.player.age - b.player.age)[0];
       if (youngStarter) {
         return {
-          headline: `Kepercayaan Penuh pada Pemain Muda ${team.shortName}`,
+          headline: `Kepercayaan Penuh pada Pemain Muda ${team.name}`,
           commentary: `Pelatih ${team.coach.name} memberi panggung sejak menit awal kepada ${youngStarter.player.name} (${youngStarter.player.age} tahun). Sejauh ini pergerakannya terlihat tenang dan disiplin menjaga struktur tim.`,
           playerId: youngStarter.player.id,
           playerName: youngStarter.player.name,
@@ -12252,12 +14261,12 @@ export function buildThreePhaseMatchBroadcast(params: {
 
     // 4. Fallback using active player from pool
     const picked = pool[Math.floor(Math.random() * Math.max(1, pool.length))];
-    const pickedName = picked?.player.name ?? `pemain ${team.shortName}`;
+    const pickedName = picked?.player.name ?? `pemain ${team.name}`;
     const ctx = getPlayerCtx(picked?.player.id);
     const ratingStr =
       ctx && ctx.seasonAppearances > 0 ? ctx.seasonAvgRating.toFixed(2) : '6.80';
     return {
-      headline: `Disiplin Kolektif ${team.shortName}`,
+      headline: `Disiplin Kolektif ${team.name}`,
       commentary: pickUniqueIconicCommentary({
         category: 'LINEUP_FORM_CONTEXT',
         vars: {
@@ -12350,7 +14359,7 @@ export function buildThreePhaseMatchBroadcast(params: {
       const activePick = (
         activeOutfield.length > 0 ? activeOutfield : activeAtM
       )[i % Math.max(1, activeOutfield.length > 0 ? activeOutfield.length : activeAtM.length)];
-      const activePlayerName = activePick?.player.name ?? `pemain ${team.shortName}`;
+      const activePlayerName = activePick?.player.name ?? `pemain ${team.name}`;
 
       if (isBoringStalemate && i % 3 === 1) {
         rawItems.push({
@@ -12519,7 +14528,7 @@ export function buildThreePhaseMatchBroadcast(params: {
         badge: shift.detailBadge ?? 'PERUBAHAN TAKTIK',
         headline:
           shift.headline ??
-          `Perubahan Skema ${shiftTeam.shortName}: ${shift.newFormation ?? shiftTeam.formation.id}`,
+          `Perubahan Skema ${shiftTeam.name}: ${shift.newFormation ?? shiftTeam.formation.id}`,
         baseCommentary:
           shift.narrative ??
           `Staf pelatih ${shiftTeam.name} mengubah susunan menjadi ${shift.newFormation ?? shiftTeam.formation.id} dengan gaya ${shift.newPhilosophy ?? shiftTeam.strategy.name}.`,
@@ -12635,7 +14644,7 @@ export function buildThreePhaseMatchBroadcast(params: {
             'pemain pengganti';
           subbedInFollowUpDone.add(subId);
           contextAddons.push(
-            `Baru ${delta} menit masuk menggantikan ${info.replacedName}, ${subName} langsung memberi energi baru dalam pergerakan ${teamObj.shortName}.`
+            `Baru ${delta} menit masuk menggantikan ${info.replacedName}, ${subName} langsung memberi energi baru dalam pergerakan ${teamObj.name}.`
           );
           break;
         }
@@ -12662,13 +14671,13 @@ export function buildThreePhaseMatchBroadcast(params: {
         threadFollowUpDoneMinutes.add(thread.minute);
         contextAddons.push(
           thread.type === 'WOODWORK'
-            ? `Lolos dari ancaman setelah bola membentur tiang tadi, ${threadOpp.shortName} kini merapatkan barisan belakang mereka.`
-            : `Kegagalan peluang emas ${thread.playerName ?? 'penyerang'} tadi tampaknya membuat tempo ${threadTeam.shortName} sedikit terburu-buru.`
+            ? `Lolos dari ancaman setelah bola membentur tiang tadi, ${threadOpp.name} kini merapatkan barisan belakang mereka.`
+            : `Kegagalan peluang emas ${thread.playerName ?? 'penyerang'} tadi tampaknya membuat tempo ${threadTeam.name} sedikit terburu-buru.`
         );
       } else if (thread.type === 'GOAL' && gap >= 2 && gap <= 4) {
         threadFollowUpDoneMinutes.add(thread.minute);
         contextAddons.push(
-          `Di pinggir lapangan, ${threadOpp.coach.name} langsung memberi isyarat penyesuaian posisi kepada anak asuhnya menyusul gol ${threadTeam.shortName} baru-baru ini.`
+          `Di pinggir lapangan, ${threadOpp.coach.name} langsung memberi isyarat penyesuaian posisi kepada anak asuhnya menyusul gol ${threadTeam.name} baru-baru ini.`
         );
       } else if (thread.type === 'BLUNDER' && gap >= 1 && gap <= 6) {
         if (!thread.playerName || !sentOffPlayerNames.has(thread.playerName)) {
@@ -12687,7 +14696,7 @@ export function buildThreePhaseMatchBroadcast(params: {
         runningAway += 1;
       }
       contextAddons.push(
-        `Papan skor di menit ke-${it.minute} kini menunjukkan ${home.shortName} ${runningHome}-${runningAway} ${away.shortName}!`
+        `Papan skor di menit ke-${it.minute} kini menunjukkan ${home.name} ${runningHome}-${runningAway} ${away.name}!`
       );
       if (sentOffTeamIds.size > 0) {
         const disadvantagedId =
@@ -13129,13 +15138,13 @@ export function buildThreePhaseMatchBroadcast(params: {
       : runningHome === runningAway
         ? `Turun Minum: Duel Sengit Berakhir Imbang ${runningHome}-${runningAway}`
         : runningHome > runningAway
-          ? `Turun Minum: ${home.shortName} Unggul Sementara ${runningHome}-${runningAway}`
-          : `Turun Minum: ${away.shortName} Memimpin Kejutan ${runningHome}-${runningAway}`;
+          ? `Turun Minum: ${home.name} Unggul Sementara ${runningHome}-${runningAway}`
+          : `Turun Minum: ${away.name} Memimpin Kejutan ${runningHome}-${runningAway}`;
 
   const htCommentary =
     htGoalsCount === 0
       ? `Babak pertama tuntas tanpa gol di ${stadium}. Meski papan skor masih 0-0, kedua tim sudah menciptakan ${htChancesCount} momen berbahaya${htCardsCount > 0 ? ` dan duel panas yang membuahkan ${htCardsCount} kartu` : ''}${htSubsCount > 0 ? ` serta ${htSubsCount} pergantian cepat di babak pertama` : ''}.${sentOffTeamIds.size > 0 ? ' Bermain dengan ketimpangan jumlah pemain dipastikan membuat babak kedua berlangsung jauh lebih terbuka.' : ''}`
-      : `Paruh pertama yang penuh drama resmi berakhir dengan kedudukan ${home.shortName} ${runningHome}-${runningAway} ${away.shortName}. Tercatat ${htGoalsCount} gol tercipta disertai ${htChancesCount} peluang atau aksi kiper krusial${htCardsCount > 0 ? ` dan ${htCardsCount} kartu dari wasit` : ''}. Babak kedua dipastikan makin membara!`;
+      : `Paruh pertama yang penuh drama resmi berakhir dengan kedudukan ${home.name} ${runningHome}-${runningAway} ${away.name}. Tercatat ${htGoalsCount} gol tercipta disertai ${htChancesCount} peluang atau aksi kiper krusial${htCardsCount > 0 ? ` dan ${htCardsCount} kartu dari wasit` : ''}. Babak kedua dipastikan makin membara!`;
 
   liveEntries.push({
     id: `evt_45_${liveEntries.length}_HALFTIME`,
@@ -13161,7 +15170,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   const fullTimeMinute = Math.max(94, lastEventMin);
   const fullTimeHeadline =
     outcome === 'DRAW'
-      ? `Peluit Panjang! Skor Akhir Imbang ${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName}`
+      ? `Peluit Panjang! Skor Akhir Imbang ${home.name} ${homeGoals}-${awayGoals} ${away.name}`
       : `Peluit Panjang! ${winner?.name} Menang ${homeGoals}-${awayGoals} Atas ${loser?.name}`;
 
   const isRevengeCompletedFt =
@@ -13239,7 +15248,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   if (pitchBrawl) {
     uniqueAngleBadge = 'KEKACAUAN DERBI';
     mediaHeadlines.push(
-      `Kekacauan di ${rivalry.rivalryName}! Keributan Antar Pemain Picu Kartu Merah dalam Laga ${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName}`
+      `Kekacauan di ${rivalry.rivalryName}! Keributan Antar Pemain Picu Kartu Merah dalam Laga ${home.name} ${homeGoals}-${awayGoals} ${away.name}`
     );
     mediaHeadlines.push(
       pitchBrawl.doubleRed
@@ -13249,7 +15258,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   } else if (blunder && blunder.resultedInGoal) {
     uniqueAngleBadge = 'BLUNDER FATAL';
     mediaHeadlines.push(
-      `Mimpi Buruk ${blunder.playerName}! Blunder Fatal di Menit ${blunder.minute}' Tentukan Hasil ${home.shortName} vs ${away.shortName}`
+      `Mimpi Buruk ${blunder.playerName}! Blunder Fatal di Menit ${blunder.minute}' Tentukan Hasil ${home.name} vs ${away.name}`
     );
     mediaHeadlines.push(
       `Tekanan & Kesalahan Sendiri Jadi Pembeda Tajam di ${stadium}`
@@ -13258,7 +15267,7 @@ export function buildThreePhaseMatchBroadcast(params: {
     uniqueAngleBadge = 'SEJARAH BARU';
     mediaHeadlines.push(headToHead.allTimeMilestoneNote);
     mediaHeadlines.push(
-      `Rekor Lintas Musim Resmi Berubah Usai Skor ${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName}`
+      `Rekor Lintas Musim Resmi Berubah Usai Skor ${home.name} ${homeGoals}-${awayGoals} ${away.name}`
     );
   } else if (totalDefActions >= 5 || totalSweeperRushes >= 2) {
     uniqueAngleBadge = 'TEMBOK PERTAHANAN';
@@ -13303,7 +15312,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   const candidateSubHeadlines = [
     secondHook?.headline,
     topHook && topHook.headline !== defaultHeadline ? topHook.headline : undefined,
-    `Bintang Laga: ${motmName} (${motmRating.toFixed(1)}) Pimpin Duel ${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName}`,
+    `Bintang Laga: ${motmName} (${motmRating.toFixed(1)}) Pimpin Duel ${home.name} ${homeGoals}-${awayGoals} ${away.name}`,
     `Catatan Statistik: ${matchStats.home.possession}%-${matchStats.away.possession}% Penguasaan · ${matchStats.home.fouls + matchStats.away.fouls} Pelanggaran · ${matchStats.home.yellowCards + matchStats.away.yellowCards} Kartu Kuning`,
   ].filter((s): s is string => Boolean(s));
 
@@ -13317,8 +15326,8 @@ export function buildThreePhaseMatchBroadcast(params: {
   const newspaperHeadline = mediaHeadlines[0];
 
   const subHeadline = secondHook
-    ? `${secondHook.summary} (${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName} · Penguasaan ${matchStats.home.possession}%–${matchStats.away.possession}% · Bintang Laga: ${motmName} ${motmRating.toFixed(1)})`
-    : `${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName} di ${stadium} · Penguasaan ${matchStats.home.possession}%–${matchStats.away.possession}%, Tembakan ${matchStats.home.shots}–${matchStats.away.shots}, Penyelamatan ${matchStats.home.saves}–${matchStats.away.saves} · Bintang Laga: ${motmName} (${motmRating.toFixed(1)}).`;
+    ? `${secondHook.summary} (${home.name} ${homeGoals}-${awayGoals} ${away.name} · Penguasaan ${matchStats.home.possession}%–${matchStats.away.possession}% · Bintang Laga: ${motmName} ${motmRating.toFixed(1)})`
+    : `${home.name} ${homeGoals}-${awayGoals} ${away.name} di ${stadium} · Penguasaan ${matchStats.home.possession}%–${matchStats.away.possession}%, Tembakan ${matchStats.home.shots}–${matchStats.away.shots}, Penyelamatan ${matchStats.home.saves}–${matchStats.away.saves} · Bintang Laga: ${motmName} (${motmRating.toFixed(1)}).`;
 
   const leadParagraph = topHook
     ? `${topHook.summary} ${editorial.opening}`
@@ -13328,7 +15337,7 @@ export function buildThreePhaseMatchBroadcast(params: {
     ? `Tak hanya itu, cerita lain yang turut menentukan jalannya pertandingan datang dari babak ${secondHook.headlineTag.toLowerCase()}: ${secondHook.summary}${spotlightHooks[2] ? ` Sementara itu, catatan penting ketiga datang dari sorotan ${spotlightHooks[2].headlineTag.toLowerCase()} — ${spotlightHooks[2].summary}` : ''}`
     : editorial.turningPoint;
 
-  const statsBodyParagraph = `Di atas kertas statistik, ${home.shortName} mencatat ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran) dan ${matchStats.home.saves} penyelamatan kiper, sementara ${away.shortName} membalas lewat ${matchStats.away.shots} percobaan (${matchStats.away.shotsOnTarget} mengarah ke gawang) serta ${matchStats.away.saves} tepisan. Intensitas fisik laga turut tercermin dari ${matchStats.home.fouls}–${matchStats.away.fouls} pelanggaran, ${matchStats.home.yellowCards + matchStats.away.yellowCards} kartu kuning, ${matchStats.home.redCards + matchStats.away.redCards} kartu merah, dan ${substitutions.length} pergantian pemain.`;
+  const statsBodyParagraph = `Di atas kertas statistik, ${home.name} mencatat ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran) dan ${matchStats.home.saves} penyelamatan kiper, sementara ${away.name} membalas lewat ${matchStats.away.shots} percobaan (${matchStats.away.shotsOnTarget} mengarah ke gawang) serta ${matchStats.away.saves} tepisan. Intensitas fisik laga turut tercermin dari ${matchStats.home.fouls}–${matchStats.away.fouls} pelanggaran, ${matchStats.home.yellowCards + matchStats.away.yellowCards} kartu kuning, ${matchStats.home.redCards + matchStats.away.redCards} kartu merah, dan ${substitutions.length} pergantian pemain.`;
 
   const bodyParagraphs: string[] = [
     hookBodyParagraph,
@@ -13451,24 +15460,24 @@ function generateVariedMatchNarrative(
     headline =
       outcome === 'DRAW'
         ? `${rivalry.rivalryName} Memanas! ${home.name} dan ${away.name} Imbang ${homeGoals}-${awayGoals}`
-        : `${rivalry.rivalryName} Milik ${winner?.name}! ${home.shortName} ${homeGoals}-${awayGoals} ${away.shortName}`;
+        : `${rivalry.rivalryName} Milik ${winner?.name}! ${home.name} ${homeGoals}-${awayGoals} ${away.name}`;
   } else if (outcome === 'DRAW') {
     if (homeGoals === 0) {
       headline = pickRandom([
         `Pertahanan Baja! ${home.name} dan ${away.name} Berbagi Angka Tanpa Gol`,
-        `Buntu di Depan Gawang, Duel ${home.shortName} vs ${away.shortName} Berakhir Kacamata`,
+        `Buntu di Depan Gawang, Duel ${home.name} vs ${away.name} Berakhir Kacamata`,
         `Disiplin Lini Belakang Redam Semua Peluang ${home.name} dan ${away.name}`,
       ]);
     } else if (homeGoals >= 3) {
       headline = pickRandom([
         `Hujan Gol! Drama ${homeGoals}-${awayGoals} Warnai Duel Sengit ${home.name} Kontra ${away.name}`,
-        `Adu Serang Terbuka Tanpa Henti, ${home.shortName} dan ${away.shortName} Imbang ${homeGoals}-${awayGoals}`,
+        `Adu Serang Terbuka Tanpa Henti, ${home.name} dan ${away.name} Imbang ${homeGoals}-${awayGoals}`,
       ]);
     } else {
       headline = pickRandom([
         `Sama Kuat! ${home.name} dan ${away.name} Harus Puas Bermain Imbang ${homeGoals}-${awayGoals}`,
         `Duel Berimbang di Lapangan Tengah Berakhir ${homeGoals}-${awayGoals}`,
-        `Poin Terbagi Adil Usai Pertarungan Ketat ${home.shortName} Melawan ${away.shortName}`,
+        `Poin Terbagi Adil Usai Pertarungan Ketat ${home.name} Melawan ${away.name}`,
       ]);
     }
   } else if (winner && loser) {
@@ -13478,7 +15487,7 @@ function generateVariedMatchNarrative(
     if (winnerPoss <= 41) {
       headline = pickRandom([
         `Serangan Balik Mematikan! ${winner.name} Tumbangkan ${loser.name} ${homeGoals}-${awayGoals} Meski Kalah Penguasaan Bola`,
-        `Efisiensi Tingkat Tinggi: ${winner.shortName} Curi Kemenangan ${homeGoals}-${awayGoals} dengan ${winnerPoss}% Penguasaan Bola`,
+        `Efisiensi Tingkat Tinggi: ${winner.name} Curi Kemenangan ${homeGoals}-${awayGoals} dengan ${winnerPoss}% Penguasaan Bola`,
       ]);
     } else if (goalDiff >= 3) {
       headline = pickRandom([
@@ -13493,12 +15502,12 @@ function generateVariedMatchNarrative(
     } else if (supporterImpact.effectiveMatchdayAtmosphere >= 92) {
       headline = pickRandom([
         `Gemuruh ${supporterImpact.homeProfile.stadiumName}! ${home.name} Tumbangkan ${away.name} ${homeGoals}-${awayGoals}`,
-        `Didorong Fanatisme ${supporterImpact.homeProfile.ultrasGroup}, ${home.shortName} Taklukkan ${away.shortName} ${homeGoals}-${awayGoals}`,
+        `Didorong Fanatisme ${supporterImpact.homeProfile.ultrasGroup}, ${home.name} Taklukkan ${away.name} ${homeGoals}-${awayGoals}`,
       ]);
     } else {
       headline = pickRandom([
         `${home.name} Amankan Tiga Poin Berharga Usai Tekuk ${away.name} ${homeGoals}-${awayGoals}`,
-        `Kemenangan Tipis Nan Krusial Diraih ${home.shortName} Atas ${away.shortName}`,
+        `Kemenangan Tipis Nan Krusial Diraih ${home.name} Atas ${away.name}`,
       ]);
     }
   }
@@ -13514,7 +15523,7 @@ function generateVariedMatchNarrative(
   const dominantTeamName = topZone.delta >= 0 ? home.name : away.name;
   const zoneDesc = zoneLabelMap[topZone.zoneName];
 
-  const summary = `${supporterAtmosphere.preMatch} ${home.shortName} mencatatkan ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran), sementara ${away.shortName} membalas lewat ${matchStats.away.shots} tembakan (${matchStats.away.shotsOnTarget} tepat sasaran) di laga yang dikuasai ${dominantTeamName} pada ${zoneDesc}. ${supporterAtmosphere.postMatch} ⭐ Man of the Match: ${motmName} (${motmRating.toFixed(1)}).`;
+  const summary = `${supporterAtmosphere.preMatch} ${home.name} mencatatkan ${matchStats.home.possession}% penguasaan bola dengan ${matchStats.home.shots} tembakan (${matchStats.home.shotsOnTarget} tepat sasaran), sementara ${away.name} membalas lewat ${matchStats.away.shots} tembakan (${matchStats.away.shotsOnTarget} tepat sasaran) di laga yang dikuasai ${dominantTeamName} pada ${zoneDesc}. ${supporterAtmosphere.postMatch} ⭐ Man of the Match: ${motmName} (${motmRating.toFixed(1)}).`;
 
   let tacticalNote = '';
   if (interferenceCosine > 0.25) {
@@ -14174,7 +16183,7 @@ export function evaluateCoachMidMatchAdaptation(params: {
   const minute =
     interval === '46-70' ? 46 : 64 + Math.floor(rng() * 11); // 64 - 74'
 
-  const teamShort = club.shortName ?? club.name;
+  const teamShort = club.name;
   const formLabel = formatFormationDisplay(chosenFormation);
   const prevFormLabel = formatFormationDisplay(currentFormation);
   const coachName = club.coach.name;
@@ -14561,6 +16570,191 @@ export function simulateQuantumMatch(
     ...homeSubFlow.substitutions,
     ...awaySubFlow.substitutions,
   ].sort((a, b) => a.minute - b.minute);
+
+  // --- INISIALISASI 90-MINUTE ACTIVE SQUAD TRACKER & SINKRONISASI KIPER DARURAT ---
+  const homeTeamCtx = buildMatchTeamContextFromEvaluated(home, homeEvaluatedXI);
+  const awayTeamCtx = buildMatchTeamContextFromEvaluated(away, awayEvaluatedXI);
+
+  const applyCardOnTeamContext = (params: {
+    club: ClubSetup;
+    ctx: MatchTeamContext;
+    allParticipants: EvaluatedPlayerSlot[];
+    ev: DisciplineInjuryEvent;
+  }) => {
+    const { club, ctx, allParticipants, ev } = params;
+    const benchDynasty = (club.bench ?? []).map((p) =>
+      toDynastyPlayerEntityFromEnginePlayer(p)
+    );
+    const cardRes = recordCardOnActivePlayer({
+      context: ctx,
+      minute: ev.minute,
+      playerId: ev.playerId,
+      cardType:
+        ev.type === 'RED_CARD'
+          ? ev.isSecondYellow
+            ? 'SECOND_YELLOW'
+            : 'RED'
+          : 'YELLOW',
+      benchCandidates: benchDynasty,
+    });
+
+    if (cardRes.isSentOff && ev.type === 'YELLOW_CARD') {
+      ev.type = 'RED_CARD';
+      ev.isSecondYellow = true;
+      ev.suspendedNextWeek = true;
+      const slot = allParticipants.find((s) => s.player.id === ev.playerId);
+      if (slot) slot.exitedMinute = Math.min(slot.exitedMinute, ev.minute);
+    }
+
+    if (cardRes.emergencyGkSub) {
+      const { outOutfieldId, outOutfieldName, gkInId, gkInName } =
+        cardRes.emergencyGkSub;
+      const outSlot = allParticipants.find((s) => s.player.id === outOutfieldId);
+      const gkPlayer = (club.bench ?? []).find((p) => p.id === gkInId);
+      if (outSlot && gkPlayer) {
+        outSlot.exitedMinute = ev.minute;
+        const gkTargetSlot: EvaluatedPlayerSlot = {
+          ...outSlot,
+          assignedPos: 'GK',
+          zone: 'GK',
+          slotIndex: 0,
+        };
+        const emergencySlot = createSubEvaluatedSlot({
+          club,
+          starterSlot: gkTargetSlot,
+          replacement: gkPlayer,
+          enteredMinute: ev.minute,
+          captainId: club.captainId,
+          viceCaptainId: club.viceCaptainId,
+        });
+        allParticipants.push(emergencySlot);
+        const newSub: MatchSubstitutionEvent = {
+          minute: ev.minute,
+          teamId: club.id,
+          playerOutId: outOutfieldId,
+          playerOutName: outOutfieldName,
+          playerOutPos: outSlot.assignedPos,
+          playerInId: gkInId,
+          playerInName: gkInName,
+          playerInPos: 'GK',
+          reason: 'TACTICAL',
+        };
+        substitutions.push(newSub);
+        substitutions.sort((a, b) => a.minute - b.minute);
+      }
+    } else if (cardRes.actingGoalkeeper && cardRes.isSentOff) {
+      const promotedSlot = allParticipants.find(
+        (s) => s.player.id === cardRes.actingGoalkeeper?.player.id
+      );
+      if (promotedSlot) {
+        promotedSlot.assignedPos = 'GK';
+        promotedSlot.zone = 'GK';
+      }
+    }
+  };
+
+  const syncContextTimelineChronologically = (
+    club: ClubSetup,
+    ctx: MatchTeamContext,
+    allParticipants: EvaluatedPlayerSlot[],
+    teamSubs: MatchSubstitutionEvent[],
+    teamEvents: DisciplineInjuryEvent[]
+  ) => {
+    const timelineOps: Array<
+      | { minute: number; kind: 'SUB'; sub: MatchSubstitutionEvent }
+      | { minute: number; kind: 'CARD_OR_INJURY'; ev: DisciplineInjuryEvent }
+    > = [
+      ...teamSubs.map((sub) => ({ minute: sub.minute, kind: 'SUB' as const, sub })),
+      ...teamEvents
+        .filter(
+          (e) =>
+            e.type === 'YELLOW_CARD' ||
+            e.type === 'RED_CARD' ||
+            e.type === 'INJURY'
+        )
+        .map((ev) => ({ minute: ev.minute, kind: 'CARD_OR_INJURY' as const, ev })),
+    ].sort((a, b) => a.minute - b.minute);
+
+    const benchDynasty = (club.bench ?? []).map((p) =>
+      toDynastyPlayerEntityFromEnginePlayer(p)
+    );
+    const orphanedEvents = new Set<DisciplineInjuryEvent>();
+
+    for (const op of timelineOps) {
+      if (op.kind === 'SUB') {
+        const subSlot = allParticipants.find((p) => p.player.id === op.sub.playerInId);
+        const inEntity = subSlot
+          ? toDynastyPlayerEntityFromEnginePlayer(subSlot.player)
+          : benchDynasty.find((b) => b.id === op.sub.playerInId);
+        if (inEntity) {
+          executeControlledSubstitution({
+            context: ctx,
+            minute: op.sub.minute,
+            outPlayerId: op.sub.playerOutId,
+            inPlayer: inEntity,
+            assignedPositionOverride: op.sub.playerInPos as TacticalPosition,
+          });
+        }
+      } else {
+        const activeAtMin = getActivePitchPlayersAtMinute(ctx, op.ev.minute);
+        const activeIds = new Set(activeAtMin.map((p) => p.player.id));
+        if (!activeIds.has(op.ev.playerId)) {
+          const fallbackCandidates = activeAtMin.filter(
+            (p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK'
+          );
+          const fallbackPool =
+            fallbackCandidates.length > 0 ? fallbackCandidates : activeAtMin;
+          const replacementTarget =
+            fallbackPool[Math.floor(Math.random() * Math.max(1, fallbackPool.length))];
+          if (!replacementTarget) {
+            orphanedEvents.add(op.ev);
+            continue;
+          }
+          op.ev.playerId = replacementTarget.player.id;
+          op.ev.playerName = replacementTarget.player.name;
+          if (op.ev.type === 'RED_CARD') {
+            const slot = allParticipants.find(
+              (s) => s.player.id === replacementTarget.player.id
+            );
+            if (slot) slot.exitedMinute = Math.min(slot.exitedMinute, op.ev.minute);
+          }
+        }
+
+        if (op.ev.type === 'YELLOW_CARD' || op.ev.type === 'RED_CARD') {
+          applyCardOnTeamContext({
+            club,
+            ctx,
+            allParticipants,
+            ev: op.ev,
+          });
+        }
+      }
+    }
+
+    if (orphanedEvents.size > 0) {
+      for (let i = teamEvents.length - 1; i >= 0; i--) {
+        if (orphanedEvents.has(teamEvents[i])) teamEvents.splice(i, 1);
+      }
+      for (let i = events.length - 1; i >= 0; i--) {
+        if (orphanedEvents.has(events[i])) events.splice(i, 1);
+      }
+    }
+  };
+
+  syncContextTimelineChronologically(
+    home,
+    homeTeamCtx,
+    homeSubFlow.allParticipants,
+    homeSubFlow.substitutions,
+    homeEvents
+  );
+  syncContextTimelineChronologically(
+    away,
+    awayTeamCtx,
+    awaySubFlow.allParticipants,
+    awaySubFlow.substitutions,
+    awayEvents
+  );
 
   const causalFlow = computeCausalMatchFlow({
     home,
@@ -15381,6 +17575,8 @@ export function simulateQuantumMatch(
       desc.isHome ? awaySubFlow.allParticipants : homeSubFlow.allParticipants,
       desc.minute
     );
+    const scoringCtx = desc.isHome ? homeTeamCtx : awayTeamCtx;
+    const defendingCtx = desc.isHome ? awayTeamCtx : homeTeamCtx;
 
     let isPenalty = false;
     const isOwnGoal = desc.isOwnGoal;
@@ -15401,6 +17597,7 @@ export function simulateQuantumMatch(
     let assistSlot: EvaluatedPlayerSlot | null = null;
     let concedingDefenderSlot: EvaluatedPlayerSlot | null = null;
 
+    let suggestedGoalType: GoalProcessType | undefined;
     if (isOwnGoal) {
       scorerSlot = selectOwnGoalUnfortunateDefender(activeDefendingXI);
       assistSlot = null;
@@ -15417,20 +17614,89 @@ export function simulateQuantumMatch(
           scoringClub.strategy.quantumParams.fermiTemp
         );
       }
+      // Validasi silang via 90-Minute Active Squad Tracker agar bebas self-assist & konsisten
+      const penActors = resolveMatchEventActors({
+        attackingContext: scoringCtx,
+        defendingContext: defendingCtx,
+        minute: desc.minute,
+        actionCategory: 'PENALTY_GOAL',
+        preferredPrimaryId: scorerSlot.player.id,
+        preferredSecondaryId: assistSlot?.player.id,
+        preferredDefenderId: concedingDefenderSlot?.player.id,
+      });
+      scorerSlot =
+        activeScoringXI.find((s) => s.player.id === penActors.primaryActor.player.id) ??
+        scorerSlot;
+      if (assistSlot && penActors.secondaryActor && penActors.secondaryActor.player.id !== scorerSlot.player.id) {
+        assistSlot =
+          activeScoringXI.find((s) => s.player.id === penActors.secondaryActor?.player.id) ??
+          null;
+      } else {
+        assistSlot = null;
+      }
+      if (penActors.defendingActor) {
+        concedingDefenderSlot =
+          activeDefendingXI.find((s) => s.player.id === penActors.defendingActor?.player.id) ??
+          concedingDefenderSlot;
+      }
     } else {
       const isLateTightObserverMoment =
         desc.minute >= 78 && Math.abs(prevHome - prevAway) <= 1;
-      scorerSlot = selectQuantumGoalScorer(
-        activeScoringXI,
-        scoringClub.strategy.quantumParams.fermiTemp,
-        desc.minute,
-        isHighPressureObserverMatch || isLateTightObserverMoment
-      );
-      assistSlot = selectQuantumAssistProvider(
-        activeScoringXI,
-        scorerSlot.player.id,
-        scoringClub.strategy.quantumParams.fermiTemp
-      );
+      const goalStyleRoll = Math.random();
+      const actionCategory: MatchActionCategory = desc.isTunnel
+        ? 'OPEN_PLAY_GOAL'
+        : goalStyleRoll < 0.17
+          ? 'SET_PIECE_HEADER'
+          : scoringClub.strategy.id === 'wing_play' || goalStyleRoll < 0.36
+            ? 'WING_CROSS_HEADER'
+            : scoringClub.strategy.id === 'counter_attack'
+              ? 'COUNTER_ATTACK_GOAL'
+              : 'OPEN_PLAY_GOAL';
+
+      if (actionCategory === 'SET_PIECE_HEADER') {
+        suggestedGoalType = 'SET_PIECE_SCRAMBLE';
+      } else if (actionCategory === 'WING_CROSS_HEADER') {
+        suggestedGoalType = 'HEADER';
+      }
+
+      const initialPreferredPrimary =
+        actionCategory === 'SET_PIECE_HEADER' || actionCategory === 'WING_CROSS_HEADER'
+          ? undefined
+          : selectQuantumGoalScorer(
+              activeScoringXI,
+              scoringClub.strategy.quantumParams.fermiTemp,
+              desc.minute,
+              isHighPressureObserverMatch || isLateTightObserverMoment
+            ).player.id;
+
+      const openActors = resolveMatchEventActors({
+        attackingContext: scoringCtx,
+        defendingContext: defendingCtx,
+        minute: desc.minute,
+        actionCategory,
+        preferredPrimaryId: initialPreferredPrimary,
+      });
+      scorerSlot =
+        activeScoringXI.find((s) => s.player.id === openActors.primaryActor.player.id) ??
+        selectQuantumGoalScorer(
+          activeScoringXI,
+          scoringClub.strategy.quantumParams.fermiTemp,
+          desc.minute,
+          isHighPressureObserverMatch || isLateTightObserverMoment
+        );
+      if (
+        openActors.secondaryActor &&
+        openActors.secondaryActor.player.id !== scorerSlot.player.id &&
+        (actionCategory === 'WING_CROSS_HEADER' ||
+          actionCategory === 'SET_PIECE_HEADER' ||
+          Math.random() < 0.8)
+      ) {
+        assistSlot =
+          activeScoringXI.find((s) => s.player.id === openActors.secondaryActor?.player.id) ??
+          null;
+      } else {
+        assistSlot = null;
+      }
     }
 
     const processInfo = buildRichGoalProcess({
@@ -15449,6 +17715,7 @@ export function simulateQuantumMatch(
       newHomeGoals: runningHomeGoals,
       newAwayGoals: runningAwayGoals,
       isHomeScoring: desc.isHome,
+      suggestedGoalType,
     });
 
     goals.push({
@@ -15500,13 +17767,23 @@ export function simulateQuantumMatch(
     if (rivalryImpact.isHighCardWarzone) {
       const addLateCardIfEligible = (
         club: ClubSetup,
+        clubCtx: MatchTeamContext,
         participants: EvaluatedPlayerSlot[],
         allowExtraYellow: boolean
       ) => {
-        const activeAt72 = getActiveSlotsAtMinute(participants, 72).filter(
-          (s) => s.assignedPos !== 'GK' && s.player.originClubId !== 'academy'
-        );
-        if (activeAt72.length === 0) return;
+        const getEligibleOutfieldAtMin = (min: number) => {
+          const activeIds = new Set(
+            getActivePitchPlayersAtMinute(clubCtx, min)
+              .filter((p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK')
+              .map((p) => p.player.id)
+          );
+          return getActiveSlotsAtMinute(participants, min).filter(
+            (s) =>
+              activeIds.has(s.player.id) &&
+              s.assignedPos !== 'GK' &&
+              s.player.originClubId !== 'academy'
+          );
+        };
 
         const existingTeamYellows = events.filter(
           (e) => e.teamId === club.id && e.type === 'YELLOW_CARD'
@@ -15528,7 +17805,8 @@ export function simulateQuantumMatch(
                 ? 1
                 : 0;
           for (let i = 0; i < extraNeeded; i++) {
-            const unbooked = activeAt72.filter(
+            const min = 65 + Math.floor(Math.random() * 24);
+            const unbooked = getEligibleOutfieldAtMin(min).filter(
               (s) =>
                 !bookedIds.has(s.player.id) && !existingTeamRedIds.has(s.player.id)
             );
@@ -15536,9 +17814,8 @@ export function simulateQuantumMatch(
             const chosen =
               selectActorByRole(unbooked, ['CB', 'LB', 'RB', 'CDM', 'CM']) ??
               unbooked[Math.floor(Math.random() * unbooked.length)];
-            const min = 65 + Math.floor(Math.random() * 24);
             bookedIds.add(chosen.player.id);
-            events.push({
+            const yellowEv: DisciplineInjuryEvent = {
               minute: min,
               playerId: chosen.player.id,
               playerName: chosen.player.name,
@@ -15555,6 +17832,13 @@ export function simulateQuantumMatch(
                 scoreDiffAbs: Math.abs(homeGoals - awayGoals),
               }),
               suspendedNextWeek: (chosen.player.yellowCards + 1) % 5 === 0,
+            };
+            events.push(yellowEv);
+            applyCardOnTeamContext({
+              club,
+              ctx: clubCtx,
+              allParticipants: participants,
+              ev: yellowEv,
             });
           }
         }
@@ -15562,20 +17846,20 @@ export function simulateQuantumMatch(
         // Second-yellow accumulation red card after minute 65'
         const alreadySentOffAny = events.some((e) => e.type === 'RED_CARD');
         if (!alreadySentOffAny) {
-          const bookedActive = activeAt72.filter(
+          const bookedActiveAt72 = getEligibleOutfieldAtMin(72).filter(
             (s) =>
               bookedIds.has(s.player.id) && !existingTeamRedIds.has(s.player.id)
           );
           if (
-            bookedActive.length > 0 &&
+            bookedActiveAt72.length > 0 &&
             Math.random() < rivalryImpact.secondYellowChanceBonus
           ) {
-            const target =
-              bookedActive[Math.floor(Math.random() * bookedActive.length)];
+            const picked =
+              bookedActiveAt72[Math.floor(Math.random() * bookedActiveAt72.length)];
             const firstYellow = events.find(
               (e) =>
                 e.teamId === club.id &&
-                e.playerId === target.player.id &&
+                e.playerId === picked.player.id &&
                 e.type === 'YELLOW_CARD'
             );
             const secondMin = clamp(
@@ -15586,35 +17870,50 @@ export function simulateQuantumMatch(
               65,
               92
             );
-            events.push({
-              minute: secondMin,
-              playerId: target.player.id,
-              playerName: target.player.name,
-              teamId: club.id,
-              type: 'RED_CARD',
-              isSecondYellow: true,
-              cardIncident: resolveCardInfractionAndSuspension({
-                cardKind: 'SECOND_YELLOW',
+            const activeAtSecondMin = getEligibleOutfieldAtMin(secondMin).filter(
+              (s) => bookedIds.has(s.player.id) && !existingTeamRedIds.has(s.player.id)
+            );
+            const target =
+              activeAtSecondMin.find((s) => s.player.id === picked.player.id) ??
+              activeAtSecondMin[0];
+            if (target) {
+              const secondRedEv: DisciplineInjuryEvent = {
                 minute: secondMin,
-                aggression:
-                  club.id === home.id
-                    ? homeAggression.overallAggression
-                    : awayAggression.overallAggression,
-                isDerbyOrRivalry: rivalry.isRivalry,
-                scoreDiffAbs: Math.abs(homeGoals - awayGoals),
-              }),
-              suspendedNextWeek: true,
-            });
+                playerId: target.player.id,
+                playerName: target.player.name,
+                teamId: club.id,
+                type: 'RED_CARD',
+                isSecondYellow: true,
+                cardIncident: resolveCardInfractionAndSuspension({
+                  cardKind: 'SECOND_YELLOW',
+                  minute: secondMin,
+                  aggression:
+                    club.id === home.id
+                      ? homeAggression.overallAggression
+                      : awayAggression.overallAggression,
+                  isDerbyOrRivalry: rivalry.isRivalry,
+                  scoreDiffAbs: Math.abs(homeGoals - awayGoals),
+                }),
+                suspendedNextWeek: true,
+              };
+              events.push(secondRedEv);
+              applyCardOnTeamContext({
+                club,
+                ctx: clubCtx,
+                allParticipants: participants,
+                ev: secondRedEv,
+              });
+            }
           } else if (Math.random() < rivalryImpact.straightRedLateBonus) {
-            const candidates = activeAt72.filter(
+            const redMin = 66 + Math.floor(Math.random() * 25);
+            const candidates = getEligibleOutfieldAtMin(redMin).filter(
               (s) => !existingTeamRedIds.has(s.player.id)
             );
             if (candidates.length > 0) {
               const target =
                 selectActorByRole(candidates, ['CB', 'LB', 'RB', 'CDM', 'CM']) ??
                 candidates[Math.floor(Math.random() * candidates.length)];
-              const redMin = 66 + Math.floor(Math.random() * 25);
-              events.push({
+              const redEv: DisciplineInjuryEvent = {
                 minute: redMin,
                 playerId: target.player.id,
                 playerName: target.player.name,
@@ -15636,6 +17935,13 @@ export function simulateQuantumMatch(
                   scoreDiffAbs: Math.abs(homeGoals - awayGoals),
                 }),
                 suspendedNextWeek: true,
+              };
+              events.push(redEv);
+              applyCardOnTeamContext({
+                club,
+                ctx: clubCtx,
+                allParticipants: participants,
+                ev: redEv,
               });
             }
           }
@@ -15643,13 +17949,13 @@ export function simulateQuantumMatch(
       };
 
       if (newlyTriggeredWarzone) {
-        addLateCardIfEligible(home, homeSubFlow.allParticipants, true);
-        addLateCardIfEligible(away, awaySubFlow.allParticipants, true);
+        addLateCardIfEligible(home, homeTeamCtx, homeSubFlow.allParticipants, true);
+        addLateCardIfEligible(away, awayTeamCtx, awaySubFlow.allParticipants, true);
       } else if (tightScoreAt60) {
-        // Already warzone & tight at 60': allow minute 65'+ second-yellow / straight red escalation
         const pickedHome = Math.random() < 0.5;
         addLateCardIfEligible(
           pickedHome ? home : away,
+          pickedHome ? homeTeamCtx : awayTeamCtx,
           pickedHome ? homeSubFlow.allParticipants : awaySubFlow.allParticipants,
           false
         );
@@ -15748,14 +18054,40 @@ export function simulateQuantumMatch(
 
   if (brawlEligible && Math.random() < brawlChance) {
     const brawlMin = 57 + Math.floor(Math.random() * 29);
+    const activeHomePitchIds = new Set(
+      getActivePitchPlayersAtMinute(homeTeamCtx, brawlMin)
+        .filter((p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK')
+        .map((p) => p.player.id)
+    );
+    const activeAwayPitchIds = new Set(
+      getActivePitchPlayersAtMinute(awayTeamCtx, brawlMin)
+        .filter((p) => !p.isActingGoalkeeper && p.assignedPosition !== 'GK')
+        .map((p) => p.player.id)
+    );
     const activeHome = getActiveSlotsAtMinute(homeSubFlow.allParticipants, brawlMin).filter(
-      (s) => s.assignedPos !== 'GK' && !events.some((e) => e.playerId === s.player.id && e.type === 'RED_CARD')
+      (s) =>
+        activeHomePitchIds.has(s.player.id) &&
+        s.assignedPos !== 'GK' &&
+        !events.some((e) => e.playerId === s.player.id && e.type === 'RED_CARD')
     );
     const activeAway = getActiveSlotsAtMinute(awaySubFlow.allParticipants, brawlMin).filter(
-      (s) => s.assignedPos !== 'GK' && !events.some((e) => e.playerId === s.player.id && e.type === 'RED_CARD')
+      (s) =>
+        activeAwayPitchIds.has(s.player.id) &&
+        s.assignedPos !== 'GK' &&
+        !events.some((e) => e.playerId === s.player.id && e.type === 'RED_CARD')
     );
     if (activeHome.length >= 2 && activeAway.length >= 2) {
       const triggerHome = Math.random() < 0.5;
+      const provClub = triggerHome ? home : away;
+      const vicClub = triggerHome ? away : home;
+      const provCtx = triggerHome ? homeTeamCtx : awayTeamCtx;
+      const vicCtx = triggerHome ? awayTeamCtx : homeTeamCtx;
+      const provParticipants = triggerHome
+        ? homeSubFlow.allParticipants
+        : awaySubFlow.allParticipants;
+      const vicParticipants = triggerHome
+        ? awaySubFlow.allParticipants
+        : homeSubFlow.allParticipants;
       const provPool = triggerHome ? activeHome : activeAway;
       const vicPool = triggerHome ? activeAway : activeHome;
       const provoker =
@@ -15768,11 +18100,11 @@ export function simulateQuantumMatch(
       const redCardPlayerIds: string[] = [provoker.player.id];
       const yellowCardPlayerIds: string[] = [];
 
-      events.push({
+      const provRedEv: DisciplineInjuryEvent = {
         minute: brawlMin,
         playerId: provoker.player.id,
         playerName: provoker.player.name,
-        teamId: triggerHome ? home.id : away.id,
+        teamId: provClub.id,
         type: 'RED_CARD',
         isSecondYellow: false,
         cardIncident: resolveCardInfractionAndSuspension({
@@ -15782,15 +18114,22 @@ export function simulateQuantumMatch(
           isDerbyOrRivalry: true,
         }),
         suspendedNextWeek: true,
+      };
+      events.push(provRedEv);
+      applyCardOnTeamContext({
+        club: provClub,
+        ctx: provCtx,
+        allParticipants: provParticipants,
+        ev: provRedEv,
       });
 
       if (doubleRed) {
         redCardPlayerIds.push(victim.player.id);
-        events.push({
+        const vicRedEv: DisciplineInjuryEvent = {
           minute: brawlMin,
           playerId: victim.player.id,
           playerName: victim.player.name,
-          teamId: triggerHome ? away.id : home.id,
+          teamId: vicClub.id,
           type: 'RED_CARD',
           isSecondYellow: false,
           cardIncident: resolveCardInfractionAndSuspension({
@@ -15800,14 +18139,21 @@ export function simulateQuantumMatch(
             isDerbyOrRivalry: true,
           }),
           suspendedNextWeek: true,
+        };
+        events.push(vicRedEv);
+        applyCardOnTeamContext({
+          club: vicClub,
+          ctx: vicCtx,
+          allParticipants: vicParticipants,
+          ev: vicRedEv,
         });
       } else {
         yellowCardPlayerIds.push(victim.player.id);
-        events.push({
+        const vicYelEv: DisciplineInjuryEvent = {
           minute: brawlMin,
           playerId: victim.player.id,
           playerName: victim.player.name,
-          teamId: triggerHome ? away.id : home.id,
+          teamId: vicClub.id,
           type: 'YELLOW_CARD',
           cardIncident: resolveCardInfractionAndSuspension({
             cardKind: 'YELLOW',
@@ -15817,21 +18163,34 @@ export function simulateQuantumMatch(
             scoreDiffAbs: Math.abs(homeGoals - awayGoals),
           }),
           suspendedNextWeek: (victim.player.yellowCards + 1) % 5 === 0,
+        };
+        events.push(vicYelEv);
+        applyCardOnTeamContext({
+          club: vicClub,
+          ctx: vicCtx,
+          allParticipants: vicParticipants,
+          ev: vicYelEv,
         });
       }
 
       const extraBystanders = [
-        ...provPool.filter((s) => s.player.id !== provoker.player.id).slice(0, 1).map((s) => ({ s, tid: triggerHome ? home.id : away.id })),
-        ...vicPool.filter((s) => s.player.id !== victim.player.id).slice(0, 1).map((s) => ({ s, tid: triggerHome ? away.id : home.id })),
+        ...provPool
+          .filter((s) => s.player.id !== provoker.player.id)
+          .slice(0, 1)
+          .map((s) => ({ s, club: provClub, ctx: provCtx, participants: provParticipants })),
+        ...vicPool
+          .filter((s) => s.player.id !== victim.player.id)
+          .slice(0, 1)
+          .map((s) => ({ s, club: vicClub, ctx: vicCtx, participants: vicParticipants })),
       ];
       for (const b of extraBystanders) {
         if (!events.some((e) => e.playerId === b.s.player.id && e.type === 'YELLOW_CARD')) {
           yellowCardPlayerIds.push(b.s.player.id);
-          events.push({
+          const byYelEv: DisciplineInjuryEvent = {
             minute: brawlMin,
             playerId: b.s.player.id,
             playerName: b.s.player.name,
-            teamId: b.tid,
+            teamId: b.club.id,
             type: 'YELLOW_CARD',
             cardIncident: resolveCardInfractionAndSuspension({
               cardKind: 'YELLOW',
@@ -15841,6 +18200,13 @@ export function simulateQuantumMatch(
               scoreDiffAbs: Math.abs(homeGoals - awayGoals),
             }),
             suspendedNextWeek: (b.s.player.yellowCards + 1) % 5 === 0,
+          };
+          events.push(byYelEv);
+          applyCardOnTeamContext({
+            club: b.club,
+            ctx: b.ctx,
+            allParticipants: b.participants,
+            ev: byYelEv,
           });
         }
       }
@@ -15860,11 +18226,11 @@ export function simulateQuantumMatch(
       causalFlow.home.redCards = events.filter((e) => e.teamId === home.id && e.type === 'RED_CARD').length;
       causalFlow.away.redCards = events.filter((e) => e.teamId === away.id && e.type === 'RED_CARD').length;
 
-      const provClubName = triggerHome ? home.shortName : away.shortName;
-      const vicClubName = triggerHome ? away.shortName : home.shortName;
+      const provClubName = provClub.name;
+      const vicClubName = vicClub.name;
       pitchBrawl = {
         minute: brawlMin,
-        triggerTeamId: triggerHome ? home.id : away.id,
+        triggerTeamId: provClub.id,
         provokerPlayerId: provoker.player.id,
         provokerPlayerName: provoker.player.name,
         victimPlayerId: victim.player.id,
@@ -15973,8 +18339,8 @@ export function simulateQuantumMatch(
             ? 'kontrol bola yang lepas tepat di depan kotak penalti'
             : 'salah antisipasi bola udara yang jatuh manis di kaki lawan';
       const ratingPenalty = Number((1.1 + Math.random() * 0.5).toFixed(2));
-      const teamShort = picked.isHome ? home.shortName : away.shortName;
-      const oppShort = picked.isHome ? away.shortName : home.shortName;
+      const teamShort = picked.isHome ? home.name : away.name;
+      const oppShort = picked.isHome ? away.name : home.name;
       blunder = {
         minute: blunderMin,
         playerId: picked.slot.player.id,
@@ -16031,8 +18397,8 @@ export function simulateQuantumMatch(
         opponentPlayerId: opp?.player.id,
         opponentPlayerName: opp?.player.name,
         icon: '🛡️',
-        title: `${min}' Intersep Krusial (${club.shortName})`,
-        narrative: `Bacaan permainan brilian! ${actor.player.name} (${club.shortName}) memotong umpan terobosan berbahaya menuju ${opp?.player.name ?? `penyerang ${oppClub.shortName}`} sebelum ancaman sempat lahir.`,
+        title: `${min}' Intersep Krusial (${club.name})`,
+        narrative: `Bacaan permainan brilian! ${actor.player.name} (${club.name}) memotong umpan terobosan berbahaya menuju ${opp?.player.name ?? `penyerang ${oppClub.name}`} sebelum ancaman sempat lahir.`,
       });
     }
 
@@ -16047,8 +18413,8 @@ export function simulateQuantumMatch(
         playerId: actor.player.id,
         playerName: actor.player.name,
         icon: '🧹',
-        title: `${min}' Sapuan Bersih (${club.shortName})`,
-        narrative: `Aksi penyelamat dari lini belakang! ${actor.player.name} (${club.shortName}) menyapu bola liar tepat di muka gawang sebelum disambar pemain ${oppClub.shortName}.`,
+        title: `${min}' Sapuan Bersih (${club.name})`,
+        narrative: `Aksi penyelamat dari lini belakang! ${actor.player.name} (${club.name}) menyapu bola liar tepat di muka gawang sebelum disambar pemain ${oppClub.name}.`,
       });
     }
 
@@ -16066,8 +18432,8 @@ export function simulateQuantumMatch(
         opponentPlayerId: opp?.player.id,
         opponentPlayerName: opp?.player.name,
         icon: '🧱',
-        title: `${min}' Blok Badan Krusial (${club.shortName})`,
-        narrative: `Pengorbanan luar biasa! ${actor.player.name} (${club.shortName}) menjatuhkan badan memblok tembakan keras ${opp?.player.name ?? `penyerang ${oppClub.shortName}`} di dalam kotak penalti.`,
+        title: `${min}' Blok Badan Krusial (${club.name})`,
+        narrative: `Pengorbanan luar biasa! ${actor.player.name} (${club.name}) menjatuhkan badan memblok tembakan keras ${opp?.player.name ?? `penyerang ${oppClub.name}`} di dalam kotak penalti.`,
       });
     }
 
@@ -16082,10 +18448,10 @@ export function simulateQuantumMatch(
         playerId: gkSlot.player.id,
         playerName: gkSlot.player.name,
         icon: '⚡',
-        title: `${min}' Aksi Sweeper Keeper (${club.shortName})`,
+        title: `${min}' Aksi Sweeper Keeper (${club.name})`,
         narrative: isSuccess
-          ? `Keberanian luar biasa! ${gkSlot.player.name} (${club.shortName}) maju jauh keluar kotak penalti untuk menyapu bola terobosan ${oppClub.shortName} dan memutus serangan balik kilat.`
-          : `Momen menegangkan! ${gkSlot.player.name} (${club.shortName}) berlari keluar kotak penalti menyapu bola, beruntung sapuannya yang sempat kurang sempurna masih berhasil diamankan lini belakang.`,
+          ? `Keberanian luar biasa! ${gkSlot.player.name} (${club.name}) maju jauh keluar kotak penalti untuk menyapu bola terobosan ${oppClub.name} dan memutus serangan balik kilat.`
+          : `Momen menegangkan! ${gkSlot.player.name} (${club.name}) berlari keluar kotak penalti menyapu bola, beruntung sapuannya yang sempat kurang sempurna masih berhasil diamankan lini belakang.`,
       });
     }
 
@@ -16192,6 +18558,171 @@ export function simulateQuantumMatch(
     homeAggression,
     awayAggression,
   });
+
+  // --- AUDIT AKTOR AKTIF MENIT DEMI MENIT UNTUK KARTU AKHIR, BRAWL, BLUNDER, DEFENSIVE & BASE EVENTS ---
+  for (const ev of events) {
+    const teamCtx = ev.teamId === home.id ? homeTeamCtx : awayTeamCtx;
+    if (ev.type === 'RED_CARD') {
+      const activeAtMin = getActivePitchPlayersAtMinute(teamCtx, ev.minute);
+      if (activeAtMin.some((p) => p.player.id === ev.playerId)) {
+        recordCardOnActivePlayer({
+          context: teamCtx,
+          minute: ev.minute,
+          playerId: ev.playerId,
+          cardType: ev.isSecondYellow ? 'SECOND_YELLOW' : 'RED',
+          benchCandidates: (ev.teamId === home.id ? home.bench : away.bench)?.map(
+            toDynastyPlayerEntityFromEnginePlayer
+          ),
+        });
+      }
+    }
+  }
+
+  // Pastikan setiap event aksi di baseMatchEvents dan defensiveEvents hanya memakai pemain yang aktif pada menit tersebut
+  for (const me of baseMatchEvents) {
+    const isHomeSide = me.teamId === home.id;
+    const primaryCtx = isHomeSide ? homeTeamCtx : awayTeamCtx;
+    const oppCtx = isHomeSide ? awayTeamCtx : homeTeamCtx;
+    const cat: MatchActionCategory =
+      me.type === 'GREAT_SAVE'
+        ? 'SAVE'
+        : me.type === 'HARD_TACKLE'
+          ? 'FOUL_OR_CARD'
+          : me.type === 'WOODWORK'
+            ? 'WOODWORK'
+            : 'BIG_CHANCE_MISSED';
+
+    const resolved =
+      cat === 'SAVE'
+        ? resolveMatchEventActors({
+            attackingContext: oppCtx,
+            defendingContext: primaryCtx,
+            minute: me.minute,
+            actionCategory: 'SAVE',
+            preferredSecondaryId: me.opponentPlayerId,
+          })
+        : cat === 'FOUL_OR_CARD'
+          ? resolveMatchEventActors({
+              attackingContext: oppCtx,
+              defendingContext: primaryCtx,
+              minute: me.minute,
+              actionCategory: 'FOUL_OR_CARD',
+              preferredPrimaryId: me.playerId,
+              preferredSecondaryId: me.opponentPlayerId,
+            })
+          : resolveMatchEventActors({
+              attackingContext: primaryCtx,
+              defendingContext: oppCtx,
+              minute: me.minute,
+              actionCategory: cat,
+              preferredPrimaryId: me.playerId,
+            });
+
+    const prevPrimaryId = me.playerId;
+    const prevOppId = me.opponentPlayerId;
+    me.playerId = resolved.primaryActor.player.id;
+    me.playerName = resolved.primaryActor.player.name;
+    if (cat === 'SAVE') {
+      me.opponentPlayerId = resolved.secondaryActor?.player.id;
+      me.opponentPlayerName = resolved.secondaryActor?.player.name;
+    } else if (cat === 'FOUL_OR_CARD') {
+      me.opponentPlayerId = resolved.secondaryActor?.player.id;
+      me.opponentPlayerName = resolved.secondaryActor?.player.name;
+    } else {
+      me.opponentPlayerId = resolved.defendingGoalkeeper.player.id;
+      me.opponentPlayerName = resolved.defendingGoalkeeper.player.name;
+    }
+    if (prevPrimaryId !== me.playerId || prevOppId !== me.opponentPlayerId) {
+      const teamClub = isHomeSide ? home : away;
+      const oppClub = isHomeSide ? away : home;
+      const actorName = me.playerName;
+      const oppName = me.opponentPlayerName ?? `pemain ${oppClub.name}`;
+      if (me.type === 'HARD_TACKLE') {
+        me.narrative = `Menit ${me.minute}': Pelanggaran keras! ${actorName} (${teamClub.name}) melancarkan tekel terlambat terhadap ${oppName}.`;
+      } else if (me.type === 'WOODWORK') {
+        me.narrative = `Menit ${me.minute}': NYARIS! Tembakan keras ${actorName} (${teamClub.name}) menghantam tiang gawang yang dikawal ${oppName}!`;
+      } else if (me.type === 'BIG_CHANCE_MISSED') {
+        me.narrative = `Menit ${me.minute}': Peluang emas terbuang! ${actorName} (${teamClub.name}) gagal menaklukkan ${oppName} dari jarak dekat.`;
+      }
+    }
+  }
+
+  for (const de of defensiveEvents) {
+    const isHomeSide = de.teamId === home.id;
+    const defClub = isHomeSide ? home : away;
+    const attClub = isHomeSide ? away : home;
+    const defCtx = isHomeSide ? homeTeamCtx : awayTeamCtx;
+    const attCtx = isHomeSide ? awayTeamCtx : homeTeamCtx;
+    const activeDef = getActivePitchPlayersAtMinute(defCtx, de.minute);
+    const activeAtt = getActivePitchPlayersAtMinute(attCtx, de.minute);
+
+    if (de.type === 'GK_SWEEPER_RUSH') {
+      const gk =
+        activeDef.find((p) => p.isActingGoalkeeper || p.assignedPosition === 'GK') ??
+        activeDef[0];
+      if (gk && gk.player.id !== de.playerId) {
+        if (de.playerId) gkSweeperSuccessIds.delete(de.playerId);
+        de.playerId = gk.player.id;
+        de.playerName = gk.player.name;
+        gkSweeperSuccessIds.add(gk.player.id);
+        de.narrative = `Keberanian luar biasa! ${gk.player.name} (${defClub.name}) keluar kotak penalti menyapu bola terobosan ${attClub.name} dan memutus serangan balik kilat.`;
+      }
+    } else {
+      const resolvedDef = resolveMatchEventActors({
+        attackingContext: attCtx,
+        defendingContext: defCtx,
+        minute: de.minute,
+        actionCategory: 'INTERCEPT_OR_CLEARANCE',
+        preferredPrimaryId: de.playerId,
+        preferredSecondaryId: de.opponentPlayerId,
+      });
+      const changed =
+        de.playerId !== resolvedDef.primaryActor.player.id ||
+        (de.opponentPlayerId &&
+          resolvedDef.secondaryActor &&
+          de.opponentPlayerId !== resolvedDef.secondaryActor.player.id);
+      if (de.playerId && de.playerId !== resolvedDef.primaryActor.player.id) {
+        defensiveCredits[de.playerId] = Math.max(0, (defensiveCredits[de.playerId] ?? 1) - 1);
+        defensiveCredits[resolvedDef.primaryActor.player.id] =
+          (defensiveCredits[resolvedDef.primaryActor.player.id] ?? 0) + 1;
+      }
+      de.playerId = resolvedDef.primaryActor.player.id;
+      de.playerName = resolvedDef.primaryActor.player.name;
+      if (de.opponentPlayerId && activeAtt.length > 0 && resolvedDef.secondaryActor) {
+        de.opponentPlayerId = resolvedDef.secondaryActor.player.id;
+        de.opponentPlayerName = resolvedDef.secondaryActor.player.name;
+      }
+      if (changed) {
+        if (de.type === 'INTERCEPT') {
+          de.narrative = `Bacaan permainan brilian! ${de.playerName} (${defClub.name}) memotong umpan terobosan berbahaya menuju ${de.opponentPlayerName ?? `penyerang ${attClub.name}`} sebelum ancaman sempat lahir.`;
+        } else if (de.type === 'CLEARANCE') {
+          de.narrative = `Aksi penyelamat dari lini belakang! ${de.playerName} (${defClub.name}) menyapu bola liar tepat di muka gawang sebelum disambar pemain ${attClub.name}.`;
+        } else if (de.type === 'SHOT_BLOCKED') {
+          de.narrative = `Pengorbanan luar biasa! ${de.playerName} (${defClub.name}) menjatuhkan badan memblok tembakan keras ${de.opponentPlayerName ?? `penyerang ${attClub.name}`} di dalam kotak penalti.`;
+        }
+      }
+    }
+  }
+
+  if (blunder) {
+    const bCtx = blunder.teamId === home.id ? homeTeamCtx : awayTeamCtx;
+    const activeAtBlunder = getActivePitchPlayersAtMinute(bCtx, blunder.minute);
+    if (!activeAtBlunder.some((p) => p.player.id === blunder?.playerId)) {
+      const culpritSlot = (
+        blunder.teamId === home.id
+          ? homeSubFlow.allParticipants
+          : awaySubFlow.allParticipants
+      ).find((s) => s.player.id === blunder?.playerId);
+      if (culpritSlot) {
+        const minOk = clamp(
+          Math.min(blunder.minute, Math.max(culpritSlot.enteredMinute + 1, culpritSlot.exitedMinute - 1)),
+          1,
+          89
+        );
+        blunder.minute = minOk;
+      }
+    }
+  }
 
   // --- SINGLE SOURCE OF TRUTH: UNIFIED MATCH LEDGER ---
   const matchLedger = buildUnifiedMatchLedger({
@@ -16600,8 +19131,8 @@ export function simulateQuantumMatch(
     .map((e) => {
       const defClub = e.side === 'HOME' ? home : away;
       const attClub = e.side === 'HOME' ? away : home;
-      const gkName = e.primaryPlayerName ?? `Kiper ${defClub.shortName}`;
-      const shooterName = e.secondaryPlayerName ?? `penyerang ${attClub.shortName}`;
+      const gkName = e.primaryPlayerName ?? `Kiper ${defClub.name}`;
+      const shooterName = e.secondaryPlayerName ?? `penyerang ${attClub.name}`;
       return {
         minute: e.minute,
         type: 'GREAT_SAVE' as const,
@@ -16611,8 +19142,8 @@ export function simulateQuantumMatch(
         opponentPlayerId: e.secondaryPlayerId,
         opponentPlayerName: shooterName,
         icon: '🧤',
-        title: `${e.minute}' Penyelamatan Refleks (${defClub.shortName})`,
-        narrative: `Penyelamatan refleks luar biasa dari ${gkName} (${defClub.shortName}) menepis tembakan berbahaya ${shooterName}!`,
+        title: `${e.minute}' Penyelamatan Refleks (${defClub.name})`,
+        narrative: `Penyelamatan refleks luar biasa dari ${gkName} (${defClub.name}) menepis tembakan berbahaya ${shooterName}!`,
       };
     });
 
@@ -16879,7 +19410,7 @@ export function validateMatchIntegrity(
       periodLabel: 'BABAK PERTAMA',
       eventType: 'KICKOFF',
       badge: 'KICKOFF',
-      headline: `Peluit Pertama: ${homeClub.shortName} vs ${awayClub.shortName}`,
+      headline: `Peluit Pertama: ${homeClub.name} vs ${awayClub.name}`,
       commentary: `Pertandingan antara ${homeClub.name} dan ${awayClub.name} resmi dimulai.`,
       runningHomeGoals: 0,
       runningAwayGoals: 0,
@@ -16890,6 +19421,149 @@ export function validateMatchIntegrity(
   } else {
     entries[0].minute = 1;
   }
+
+  // Reconcile GOAL entries 1:1 with result.goals
+  const expectedGoals = [...result.goals].sort((a, b) => a.minute - b.minute);
+  const matchedGoalIndices = new Set<number>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.eventType !== 'GOAL') continue;
+    const eTeamId = e.teamSide === 'AWAY' ? awayClub.id : homeClub.id;
+    let matchIdx = expectedGoals.findIndex(
+      (g, idx) =>
+        !matchedGoalIndices.has(idx) &&
+        g.teamId === eTeamId &&
+        g.minute === e.minute &&
+        (!e.animationCue?.actorPlayerId || e.animationCue.actorPlayerId === g.scorerId)
+    );
+    if (matchIdx === -1) {
+      matchIdx = expectedGoals.findIndex(
+        (g, idx) => !matchedGoalIndices.has(idx) && g.teamId === eTeamId && Math.abs(g.minute - e.minute) <= 1
+      );
+    }
+    if (matchIdx === -1) {
+      entries.splice(i, 1);
+    } else {
+      matchedGoalIndices.add(matchIdx);
+    }
+  }
+  for (let idx = 0; idx < expectedGoals.length; idx++) {
+    if (matchedGoalIndices.has(idx)) continue;
+    const g = expectedGoals[idx];
+    const isHome = g.teamId === homeClub.id;
+    const scoringClub = isHome ? homeClub : awayClub;
+    const concedingClub = isHome ? awayClub : homeClub;
+    const safeMinute = clamp(g.minute, 1, 95);
+    const periodLabel: LiveCommentaryEntry['periodLabel'] =
+      safeMinute <= 45 ? 'BABAK PERTAMA' : safeMinute <= 90 ? 'BABAK KEDUA' : 'MASA INJURY TIME';
+    entries.push({
+      id: `evt_${safeMinute}_sync_goal_${idx}`,
+      minute: safeMinute,
+      periodLabel,
+      eventType: 'GOAL',
+      badge: g.isOwnGoal ? 'GOL BUNUH DIRI' : g.isPenalty ? 'GOL PENALTI' : 'GOL!',
+      headline: g.isOwnGoal
+        ? `GOL BUNUH DIRI! ${g.scorerName} Merugikan ${concedingClub.name}`
+        : `GOL! ${g.scorerName} Membawa ${scoringClub.name} Menjebol Gawang ${concedingClub.name}`,
+      commentary: g.narrative || `${safeMinute}' — GOL! ${g.scorerName} mencetak gol untuk ${scoringClub.name}!`,
+      runningHomeGoals: 0,
+      runningAwayGoals: 0,
+      isHighlight: true,
+      teamSide: isHome ? 'HOME' : 'AWAY',
+      animationCue: {
+        pattern: 'THROUGH_BALL_1V1',
+        zone: 'CENTER_BOX',
+        actorPlayerId: g.scorerId,
+        actorPlayerName: g.scorerName,
+        partnerPlayerId: g.assistId && g.assistId !== g.scorerId ? g.assistId : undefined,
+        partnerPlayerName: g.assistId && g.assistId !== g.scorerId ? g.assistName : undefined,
+      },
+    });
+  }
+
+  // Reconcile CARD entries 1:1 with result.events (YELLOW_CARD / RED_CARD)
+  const expectedCards = result.events
+    .filter((ev) => ev.type === 'YELLOW_CARD' || ev.type === 'RED_CARD')
+    .sort((a, b) => a.minute - b.minute);
+  const matchedCardIndices = new Set<number>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const e = entries[i];
+    if (e.eventType !== 'CARD') continue;
+    const eTeamId = e.teamSide === 'AWAY' ? awayClub.id : homeClub.id;
+    const isRedBadge = e.badge.toUpperCase().includes('MERAH');
+    let matchIdx = expectedCards.findIndex(
+      (ev, idx) =>
+        !matchedCardIndices.has(idx) &&
+        ev.teamId === eTeamId &&
+        ev.minute === e.minute &&
+        (ev.type === 'RED_CARD') === isRedBadge &&
+        (!e.animationCue?.actorPlayerId || e.animationCue.actorPlayerId === ev.playerId)
+    );
+    if (matchIdx === -1) {
+      matchIdx = expectedCards.findIndex(
+        (ev, idx) =>
+          !matchedCardIndices.has(idx) &&
+          ev.teamId === eTeamId &&
+          (ev.type === 'RED_CARD') === isRedBadge &&
+          Math.abs(ev.minute - e.minute) <= 1
+      );
+    }
+    if (matchIdx === -1) {
+      entries.splice(i, 1);
+    } else {
+      matchedCardIndices.add(matchIdx);
+    }
+  }
+  for (let idx = 0; idx < expectedCards.length; idx++) {
+    if (matchedCardIndices.has(idx)) continue;
+    const ev = expectedCards[idx];
+    const isHome = ev.teamId === homeClub.id;
+    const cardClub = isHome ? homeClub : awayClub;
+    const safeMinute = clamp(ev.minute, 1, 95);
+    const periodLabel: LiveCommentaryEntry['periodLabel'] =
+      safeMinute <= 45 ? 'BABAK PERTAMA' : safeMinute <= 90 ? 'BABAK KEDUA' : 'MASA INJURY TIME';
+    const isRed = ev.type === 'RED_CARD';
+    entries.push({
+      id: `evt_${safeMinute}_sync_card_${idx}`,
+      minute: safeMinute,
+      periodLabel,
+      eventType: 'CARD',
+      badge: isRed ? 'KARTU MERAH' : 'KARTU KUNING',
+      headline: isRed
+        ? ev.isSecondYellow
+          ? `KARTU KUNING KEDUA! ${ev.playerName} (${cardClub.name}) Diusir Keluar`
+          : `KARTU MERAH! ${ev.playerName} (${cardClub.name}) Diusir Wasit`
+        : `Kartu Kuning untuk ${ev.playerName} (${cardClub.name})`,
+      commentary: isRed
+        ? `${safeMinute}' — Kartu merah bagi ${ev.playerName} (${cardClub.name})! Ia harus meninggalkan lapangan pertandingan.`
+        : `${safeMinute}' — Wasit mengganjar ${ev.playerName} (${cardClub.name}) dengan kartu kuning akibat pelanggaran keras.`,
+      runningHomeGoals: 0,
+      runningAwayGoals: 0,
+      isHighlight: isRed || Boolean(ev.suspendedNextWeek),
+      teamSide: isHome ? 'HOME' : 'AWAY',
+      animationCue: {
+        pattern: 'SLIDE_TACKLE_FOUL',
+        zone: 'MIDFIELD_CIRCLE',
+        actorPlayerId: ev.playerId,
+        actorPlayerName: ev.playerName,
+      },
+    });
+  }
+
+  // Keep FULLTIME at last index and sort middle entries chronologically
+  const ftIdx = entries.findIndex((e) => e.eventType === 'FULLTIME');
+  let ftEntry: LiveCommentaryEntry | undefined;
+  if (ftIdx >= 0) {
+    [ftEntry] = entries.splice(ftIdx, 1);
+  }
+  const koEntry = entries.shift();
+  entries.sort((a, b) => {
+    if (a.minute !== b.minute) return a.minute - b.minute;
+    if (a.eventType === 'HALFTIME') return -1;
+    if (b.eventType === 'HALFTIME') return 1;
+    return 0;
+  });
+  if (koEntry) entries.unshift(koEntry);
 
   // Ensure HALFTIME at minute 45 exists
   if (!entries.some((e) => e.eventType === 'HALFTIME')) {
@@ -16912,36 +19586,11 @@ export function validateMatchIntegrity(
     else entries.splice(insertIdx, 0, htEntry);
   }
 
-  // Keep FULLTIME at last index
-  const ftIdx = entries.findIndex((e) => e.eventType === 'FULLTIME');
-  let ftEntry: LiveCommentaryEntry | undefined;
-  if (ftIdx >= 0) {
-    [ftEntry] = entries.splice(ftIdx, 1);
-  }
-
   // Enforce monotonic non-decreasing minute order on middle entries
   let prevMin = 1;
   for (let i = 1; i < entries.length; i++) {
     if (entries[i].minute < prevMin) entries[i].minute = prevMin;
     prevMin = entries[i].minute;
-  }
-
-  if (ftEntry) {
-    ftEntry.minute = Math.max(90, prevMin, ftEntry.minute);
-    entries.push(ftEntry);
-  } else {
-    entries.push({
-      id: 'evt_ft_FULLTIME',
-      minute: Math.max(94, prevMin),
-      periodLabel: 'MASA INJURY TIME',
-      eventType: 'FULLTIME',
-      badge: 'PELUIT PANJANG',
-      headline: `Peluit Panjang! ${homeClub.shortName} ${result.homeGoals}-${result.awayGoals} ${awayClub.shortName}`,
-      commentary: `Pertandingan berakhir dengan skor ${homeClub.shortName} ${result.homeGoals}-${result.awayGoals} ${awayClub.shortName}.`,
-      runningHomeGoals: result.homeGoals,
-      runningAwayGoals: result.awayGoals,
-      isHighlight: false,
-    });
   }
 
   // Recompute running score strictly from GOAL entries and assign unique IDs
@@ -16958,12 +19607,8 @@ export function validateMatchIntegrity(
     e.id = ensureUniqueId(e, i);
   }
 
-  const finalHomeGoals = entries.filter(
-    (e) => e.eventType === 'GOAL' && e.teamSide === 'HOME'
-  ).length;
-  const finalAwayGoals = entries.filter(
-    (e) => e.eventType === 'GOAL' && e.teamSide === 'AWAY'
-  ).length;
+  const finalHomeGoals = rHome;
+  const finalAwayGoals = rAway;
 
   // Fallback to result goals only if timeline had zero GOAL entries while goals[] had some
   const syncedHomeGoals =
@@ -16985,10 +19630,28 @@ export function validateMatchIntegrity(
           ? 'AWAY_WIN'
           : 'DRAW';
   }
-  const lastEntry = entries[entries.length - 1];
-  if (lastEntry) {
-    lastEntry.runningHomeGoals = result.homeGoals;
-    lastEntry.runningAwayGoals = result.awayGoals;
+
+  if (ftEntry) {
+    ftEntry.minute = Math.max(90, prevMin, ftEntry.minute);
+    ftEntry.runningHomeGoals = result.homeGoals;
+    ftEntry.runningAwayGoals = result.awayGoals;
+    ftEntry.id = ensureUniqueId(ftEntry, entries.length);
+    entries.push(ftEntry);
+  } else {
+    const newFt: LiveCommentaryEntry = {
+      id: 'evt_ft_FULLTIME',
+      minute: Math.max(94, prevMin),
+      periodLabel: 'MASA INJURY TIME',
+      eventType: 'FULLTIME',
+      badge: 'PELUIT PANJANG',
+      headline: `Peluit Panjang! ${homeClub.name} ${result.homeGoals}-${result.awayGoals} ${awayClub.name}`,
+      commentary: `Pertandingan berakhir dengan skor ${homeClub.name} ${result.homeGoals}-${result.awayGoals} ${awayClub.name}.`,
+      runningHomeGoals: result.homeGoals,
+      runningAwayGoals: result.awayGoals,
+      isHighlight: false,
+    };
+    newFt.id = ensureUniqueId(newFt, entries.length);
+    entries.push(newFt);
   }
 
   // 2. Enforce card counts match timeline/events
@@ -17036,6 +19699,122 @@ export function validateMatchIntegrity(
   const homePoss = clamp(Math.round(result.matchStats.home.possession), 15, 85);
   result.matchStats.home.possession = homePoss;
   result.matchStats.away.possession = 100 - homePoss;
+
+  // 5. Audit 90 menit: verifikasi bahwa setiap animationCue dan event di timeline memakai pemain yang benar-benar aktif di menit tsb & bebas self-assist
+  const buildActiveRosterChecker = (
+    club: ClubSetup,
+    evaluatedXI: EvaluatedPlayerSlot[],
+    subs: MatchSubstitutionEvent[],
+    disciplineEvents: DisciplineInjuryEvent[]
+  ) => {
+    const clubSubs = subs.filter((s) => s.teamId === club.id);
+    const clubReds = disciplineEvents.filter(
+      (e) => e.teamId === club.id && e.type === 'RED_CARD'
+    );
+    const starterMap = new Map<string, { pos: PositionCode; name: string }>();
+    for (const s of evaluatedXI) {
+      starterMap.set(s.player.id, { pos: s.assignedPos, name: s.player.name });
+    }
+    return (minute: number): Map<string, { pos: PositionCode; name: string }> => {
+      const active = new Map(starterMap);
+      for (const sub of clubSubs) {
+        if (sub.minute <= minute) {
+          active.delete(sub.playerOutId);
+          active.set(sub.playerInId, {
+            pos: sub.playerInPos,
+            name: sub.playerInName,
+          });
+        }
+      }
+      for (const red of clubReds) {
+        if (red.minute <= minute) {
+          active.delete(red.playerId);
+        }
+      }
+      return active;
+    };
+  };
+
+  const getHomeActiveMap = buildActiveRosterChecker(
+    homeClub,
+    result.homeEvaluatedXI,
+    result.substitutions,
+    result.events
+  );
+  const getAwayActiveMap = buildActiveRosterChecker(
+    awayClub,
+    result.awayEvaluatedXI,
+    result.substitutions,
+    result.events
+  );
+
+  for (const entry of entries) {
+    if (!entry.animationCue) continue;
+    const cue = { ...entry.animationCue };
+    const activeHome = getHomeActiveMap(entry.minute);
+    const activeAway = getAwayActiveMap(entry.minute);
+    const primaryMap = entry.teamSide === 'AWAY' ? activeAway : activeHome;
+    const defendingMap = entry.teamSide === 'AWAY' ? activeHome : activeAway;
+
+    // Cek actorPlayerId masih aktif di menit event (kecuali event substitusi/card yang merujuk pemain keluar)
+    if (
+      cue.actorPlayerId &&
+      entry.eventType !== 'SUBSTITUTION' &&
+      entry.eventType !== 'CARD' &&
+      !activeHome.has(cue.actorPlayerId) &&
+      !activeAway.has(cue.actorPlayerId)
+    ) {
+      const fallbackEntries = Array.from(primaryMap.entries()).filter(
+        ([, info]) => info.pos !== 'GK'
+      );
+      const chosen = fallbackEntries[0];
+      if (chosen) {
+        cue.actorPlayerId = chosen[0];
+        cue.actorPlayerName = chosen[1].name;
+        cue.actorPosition = chosen[1].pos;
+      }
+    }
+
+    // Cek partnerPlayerId masih aktif di menit event & hilangkan self-assist
+    if (
+      cue.partnerPlayerId &&
+      entry.eventType !== 'SUBSTITUTION' &&
+      entry.eventType !== 'CARD' &&
+      !activeHome.has(cue.partnerPlayerId) &&
+      !activeAway.has(cue.partnerPlayerId)
+    ) {
+      delete cue.partnerPlayerId;
+      delete cue.partnerPlayerName;
+      delete cue.partnerPosition;
+    }
+
+    if (
+      cue.actorPlayerId &&
+      cue.partnerPlayerId &&
+      cue.actorPlayerId === cue.partnerPlayerId
+    ) {
+      delete cue.partnerPlayerId;
+      delete cue.partnerPlayerName;
+      delete cue.partnerPosition;
+    }
+
+    // Sinkronkan goalkeeperId apabila kiper aktif telah diganti atau ada kiper darurat
+    if (cue.goalkeeperId) {
+      const gkPool =
+        entry.eventType === 'GREAT_SAVE' ? primaryMap : defendingMap;
+      if (!gkPool.has(cue.goalkeeperId)) {
+        const activeGk = Array.from(gkPool.entries()).find(
+          ([, info]) => info.pos === 'GK'
+        );
+        if (activeGk) {
+          cue.goalkeeperId = activeGk[0];
+          cue.goalkeeperName = activeGk[1].name;
+        }
+      }
+    }
+
+    entry.animationCue = cue;
+  }
 
   if (result.threePhaseBroadcast?.phase2LiveMatch) {
     result.threePhaseBroadcast.phase2LiveMatch.entries = entries;
@@ -18670,7 +21449,7 @@ function resolveEventCaptainName(club: QuantumSeasonEventClubInput): string {
     club.squad && club.squad.length > 0
       ? club.squad
       : [...(club.startingXI ?? []), ...(club.bench ?? [])];
-  if (squad.length === 0) return `Kapten ${club.shortName ?? club.name}`;
+  if (squad.length === 0) return `Kapten ${club.name}`;
 
   const captain = club.captainId
     ? squad.find((p) => p.id === club.captainId)
@@ -18688,7 +21467,7 @@ function resolveEventCaptainName(club: QuantumSeasonEventClubInput): string {
   const bestLeader = [...squad].sort(
     (a, b) => (b.leadership ?? 68) + b.age * 0.4 - ((a.leadership ?? 68) + a.age * 0.4)
   )[0];
-  return bestLeader?.name ?? `Kapten ${club.shortName ?? club.name}`;
+  return bestLeader?.name ?? `Kapten ${club.name}`;
 }
 
 function applyEventPlaceholders(
@@ -18732,7 +21511,7 @@ function materializeTriggeredQuantumEvent(
   rng: () => number
 ): TriggeredQuantumSeasonEvent {
   const targetPlayer = resolveEventTargetPlayer(event, club, rng);
-  const playerName = targetPlayer?.name ?? `Pemain Pilar ${club.shortName ?? club.name}`;
+  const playerName = targetPlayer?.name ?? `Pemain Pilar ${club.name}`;
   const captainName = resolveEventCaptainName(club);
 
   return {

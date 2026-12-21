@@ -5,18 +5,28 @@ import {
   ClubCbaState,
   ClubLedgerEntry,
   ContractType,
+  DraftOrderSlot,
+  DraftPickAsset,
   DraftProspect,
   DynastyPlayer,
+  FreeAgentListing,
   advanceRosterToNewSeason,
   buildAiClubDynastyPlayers,
+  buildClubProportionalFinances,
+  buildTwoRoundDraftOrder,
+  calculateContractOfferWillingness,
   calculateMaxAllowedSalary,
   calculateSeasonPrizeAndTicketRevenue,
-  checkFinancialSolvencyAndApron,
+  createDefaultDraftPicks,
+  ensureExtendedClubFinances,
   estimateFairMarketSalary,
   evaluateClubCapStatus,
+  evaluateTradeAssetPackageScore,
   evaluateTradeProposal,
   generateAnnualDraftPool,
   isTwoWayPlayerMatchdayEligible,
+  previewWaiveImpact,
+  signFreeAgentPlayer,
   validateContractSigning,
 } from '../engine/cbaCapAndDraftEngine';
 import { Player } from '../engine/quantumEngine';
@@ -27,27 +37,42 @@ interface CbaFinanceTabProps {
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
   season: number;
+  currentWeek?: number;
+  isOffseason?: boolean;
   cbaState: ClubCbaState;
+  squadMorale?: number;
   onExtendContract: (
     playerId: string,
     offeredSalary: number,
-    years: number
-  ) => void;
-  onWaivePlayer: (playerId: string) => void;
+    years: number,
+    useMLEIfOverCap?: boolean
+  ) => { accepted: boolean; feedback: string } | void;
+  onWaivePlayer: (playerId: string, useStretchProvision?: boolean) => void;
+  onExerciseTeamOption?: (playerId: string) => void;
   onPromoteTwoWay: (playerId: string) => void;
   onDraftProspect: (prospect: DraftProspect) => void;
+  onSimulateDraftUntilUserTurn?: () => void;
+  onSignProspectTwoWay?: (prospect: DraftProspect) => void;
   onSignFreeAgent: (
     player: DynastyPlayer,
     offeredSalary: number,
     years: number,
     asTwoWay?: boolean
   ) => void;
+  onOfferFreeAgent?: (
+    fa: FreeAgentListing,
+    offeredSalary: number,
+    offeredYears: number,
+    useMLE: boolean
+  ) => { accepted: boolean; feedback: string };
+  onAdvanceFreeAgencyWave?: () => void;
   onExecuteTrade: (params: {
     partnerClubId: string;
     outgoingPlayers: DynastyPlayer[];
     incomingPlayers: DynastyPlayer[];
     outgoingPickIds: string[];
-  }) => void;
+    incomingPickIds?: string[];
+  }) => { accepted: boolean; reason: string } | void;
   onResolveTeamOption: (playerId: string, exercise: boolean) => void;
   onResignExpiredFa: (playerId: string) => void;
   onDismissExpiredFa: (playerId: string) => void;
@@ -132,12 +157,20 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   clubs,
   players,
   season,
+  currentWeek = 1,
+  isOffseason = false,
   cbaState,
+  squadMorale = 75,
   onExtendContract,
   onWaivePlayer,
+  onExerciseTeamOption,
   onPromoteTwoWay,
   onDraftProspect,
+  onSimulateDraftUntilUserTurn,
+  onSignProspectTwoWay,
   onSignFreeAgent,
+  onOfferFreeAgent,
+  onAdvanceFreeAgencyWave,
   onExecuteTrade,
   onResolveTeamOption,
   onResignExpiredFa,
@@ -145,10 +178,17 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   onResetCbaFromSquad,
 }) => {
   const [subTab, setSubTab] = useState<FrontOfficeSubTab>('SKUAD_KONTRAK');
-  const [extendingId, setExtendingId] = useState<string | null>(null);
-  const [extendSalary, setExtendSalary] = useState<string>('5');
-  const [extendYears, setExtendYears] = useState<number>(3);
-  const [waiveConfirmId, setWaiveConfirmId] = useState<string | null>(null);
+  const [negotiatingPlayerId, setNegotiatingPlayerId] = useState<string | null>(null);
+  const [offerSalary, setOfferSalary] = useState<number>(5.0);
+  const [offerYears, setOfferYears] = useState<number>(3);
+  const [useMLEIfOverCap, setUseMLEIfOverCap] = useState<boolean>(false);
+  const [negotiationFeedback, setNegotiationFeedback] = useState<{
+    accepted: boolean;
+    message: string;
+  } | null>(null);
+
+  const [waiveModalPlayerId, setWaiveModalPlayerId] = useState<string | null>(null);
+  const [waiveUseStretch, setWaiveUseStretch] = useState<boolean>(false);
   const [resetConfirmOpen, setResetConfirmOpen] = useState(false);
   const [ledgerFilter, setLedgerFilter] = useState<'ALL' | 'IN' | 'OUT'>('ALL');
 
@@ -156,8 +196,17 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   const [roundFilter, setRoundFilter] = useState<'ALL' | 1 | 2>('ALL');
   const [posFilter, setPosFilter] = useState<string>('ALL');
 
-  // Free agency filters
+  // Free agency filters & offer modal
   const [faPosFilter, setFaPosFilter] = useState<string>('ALL');
+  const [faWaveFilter, setFaWaveFilter] = useState<'ALL' | 1 | 2 | 3>('ALL');
+  const [faOfferTarget, setFaOfferTarget] = useState<FreeAgentListing | null>(null);
+  const [faOfferSalary, setFaOfferSalary] = useState<number>(2.5);
+  const [faOfferYears, setFaOfferYears] = useState<number>(2);
+  const [faUseMLE, setFaUseMLE] = useState<boolean>(false);
+  const [faOfferFeedback, setFaOfferFeedback] = useState<{
+    accepted: boolean;
+    message: string;
+  } | null>(null);
 
   // Trade machine state with REAL AI clubs
   const aiClubs = useMemo(
@@ -173,6 +222,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   const [selectedOutIds, setSelectedOutIds] = useState<string[]>([]);
   const [selectedOutPickIds, setSelectedOutPickIds] = useState<string[]>([]);
   const [selectedInIds, setSelectedInIds] = useState<string[]>([]);
+  const [selectedInPickIds, setSelectedInPickIds] = useState<string[]>([]);
+  const [tradeOutcome, setTradeOutcome] = useState<{
+    accepted: boolean;
+    reason: string;
+  } | null>(null);
 
   const capReport = useMemo(
     () => evaluateClubCapStatus(cbaState.roster, cbaState.finances),
@@ -199,6 +253,68 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     [cbaState.seasonYear]
   );
 
+  const resolvedDraftOrder: DraftOrderSlot[] = useMemo(() => {
+    if (cbaState.draftOrderSlots && cbaState.draftOrderSlots.length > 0) {
+      return cbaState.draftOrderSlots;
+    }
+    const allClubs = Object.values(clubs);
+    if (allClubs.length === 0) return [];
+    const ranked = [...allClubs]
+      .sort(
+        (a, b) =>
+          b.stats.pts - a.stats.pts ||
+          b.stats.gf - b.stats.ga - (a.stats.gf - a.stats.ga) ||
+          (a.initialOvrRank ?? 10) - (b.initialOvrRank ?? 10)
+      )
+      .map((c, idx) => {
+        const fin =
+          c.id === gamerClub.id
+            ? cbaState.finances
+            : ensureExtendedClubFinances(
+                c.finances ??
+                  buildClubProportionalFinances(
+                    c,
+                    c.initialOvrRank ?? 10,
+                    cbaState.seasonYear
+                  )
+              );
+        const roster =
+          c.id === gamerClub.id
+            ? cbaState.roster
+            : buildAiClubDynastyPlayers(c, players);
+        const cap = evaluateClubCapStatus(roster, fin);
+        return {
+          clubId: c.id,
+          clubName: c.name,
+          finalRank: idx + 1,
+          secondApronFrozen:
+            Boolean(fin.secondApronPickFrozen) ||
+            cap.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON,
+          ownedPicks: fin.draftPicks ?? createDefaultDraftPicks(c, cbaState.seasonYear),
+        };
+      });
+    return buildTwoRoundDraftOrder(ranked, cbaState.seasonYear);
+  }, [
+    cbaState.draftOrderSlots,
+    cbaState.finances,
+    cbaState.roster,
+    cbaState.seasonYear,
+    clubs,
+    gamerClub.id,
+    players,
+  ]);
+
+  const draftCursorIndex = Math.min(
+    resolvedDraftOrder.length,
+    cbaState.draftCursorIndex ?? 0
+  );
+  const currentDraftSlot = resolvedDraftOrder[draftCursorIndex] ?? null;
+  const isDraftComplete =
+    resolvedDraftOrder.length > 0 &&
+    draftCursorIndex >= resolvedDraftOrder.length;
+  const isUserDraftTurn =
+    Boolean(currentDraftSlot && currentDraftSlot.clubId === gamerClub.id);
+
   const filteredDraftPool = useMemo(
     () =>
       draftPool.filter((p) => {
@@ -211,12 +327,41 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     [draftPool, roundFilter, posFilter]
   );
 
+  const normalizedFreeAgents: FreeAgentListing[] = useMemo(() => {
+    return cbaState.freeAgentPool.map((p) => {
+      const existing = p as Partial<FreeAgentListing>;
+      const ask =
+        typeof existing.askingSalary === 'number' && existing.askingSalary > 0
+          ? existing.askingSalary
+          : estimateFairMarketSalary({
+              overall: p.overall,
+              age: p.age,
+              yearsWithClub: 0,
+            });
+      const waveTier: 1 | 2 | 3 =
+        existing.waveTier ??
+        (p.overall >= 78 ? 1 : p.overall >= 70 ? 2 : 3);
+      const preferredYears =
+        existing.preferredYears ?? (p.age <= 27 ? 3 : p.age <= 31 ? 2 : 1);
+      return {
+        ...p,
+        askingSalary: ask,
+        preferredYears,
+        waveTier,
+      };
+    });
+  }, [cbaState.freeAgentPool]);
+
+  const currentFaWave: 1 | 2 | 3 = cbaState.openFaWave ?? 1;
+
   const filteredFreeAgents = useMemo(
     () =>
-      cbaState.freeAgentPool.filter(
-        (p) => faPosFilter === 'ALL' || p.position === faPosFilter
-      ),
-    [cbaState.freeAgentPool, faPosFilter]
+      normalizedFreeAgents.filter((p) => {
+        if (faPosFilter !== 'ALL' && p.position !== faPosFilter) return false;
+        if (faWaveFilter !== 'ALL' && p.waveTier !== faWaveFilter) return false;
+        return true;
+      }),
+    [normalizedFreeAgents, faPosFilter, faWaveFilter]
   );
 
   const activePartnerClub = clubs[partnerClubId] ?? aiClubs[0];
@@ -227,9 +372,28 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     );
   }, [activePartnerClub, players]);
 
+  const partnerPicks: DraftPickAsset[] = useMemo(() => {
+    if (!activePartnerClub) return [];
+    if (
+      activePartnerClub.finances?.draftPicks &&
+      activePartnerClub.finances.draftPicks.length > 0
+    ) {
+      return activePartnerClub.finances.draftPicks;
+    }
+    return createDefaultDraftPicks(activePartnerClub, cbaState.seasonYear);
+  }, [activePartnerClub, cbaState.seasonYear]);
+
   const outgoingPlayers = useMemo(
     () => cbaState.roster.filter((p) => selectedOutIds.includes(p.id)),
     [cbaState.roster, selectedOutIds]
+  );
+
+  const outgoingPicks = useMemo(
+    () =>
+      cbaState.finances.draftPicks.filter((pk) =>
+        selectedOutPickIds.includes(pk.id)
+      ),
+    [cbaState.finances.draftPicks, selectedOutPickIds]
   );
 
   const incomingPlayers = useMemo(
@@ -237,21 +401,52 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     [partnerPlayers, selectedInIds]
   );
 
+  const incomingPicks = useMemo(
+    () => partnerPicks.filter((pk) => selectedInPickIds.includes(pk.id)),
+    [partnerPicks, selectedInPickIds]
+  );
+
+  const userPackageScore = useMemo(
+    () =>
+      evaluateTradeAssetPackageScore({
+        players: outgoingPlayers,
+        picks: outgoingPicks,
+      }),
+    [outgoingPlayers, outgoingPicks]
+  );
+
+  const partnerPackageScore = useMemo(
+    () =>
+      evaluateTradeAssetPackageScore({
+        players: incomingPlayers,
+        picks: incomingPicks,
+      }),
+    [incomingPlayers, incomingPicks]
+  );
+
+  const isTradeDeadlinePassed =
+    !isOffseason && currentWeek > CBA_CONSTANTS.TRADE_DEADLINE_WEEK;
+
   const tradeEval = useMemo(() => {
+    if (isTradeDeadlinePassed) {
+      return {
+        isLegal: false,
+        reason: `Bursa pertukaran ditutup: Trade Deadline (Pekan ${CBA_CONSTANTS.TRADE_DEADLINE_WEEK}) sudah terlewati.`,
+      };
+    }
     if (
-      outgoingPlayers.length === 0 &&
-      incomingPlayers.length === 0 &&
-      selectedOutPickIds.length === 0
+      outgoingPlayers.length + outgoingPicks.length === 0 ||
+      incomingPlayers.length + incomingPicks.length === 0
     ) {
       return {
         isLegal: false,
-        reason: 'Pilih minimal satu pemain atau Draft Pick untuk ditukar.',
+        reason: 'Pilih minimal 1 aset (pemain atau Draft Pick) dari kedua klub.',
       };
     }
-    if (incomingPlayers.length === 0) {
+    if (outgoingPlayers.length === 0 && incomingPlayers.length === 0) {
       return {
-        isLegal: false,
-        reason: 'Pilih minimal satu pemain target dari klub AI.',
+        isLegal: true,
+        reason: 'Pertukaran murni Draft Pick sah sesuai regulasi gaji CBA.',
       };
     }
     return evaluateTradeProposal({
@@ -262,10 +457,12 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
       currentSeasonYear: cbaState.seasonYear,
     });
   }, [
+    isTradeDeadlinePassed,
     capReport,
     outgoingPlayers,
+    outgoingPicks.length,
     incomingPlayers,
-    selectedOutPickIds,
+    incomingPicks.length,
     cbaState.finances.draftPicks,
     cbaState.seasonYear,
   ]);
@@ -300,19 +497,61 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   const MAX_BAR = 185;
   const pct = (val: number) => Math.max(0, Math.min(100, (val / MAX_BAR) * 100));
 
+  const negotiatingPlayer = useMemo(
+    () => cbaState.roster.find((p) => p.id === negotiatingPlayerId) ?? null,
+    [cbaState.roster, negotiatingPlayerId]
+  );
+
+  const waiveModalPlayer = useMemo(
+    () => cbaState.roster.find((p) => p.id === waiveModalPlayerId) ?? null,
+    [cbaState.roster, waiveModalPlayerId]
+  );
+
+  const openNegotiationModal = (player: DynastyPlayer) => {
+    const fair = estimateFairMarketSalary({
+      overall: player.overall,
+      age: player.age,
+      yearsWithClub: player.contract.yearsWithClub,
+    });
+    const maxAllowed = calculateMaxAllowedSalary(player.contract.yearsWithClub);
+    const initialSalary = round2(
+      Math.max(CBA_CONSTANTS.VETERAN_MINIMUM, Math.min(maxAllowed, fair))
+    );
+    setNegotiatingPlayerId(player.id);
+    setOfferSalary(initialSalary);
+    setOfferYears(player.age >= 32 ? 2 : 3);
+    setUseMLEIfOverCap(
+      capReport.totalCapPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP &&
+        player.contract.yearsWithClub === 0 &&
+        cbaState.finances.mleRemaining > 0 &&
+        capReport.totalCapPayroll < CBA_CONSTANTS.SECOND_APRON
+    );
+    setNegotiationFeedback(null);
+  };
+
+  const openWaiveModal = (player: DynastyPlayer) => {
+    setWaiveModalPlayerId(player.id);
+    setWaiveUseStretch(false);
+  };
+
   const renderPlayerCard = (player: DynastyPlayer) => {
     const isBird = player.contract.yearsWithClub >= 2;
+    const isEarlyBird = player.contract.yearsWithClub === 1;
     const isTwoWay = player.contract.isTwoWay;
     const fairValue = estimateFairMarketSalary({
       overall: player.overall,
       age: player.age,
       yearsWithClub: player.contract.yearsWithClub,
     });
-    const maxAllowed = calculateMaxAllowedSalary(player.contract.yearsWithClub);
-    const isExtending = extendingId === player.id;
-    const isConfirmingWaive = waiveConfirmId === player.id;
+    const waiveCheck = previewWaiveImpact({
+      playerId: player.id,
+      roster: cbaState.roster,
+      finances: cbaState.finances,
+    });
+    const canWaive = Boolean(waiveCheck?.canWaive);
     const canPromote =
       isTwoWay && capReport.activeRosterCount < CBA_CONSTANTS.ROSTER_MAX;
+    const optionSalary = round2(player.contract.annualSalary * 1.22);
 
     return (
       <div
@@ -337,14 +576,19 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   BIRD RIGHTS
                 </span>
               )}
+              {isEarlyBird && (
+                <span className="rounded-md border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-cyan-300">
+                  EARLY BIRD
+                </span>
+              )}
               {isTwoWay && (
                 <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-300">
                   TWO-WAY (Sisa: {isTwoWayPlayerMatchdayEligible(player).remainingCallUps}/12 Laga)
                 </span>
               )}
               {player.contract.hasTeamOption && (
-                <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
-                  OPSI TIM
+                <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-amber-300">
+                  TEAM OPTION
                 </span>
               )}
             </div>
@@ -380,7 +624,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </span>
             </div>
             <div className="text-[10px] text-slate-400">
-              Nilai pasar: {formatEuroM(fairValue)}
+              Harga pasar: {formatEuroM(fairValue)}
             </div>
           </div>
         </div>
@@ -390,19 +634,21 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           {!isTwoWay && (
             <button
               type="button"
-              onClick={() => {
-                if (isExtending) {
-                  setExtendingId(null);
-                } else {
-                  setExtendingId(player.id);
-                  setExtendSalary(String(fairValue));
-                  setExtendYears(3);
-                  setWaiveConfirmId(null);
-                }
-              }}
+              onClick={() => openNegotiationModal(player)}
               className="min-h-[44px] rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
             >
-              {isExtending ? 'Tutup Form' : 'Perpanjang Kontrak'}
+              Negosiasi Kontrak
+            </button>
+          )}
+
+          {player.contract.hasTeamOption && onExerciseTeamOption && (
+            <button
+              type="button"
+              onClick={() => onExerciseTeamOption(player.id)}
+              title={`Aktifkan kontrak tahun ke-4 sebesar ${formatEuroM(optionSalary)}/thn`}
+              className="min-h-[44px] rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+            >
+              Aktifkan Opsi Tahun Ke-4
             </button>
           )}
 
@@ -419,120 +665,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
 
           <button
             type="button"
-            onClick={() => {
-              setWaiveConfirmId(isConfirmingWaive ? null : player.id);
-              setExtendingId(null);
-            }}
-            className="min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25"
+            disabled={!canWaive}
+            title={waiveCheck?.blockedReason ?? 'Lepas pemain ke Bursa Free Agent'}
+            onClick={() => openWaiveModal(player)}
+            className="min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
           >
             Lepas / Waive
           </button>
         </div>
-
-        {/* Extend Drawer */}
-        {isExtending && (
-          <div className="mt-3 rounded-xl border border-sky-500/35 bg-slate-900 p-3 space-y-2">
-            <div className="text-[11px] text-slate-300">
-              Batas Maks CBA:{' '}
-              <strong className="text-amber-300">
-                {formatEuroM(maxAllowed)}
-              </strong>{' '}
-              {isBird
-                ? '• Bird Rights aktif (boleh melewati Soft Cap)'
-                : '• Menggunakan Cap Space / MLE'}
-            </div>
-            {(() => {
-              const sol = checkFinancialSolvencyAndApron({
-                roster: cbaState.roster,
-                finances: cbaState.finances,
-                additionalAnnualSalary: Math.max(
-                  0,
-                  Number(extendSalary || 0) - player.contract.annualSalary
-                ),
-              });
-              if (!sol.warning) return null;
-              return (
-                <div
-                  className={`rounded-lg border px-2.5 py-1.5 text-[11px] ${
-                    sol.allowed
-                      ? 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                      : 'border-rose-500/40 bg-rose-500/15 text-rose-200'
-                  }`}
-                >
-                  {sol.warning}
-                </div>
-              );
-            })()}
-            <div className="flex flex-wrap items-center gap-2">
-              <input
-                type="number"
-                step={0.1}
-                min={0.9}
-                max={maxAllowed}
-                value={extendSalary}
-                onChange={(e) => setExtendSalary(e.target.value)}
-                className="min-h-[44px] w-28 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
-                aria-label="Nominal gaji perpanjangan"
-              />
-              <select
-                value={extendYears}
-                onChange={(e) => setExtendYears(Number(e.target.value))}
-                className="min-h-[44px] rounded-lg border border-slate-700 bg-slate-950 px-2 text-xs text-white"
-              >
-                {[1, 2, 3, 4, 5].map((y) => (
-                  <option key={y} value={y}>
-                    {y} Tahun
-                  </option>
-                ))}
-              </select>
-              <button
-                type="button"
-                onClick={() => {
-                  onExtendContract(player.id, Number(extendSalary), extendYears);
-                  setExtendingId(null);
-                }}
-                className="min-h-[44px] rounded-lg bg-sky-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-sky-400"
-              >
-                Sah &amp; Simpan
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Waive Confirmation */}
-        {isConfirmingWaive && (
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-rose-500/45 bg-rose-950/35 p-3 text-xs">
-            <span className="text-rose-100">
-              Lepas <strong>{player.name}</strong>? Beban Dead Cap:{' '}
-              <strong>
-                {formatEuroM(
-                  player.contract.isTwoWay
-                    ? 0
-                    : player.contract.annualSalary * 0.5
-                )}
-              </strong>{' '}
-              musim ini.
-            </span>
-            <div className="flex gap-2">
-              <button
-                type="button"
-                onClick={() => {
-                  onWaivePlayer(player.id);
-                  setWaiveConfirmId(null);
-                }}
-                className="min-h-[44px] rounded-lg bg-rose-500 px-3 text-[11px] font-bold text-white hover:bg-rose-400"
-              >
-                Konfirmasi Waive
-              </button>
-              <button
-                type="button"
-                onClick={() => setWaiveConfirmId(null)}
-                className="min-h-[44px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-200 hover:bg-slate-800"
-              >
-                Batal
-              </button>
-            </div>
-          </div>
+        {!canWaive && waiveCheck?.blockedReason && (
+          <p className="mt-1.5 text-[10px] text-slate-500">
+            {waiveCheck.blockedReason}
+          </p>
         )}
       </div>
     );
@@ -553,11 +697,21 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               >
                 {tierMeta.label}
               </span>
+              {cbaState.finances.isHardCappedAtFirstApron && (
+                <span className="rounded-full border border-orange-500/50 bg-orange-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-orange-200">
+                  🔒 HARD CAP FIRST APRON (€148,0M)
+                </span>
+              )}
               <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[10px] font-semibold text-slate-300">
                 Musim #{season}
               </span>
             </div>
             <p className="mt-1 text-xs text-slate-400">{tierMeta.desc}</p>
+            {cbaState.finances.isHardCappedAtFirstApron && (
+              <p className="mt-1 text-[11px] font-semibold text-orange-300">
+                Hard Cap First Apron aktif musim ini karena pemakaian Full MLE (&gt; €5,50M): total payroll klub tidak dapat melewati €148,00M.
+              </p>
+            )}
           </div>
 
           <div>
@@ -991,296 +1145,496 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
         </div>
       )}
 
-      {/* SUB-TAB 2: DRAFT POOL (40 PROSPEK) */}
+      {/* SUB-TAB 2: ROOKIE DRAFT POOL (2 PUTARAN / 40 PROSPEK) */}
       {subTab === 'DRAFT_POOL' && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                🎓 Draft Pool Transparan (40 Prospek · Musim #
-                {cbaState.seasonYear})
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                Transparan &amp; berbasis evaluasi statistik. Setiap prospek memakai kontrak Rookie
-                Scale tetap (3+1 tahun Opsi Tim).
-              </p>
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {(['ALL', 1, 2] as const).map((r) => (
-                <button
-                  key={String(r)}
-                  type="button"
-                  onClick={() => setRoundFilter(r)}
-                  className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
-                    roundFilter === r
-                      ? 'border-amber-400 bg-amber-400 text-slate-950'
-                      : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
-                  }`}
-                >
-                  {r === 'ALL' ? 'Semua' : `Putaran ${r}`}
-                </button>
-              ))}
-              <select
-                value={posFilter}
-                onChange={(e) => setPosFilter(e.target.value)}
-                className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
-              >
-                <option value="ALL">Semua Posisi</option>
-                {POS_OPTIONS.map((p) => (
-                  <option key={p} value={p}>
-                    {p}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div className="mt-3 flex flex-wrap gap-2">
-            {cbaState.finances.draftPicks.length > 0 ? (
-              cbaState.finances.draftPicks.map((pick) => (
-                <span
-                  key={pick.id}
-                  className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
-                    pick.frozenToEndOfRound
-                      ? 'border-rose-500/50 bg-rose-950/35 text-rose-200'
-                      : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
-                  }`}
-                >
-                  🎫 Pick R{pick.round} • {pick.seasonYear} (
-                  {pick.originalClubName})
-                  {pick.frozenToEndOfRound
-                    ? ' • ❄️ Beku Akhir Putaran (2nd Apron)'
-                    : ''}
-                </span>
-              ))
-            ) : (
-              <span className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300">
-                Seluruh hak pilih Draft Pick musim ini telah digunakan.
-              </span>
-            )}
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {filteredDraftPool.map((prospect) => {
-              const pickRank = Number(prospect.id.split('_').pop()) || 0;
-              const isDrafted = cbaState.draftedIds.includes(prospect.id);
-              const noPickLeft = cbaState.finances.draftPicks.length === 0;
-              const isFull =
-                capReport.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX;
-              return (
-                <div
-                  key={prospect.id}
-                  className={`flex items-center justify-between gap-3 rounded-xl border p-3 ${
-                    isDrafted
-                      ? 'border-emerald-500/40 bg-emerald-950/20'
-                      : 'border-slate-800 bg-slate-950/70'
-                  }`}
-                >
-                  <div className="min-w-0">
-                    <div className="flex flex-wrap items-center gap-1.5">
-                      <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                        #{pickRank} • R{prospect.projectedRound}
-                      </span>
-                      <span className="truncate text-xs font-extrabold text-white">
-                        {prospect.name}
-                      </span>
-                      <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
-                        {prospect.position}
-                      </span>
-                    </div>
-                    <div className="mt-1 text-[11px] text-slate-400">
-                      {prospect.archetype} • Usia {prospect.age}
-                    </div>
-                    <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
-                      <span className="font-bold text-white">
-                        OVR {prospect.overall}
-                      </span>
-                      <span className="font-bold text-emerald-300">
-                        POT {prospect.potential}
-                      </span>
-                      <span className="text-amber-200">
-                        Rookie {formatEuroM(prospect.rookieScaleSalary)}/thn
-                      </span>
-                    </div>
-                  </div>
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  🎓 Rookie Draft Pool 2 Putaran (40 Prospek · Musim #
+                  {cbaState.seasonYear})
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Urutan draft ditentukan lewat lotere 6 klub terbawah &amp; penalti Second Apron. Kontrak Rookie Scale tetap €0,65M–€4,50M (3+1 tahun Opsi Tim).
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onSimulateDraftUntilUserTurn && (
                   <button
                     type="button"
-                    disabled={isDrafted || noPickLeft || isFull}
-                    onClick={() => onDraftProspect(prospect)}
-                    className={`min-h-[44px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
-                      isDrafted
-                        ? 'bg-emerald-500/20 text-emerald-300'
-                        : noPickLeft || isFull
-                          ? 'bg-slate-800 text-slate-500'
-                          : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                    disabled={isDraftComplete || isUserDraftTurn}
+                    onClick={onSimulateDraftUntilUserTurn}
+                    className="min-h-[44px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+                  >
+                    Simulasikan Hingga Giliran Saya
+                  </button>
+                )}
+                {(['ALL', 1, 2] as const).map((r) => (
+                  <button
+                    key={String(r)}
+                    type="button"
+                    onClick={() => setRoundFilter(r)}
+                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
+                      roundFilter === r
+                        ? 'border-amber-400 bg-amber-400 text-slate-950'
+                        : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
                     }`}
                   >
-                    {isDrafted ? 'Direkrut' : 'Draft Pemain'}
+                    {r === 'ALL' ? 'Semua' : `Putaran ${r}`}
                   </button>
+                ))}
+                <select
+                  value={posFilter}
+                  onChange={(e) => setPosFilter(e.target.value)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+                >
+                  <option value="ALL">Semua Posisi</option>
+                  {POS_OPTIONS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Banner Giliran Draft Aktif */}
+            <div
+              className={`mt-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border p-3 text-xs ${
+                isDraftComplete
+                  ? 'border-emerald-500/40 bg-emerald-950/20 text-emerald-200'
+                  : isUserDraftTurn
+                    ? 'border-amber-400/60 bg-amber-500/15 text-amber-100'
+                    : 'border-sky-500/40 bg-sky-950/20 text-sky-200'
+              }`}
+            >
+              {isDraftComplete ? (
+                <span>
+                  ✅ Seluruh 40 slot Rookie Draft musim #{cbaState.seasonYear}{' '}
+                  telah selesai. Prospek Putaran 2 U-21 yang tersisa dapat direkrut ke Akademi Two-Way (€0,45M).
+                </span>
+              ) : currentDraftSlot ? (
+                <>
+                  <span>
+                    <strong className="uppercase tracking-wide">
+                      {isUserDraftTurn
+                        ? '🔔 GILIRAN ANDA MEMILIH'
+                        : '⏳ GILIRAN KLUB AI'}
+                    </strong>{' '}
+                    — Pick #{currentDraftSlot.pickNumber} (Putaran{' '}
+                    {currentDraftSlot.round}) •{' '}
+                    <strong>{currentDraftSlot.clubName}</strong>
+                    {currentDraftSlot.isFrozenPenalty
+                      ? ' (❄️ Terlempar ke akhir R1 akibat Second Apron)'
+                      : ''}
+                  </span>
+                  <span className="font-mono text-[11px] font-bold">
+                    Progres: {draftCursorIndex}/{resolvedDraftOrder.length}
+                  </span>
+                </>
+              ) : (
+                <span>Urutan Draft siap dijalankan.</span>
+              )}
+            </div>
+
+            {/* Urutan Draft Pick 2 Putaran (Horizontal Strip) */}
+            {resolvedDraftOrder.length > 0 && (
+              <div className="mt-3">
+                <div className="mb-1.5 text-[11px] font-bold text-slate-300">
+                  Urutan Draft Pick (40 Slot · Putaran 1 &amp; 2):
                 </div>
-              );
-            })}
+                <div className="flex gap-2 overflow-x-auto pb-2">
+                  {resolvedDraftOrder.map((slot, idx) => {
+                    const isCurrent = idx === draftCursorIndex;
+                    const isDone = idx < draftCursorIndex;
+                    const isMine = slot.clubId === gamerClub.id;
+                    return (
+                      <div
+                        key={`${slot.round}_${slot.pickNumber}`}
+                        className={`shrink-0 rounded-xl border px-2.5 py-2 text-[10px] ${
+                          isCurrent
+                            ? 'border-amber-400 bg-amber-400/20 text-white'
+                            : isDone
+                              ? 'border-slate-800 bg-slate-950/40 text-slate-500'
+                              : isMine
+                                ? 'border-emerald-500/50 bg-emerald-950/30 text-emerald-200'
+                                : 'border-slate-800 bg-slate-950/80 text-slate-300'
+                        }`}
+                      >
+                        <div className="font-extrabold">
+                          #{slot.pickNumber} • R{slot.round}
+                          {slot.isFrozenPenalty ? ' ❄️' : ''}
+                        </div>
+                        <div className="mt-0.5 max-w-[110px] truncate">
+                          {isMine ? `★ ${slot.clubName}` : slot.clubName}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* Riwayat Pick Terbaru */}
+            {cbaState.draftPickLogs && cbaState.draftPickLogs.length > 0 && (
+              <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/65 p-3">
+                <div className="mb-1.5 text-[11px] font-bold text-slate-300">
+                  Riwayat Draft Terbaru ({cbaState.draftPickLogs.length} Pick)
+                </div>
+                <div className="max-h-[120px] space-y-1 overflow-y-auto pr-1 text-[11px]">
+                  {[...cbaState.draftPickLogs].reverse().map((log) => (
+                    <div
+                      key={`${log.pickNumber}_${log.prospectId}`}
+                      className="flex flex-wrap items-center justify-between gap-2 text-slate-300"
+                    >
+                      <span>
+                        <strong className="text-amber-300">
+                          #{log.pickNumber} (R{log.round})
+                        </strong>{' '}
+                        {log.clubName} →{' '}
+                        <strong className="text-white">
+                          {log.prospectName}
+                        </strong>{' '}
+                        ({log.position}, OVR {log.overall})
+                      </span>
+                      {log.isUser && (
+                        <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                          KLUB ANDA
+                        </span>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Aset Draft Pick Milik Klub */}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {cbaState.finances.draftPicks.length > 0 ? (
+                cbaState.finances.draftPicks.map((pick) => (
+                  <span
+                    key={pick.id}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold ${
+                      pick.frozenToEndOfRound
+                        ? 'border-rose-500/50 bg-rose-950/35 text-rose-200'
+                        : 'border-amber-500/40 bg-amber-500/10 text-amber-200'
+                    }`}
+                  >
+                    🎫 Pick R{pick.round} • {pick.seasonYear} (
+                    {pick.originalClubName})
+                    {pick.frozenToEndOfRound
+                      ? ' • ❄️ Beku Akhir Putaran (2nd Apron)'
+                      : ''}
+                  </span>
+                ))
+              ) : (
+                <span className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300">
+                  Seluruh hak pilih Draft Pick musim ini telah digunakan.
+                </span>
+              )}
+            </div>
+
+            <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {filteredDraftPool.map((prospect) => {
+                const pickRank = Number(prospect.id.split('_').pop()) || 0;
+                const isDrafted = cbaState.draftedIds.includes(prospect.id);
+                const noPickLeft = cbaState.finances.draftPicks.length === 0;
+                const isFull =
+                  capReport.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX;
+                const canDraftNow =
+                  !isDrafted &&
+                  !noPickLeft &&
+                  !isFull &&
+                  (resolvedDraftOrder.length === 0 || isUserDraftTurn);
+                const canTwoWaySign =
+                  Boolean(onSignProspectTwoWay) &&
+                  !isDrafted &&
+                  prospect.projectedRound === 2 &&
+                  prospect.age <= 21 &&
+                  capReport.twoWayCount < CBA_CONSTANTS.TWO_WAY_MAX;
+
+                return (
+                  <div
+                    key={prospect.id}
+                    className={`flex flex-wrap items-center justify-between gap-3 rounded-xl border p-3 ${
+                      isDrafted
+                        ? 'border-emerald-500/40 bg-emerald-950/20'
+                        : 'border-slate-800 bg-slate-950/70'
+                    }`}
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                          #{pickRank} • R{prospect.projectedRound}
+                        </span>
+                        <span className="truncate text-xs font-extrabold text-white">
+                          {prospect.name}
+                        </span>
+                        <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-bold text-sky-300">
+                          {prospect.position}
+                        </span>
+                      </div>
+                      <div className="mt-1 text-[11px] text-slate-400">
+                        {prospect.archetype} • Usia {prospect.age}
+                      </div>
+                      <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px]">
+                        <span className="font-bold text-white">
+                          OVR {prospect.overall}
+                        </span>
+                        <span className="font-bold text-emerald-300">
+                          POT {prospect.potential}
+                        </span>
+                        <span className="text-amber-200">
+                          Rookie {formatEuroM(prospect.rookieScaleSalary)}/thn
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={!canDraftNow}
+                        onClick={() => onDraftProspect(prospect)}
+                        className={`min-h-[44px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
+                          isDrafted
+                            ? 'bg-emerald-500/20 text-emerald-300'
+                            : !canDraftNow
+                              ? 'bg-slate-800 text-slate-500'
+                              : 'bg-amber-400 text-slate-950 hover:bg-amber-300'
+                        }`}
+                      >
+                        {isDrafted ? 'Terpilih' : 'Pilih Pemain (Draft)'}
+                      </button>
+
+                      {prospect.projectedRound === 2 &&
+                        !isDrafted &&
+                        onSignProspectTwoWay && (
+                          <button
+                            type="button"
+                            disabled={!canTwoWaySign}
+                            onClick={() => onSignProspectTwoWay(prospect)}
+                            title={
+                              prospect.age > 21
+                                ? 'Hanya prospek usia <= 21 tahun'
+                                : capReport.twoWayCount >=
+                                    CBA_CONSTANTS.TWO_WAY_MAX
+                                  ? 'Slot Akademi Two-Way penuh (2/2)'
+                                  : 'Rekrut langsung ke Slot Akademi Two-Way (€0,45M bebas Cap)'
+                            }
+                            className="min-h-[44px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
+                          >
+                            Rekrut Two-Way U-21
+                          </button>
+                        )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
 
-      {/* SUB-TAB 3: BURSA FREE AGENT */}
+      {/* SUB-TAB 3: BURSA FREE AGENT (3 GELOMBANG) */}
       {subTab === 'FREE_AGENT' && (
-        <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h3 className="text-sm font-bold text-white">
-                ✍️ Bursa Free Agent ({filteredFreeAgents.length} Pemain)
-              </h3>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                Rekrut memakai Cap Space ({formatEuroM(capReport.availableCapSpace)}),
-                MLE ({capReport.canUseTaxpayerMLE ? formatEuroM(cbaState.finances.mleRemaining) : 'Terkunci'}),
-                Veteran Min (€0,90M), atau slot Two-Way (€0,45M).
-              </p>
-            </div>
-            <select
-              value={faPosFilter}
-              onChange={(e) => setFaPosFilter(e.target.value)}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
-            >
-              <option value="ALL">Semua Posisi</option>
-              {POS_OPTIONS.map((p) => (
-                <option key={p} value={p}>
-                  {p}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {filteredFreeAgents.map((fa) => {
-              const checkStandard = validateContractSigning({
-                roster: cbaState.roster,
-                finances: cbaState.finances,
-                offeredSalary: fa.contract.annualSalary,
-                isBirdRightsExtension: false,
-                isTwoWaySigning: false,
-              });
-              const checkTwoWay = fa.contract.isTwoWay
-                ? validateContractSigning({
-                    roster: cbaState.roster,
-                    finances: cbaState.finances,
-                    offeredSalary: CBA_CONSTANTS.TWO_WAY_SALARY,
-                    isBirdRightsExtension: false,
-                    isTwoWaySigning: true,
-                  })
-                : null;
-              const vetMinAllowed = validateContractSigning({
-                roster: cbaState.roster,
-                finances: cbaState.finances,
-                offeredSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
-                isBirdRightsExtension: false,
-              });
-
-              return (
-                <div
-                  key={fa.id}
-                  className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+        <div className="space-y-4">
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h3 className="text-sm font-bold text-white">
+                  ✍️ Bursa Free Agent 3 Gelombang ({filteredFreeAgents.length}{' '}
+                  Pemain)
+                </h3>
+                <p className="mt-0.5 text-[11px] text-slate-400">
+                  Gelombang Aktif:{' '}
+                  <strong className="text-amber-300">
+                    Gelombang {currentFaWave}/3
+                  </strong>{' '}
+                  • Sisa Cap Space:{' '}
+                  <strong className="text-emerald-300">
+                    {formatEuroM(capReport.availableCapSpace)}
+                  </strong>{' '}
+                  • Sisa MLE:{' '}
+                  <strong className="text-sky-300">
+                    {capReport.canUseTaxpayerMLE
+                      ? formatEuroM(cbaState.finances.mleRemaining)
+                      : 'Terkunci'}
+                  </strong>
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                {onAdvanceFreeAgencyWave && (
+                  <button
+                    type="button"
+                    onClick={onAdvanceFreeAgencyWave}
+                    className="min-h-[44px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                  >
+                    {currentFaWave < 3
+                      ? 'Lanjut ke Gelombang Berikutnya'
+                      : 'Simulasikan Aktivitas Pasar AI'}
+                  </button>
+                )}
+                <select
+                  value={faPosFilter}
+                  onChange={(e) => setFaPosFilter(e.target.value)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
                 >
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
-                          {fa.position}
-                        </span>
-                        <span className="text-xs font-extrabold text-white">
-                          {fa.name}
-                        </span>
-                        {fa.contract.isTwoWay && (
-                          <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                            Kandidat Two-Way
+                  <option value="ALL">Semua Posisi</option>
+                  {POS_OPTIONS.map((p) => (
+                    <option key={p} value={p}>
+                      {p}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
+            {/* Filter 3 Gelombang Free Agency */}
+            <div className="mt-3 flex flex-wrap gap-2">
+              {(
+                [
+                  { id: 'ALL', label: 'Semua Gelombang' },
+                  { id: 1, label: 'Gelombang 1: Bintang 78+' },
+                  { id: 2, label: 'Gelombang 2: Rotasi 70-77' },
+                  { id: 3, label: 'Gelombang 3: Veteran Min' },
+                ] as const
+              ).map((w) => (
+                <button
+                  key={String(w.id)}
+                  type="button"
+                  onClick={() => setFaWaveFilter(w.id)}
+                  className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
+                    faWaveFilter === w.id
+                      ? 'border-amber-400 bg-amber-400 text-slate-950'
+                      : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                  }`}
+                >
+                  {w.label}
+                </button>
+              ))}
+            </div>
+
+            {cbaState.lastAiFaLogs && cbaState.lastAiFaLogs.length > 0 && (
+              <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/65 p-3">
+                <div className="mb-1 text-[11px] font-bold text-amber-300">
+                  Aktivitas Perekrutan Klub AI Gelombang Terakhir:
+                </div>
+                <div className="max-h-[110px] space-y-1 overflow-y-auto pr-1 text-[11px] text-slate-300">
+                  {cbaState.lastAiFaLogs.map((line, i) => (
+                    <div key={`${i}_${line.slice(0, 12)}`}>• {line}</div>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            <div className="mt-4 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+              {filteredFreeAgents.map((fa) => {
+                const checkTwoWay =
+                  fa.contract.isTwoWay || fa.age <= 21
+                    ? validateContractSigning({
+                        roster: cbaState.roster,
+                        finances: cbaState.finances,
+                        offeredSalary: CBA_CONSTANTS.TWO_WAY_SALARY,
+                        isBirdRightsExtension: false,
+                        isTwoWaySigning: true,
+                        candidateAge: fa.age,
+                      })
+                    : null;
+
+                return (
+                  <div
+                    key={fa.id}
+                    className="flex flex-col justify-between gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3.5"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                            {fa.position}
                           </span>
-                        )}
+                          <span className="text-xs font-extrabold text-white">
+                            {fa.name}
+                          </span>
+                          <span
+                            className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                              fa.waveTier === 1
+                                ? 'bg-amber-500/20 text-amber-300'
+                                : fa.waveTier === 2
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-slate-800 text-slate-300'
+                            }`}
+                          >
+                            Gelombang {fa.waveTier}
+                          </span>
+                          {(fa.contract.isTwoWay || fa.age <= 21) && (
+                            <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
+                              Kandidat Two-Way
+                            </span>
+                          )}
+                        </div>
+                        <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-400">
+                          <span>Usia {fa.age}</span>
+                          <span className="font-bold text-amber-300">
+                            OVR {fa.overall}
+                          </span>
+                          <span className="font-bold text-emerald-300">
+                            POT {fa.potential}
+                          </span>
+                          <span>Target: {fa.preferredYears} thn</span>
+                        </div>
                       </div>
-                      <div className="mt-1 flex flex-wrap gap-2 text-[11px] text-slate-400">
-                        <span>Usia {fa.age}</span>
-                        <span className="font-bold text-amber-300">
-                          OVR {fa.overall}
-                        </span>
-                        <span className="font-bold text-emerald-300">
-                          POT {fa.potential}
-                        </span>
+                      <div className="text-right">
+                        <div className="text-xs font-extrabold text-emerald-300">
+                          {formatEuroM(fa.askingSalary)}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Permintaan /thn
+                        </div>
                       </div>
                     </div>
-                    <div className="text-right">
-                      <div className="text-xs font-extrabold text-emerald-300">
-                        {formatEuroM(fa.contract.annualSalary)}
-                      </div>
-                      <div className="text-[10px] text-slate-400">
-                        {checkStandard.allowed && checkStandard.methodUsed
-                          ? `Jalur: ${CONTRACT_TYPE_LABEL[checkStandard.methodUsed]}`
-                          : checkTwoWay?.allowed
-                            ? 'Jalur: Two-Way'
-                            : 'Di luar Cap/MLE'}
-                      </div>
-                    </div>
-                  </div>
 
-                  <div className="flex flex-wrap gap-2">
-                    {fa.contract.isTwoWay ? (
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        disabled={!checkTwoWay?.allowed}
-                        onClick={() =>
-                          onSignFreeAgent(
-                            fa,
-                            CBA_CONSTANTS.TWO_WAY_SALARY,
-                            1,
-                            true
-                          )
-                        }
-                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                        onClick={() => {
+                          setFaOfferTarget(fa);
+                          setFaOfferSalary(fa.askingSalary);
+                          setFaOfferYears(fa.preferredYears);
+                          setFaUseMLE(
+                            capReport.totalCapPayroll >
+                              CBA_CONSTANTS.SOFT_SALARY_CAP &&
+                              capReport.canUseTaxpayerMLE &&
+                              cbaState.finances.mleRemaining > 0
+                          );
+                          setFaOfferFeedback(null);
+                        }}
+                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                       >
-                        Kontrak Two-Way (€0,45M)
+                        Tawar Kontrak
                       </button>
-                    ) : (
-                      <button
-                        type="button"
-                        disabled={!checkStandard.allowed}
-                        onClick={() =>
-                          onSignFreeAgent(
-                            fa,
-                            fa.contract.annualSalary,
-                            2,
-                            false
-                          )
-                        }
-                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
-                      >
-                        {checkStandard.allowed && checkStandard.methodUsed
-                          ? `Rekrut (${CONTRACT_TYPE_LABEL[checkStandard.methodUsed]})`
-                          : 'Cap / MLE Tidak Cukup'}
-                      </button>
-                    )}
 
-                    {!fa.contract.isTwoWay &&
-                      fa.contract.annualSalary <= 2.2 &&
-                      !checkStandard.allowed &&
-                      vetMinAllowed.allowed && (
+                      {(fa.contract.isTwoWay || fa.age <= 21) && (
                         <button
                           type="button"
+                          disabled={!checkTwoWay?.allowed}
                           onClick={() =>
                             onSignFreeAgent(
                               fa,
-                              CBA_CONSTANTS.VETERAN_MINIMUM,
+                              CBA_CONSTANTS.TWO_WAY_SALARY,
                               1,
-                              false
+                              true
                             )
                           }
-                          className="min-h-[44px] rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-bold text-amber-200"
+                          className="min-h-[44px] rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                         >
-                          Tawar Vet Min (€0,90M)
+                          Two-Way (€0,45M)
                         </button>
                       )}
+                    </div>
                   </div>
-                </div>
-              );
-            })}
+                );
+              })}
+            </div>
           </div>
         </div>
       )}
@@ -1295,6 +1649,36 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 : 'border-rose-500/50 bg-rose-950/25'
             }`}
           >
+            <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
+              <span
+                className={`rounded-full border px-2.5 py-0.5 font-extrabold ${
+                  isTradeDeadlinePassed
+                    ? 'border-rose-500/50 bg-rose-500/20 text-rose-200'
+                    : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
+                }`}
+              >
+                {isOffseason
+                  ? '🟢 Bursa Offseason Terbuka'
+                  : isTradeDeadlinePassed
+                    ? `⛔ Trade Deadline Terlewat (Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK})`
+                    : `📅 Trade Deadline: Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK}`}
+              </span>
+              <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-bold text-amber-200">
+                Aturan CBA:{' '}
+                {capReport.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON
+                  ? '100% (Second Apron · Maks 1 Pemain)'
+                  : capReport.totalCapPayroll >= CBA_CONSTANTS.FIRST_APRON
+                    ? '110% (First Apron)'
+                    : capReport.totalCapPayroll <= CBA_CONSTANTS.SOFT_SALARY_CAP
+                      ? 'Under Cap (Bebas hingga €110M) / 125%'
+                      : '125% (+€0,25M)'}
+              </span>
+              <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-bold text-slate-200">
+                Skor Paket: Anda {userPackageScore} pts vs{' '}
+                {activePartnerClub?.shortName ?? 'AI'} {partnerPackageScore} pts
+              </span>
+            </div>
+
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <div className="flex flex-wrap items-center gap-2">
@@ -1305,15 +1689,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         : 'bg-rose-500 text-white'
                     }`}
                   >
-                    {tradeEval.isLegal ? 'TRADE SAH' : 'TRADE DITOLAK'}
+                    {tradeEval.isLegal ? 'CBA SAH' : 'CBA DITOLAK'}
                   </span>
                   <span className="text-xs font-bold text-white">
                     Keluar: {formatEuroM(outSalaryTotal)}
                     {selectedOutPickIds.length > 0
                       ? ` + ${selectedOutPickIds.length} Pick`
                       : ''}{' '}
-                    • Masuk: {formatEuroM(inSalaryTotal)} • Proyeksi Cap:{' '}
-                    {formatEuroM(projectedTradePayroll)}
+                    • Masuk: {formatEuroM(inSalaryTotal)}
+                    {selectedInPickIds.length > 0
+                      ? ` + ${selectedInPickIds.length} Pick`
+                      : ''}{' '}
+                    • Proyeksi Cap: {formatEuroM(projectedTradePayroll)}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-200">
@@ -1325,26 +1712,50 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 disabled={!tradeEval.isLegal || !activePartnerClub}
                 onClick={() => {
                   if (!activePartnerClub) return;
-                  onExecuteTrade({
+                  const result = onExecuteTrade({
                     partnerClubId: activePartnerClub.id,
                     outgoingPlayers,
                     incomingPlayers,
                     outgoingPickIds: selectedOutPickIds,
+                    incomingPickIds: selectedInPickIds,
                   });
-                  setSelectedOutIds([]);
-                  setSelectedInIds([]);
-                  setSelectedOutPickIds([]);
+                  if (result) {
+                    setTradeOutcome(result);
+                    if (result.accepted) {
+                      setSelectedOutIds([]);
+                      setSelectedInIds([]);
+                      setSelectedOutPickIds([]);
+                      setSelectedInPickIds([]);
+                    }
+                  } else {
+                    setSelectedOutIds([]);
+                    setSelectedInIds([]);
+                    setSelectedOutPickIds([]);
+                    setSelectedInPickIds([]);
+                  }
                 }}
                 className="min-h-[44px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
               >
-                Eksekusi Trade
+                Ajukan Pertukaran
               </button>
             </div>
+
+            {tradeOutcome && (
+              <div
+                className={`mt-3 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                  tradeOutcome.accepted
+                    ? 'border-emerald-400/50 bg-emerald-950/40 text-emerald-200'
+                    : 'border-amber-400/50 bg-amber-950/40 text-amber-200'
+                }`}
+              >
+                {tradeOutcome.reason}
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* Outgoing Assets */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+            <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
               <h3 className="text-sm font-bold text-white">
                 📤 Aset Keluar ({gamerClub.shortName})
               </h3>
@@ -1362,7 +1773,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                             : [...prev, p.id]
                         )
                       }
-                      className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
+                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
                         checked
                           ? 'border-amber-400 bg-amber-500/15'
                           : 'border-slate-800 bg-slate-950/70 hover:bg-slate-800/70'
@@ -1423,8 +1834,8 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               )}
             </div>
 
-            {/* Incoming Players from REAL AI Club */}
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-3">
+            {/* Incoming Assets from REAL AI Club */}
+            <div className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-sm font-bold text-white">
                   📥 Target Klub AI
@@ -1434,6 +1845,8 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   onChange={(e) => {
                     setPartnerClubId(e.target.value);
                     setSelectedInIds([]);
+                    setSelectedInPickIds([]);
+                    setTradeOutcome(null);
                   }}
                   className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-white"
                 >
@@ -1444,7 +1857,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   ))}
                 </select>
               </div>
-              <div className="max-h-[360px] space-y-1.5 overflow-y-auto pr-1">
+              <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-1">
                 {partnerPlayers.map((p) => {
                   const checked = selectedInIds.includes(p.id);
                   return (
@@ -1458,7 +1871,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                             : [...prev, p.id]
                         )
                       }
-                      className={`flex w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
+                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
                         checked
                           ? 'border-emerald-400 bg-emerald-500/15'
                           : 'border-slate-800 bg-slate-950/70 hover:bg-slate-800/70'
@@ -1480,10 +1893,750 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   );
                 })}
               </div>
+
+              {partnerPicks.length > 0 && (
+                <div className="border-t border-slate-800 pt-2.5">
+                  <div className="mb-1.5 text-[11px] font-bold text-emerald-200">
+                    Sertakan Draft Pick Masuk ({activePartnerClub?.shortName}):
+                  </div>
+                  <div className="flex flex-wrap gap-2">
+                    {partnerPicks.map((pick) => {
+                      const active = selectedInPickIds.includes(pick.id);
+                      return (
+                        <button
+                          key={pick.id}
+                          type="button"
+                          onClick={() =>
+                            setSelectedInPickIds((prev) =>
+                              prev.includes(pick.id)
+                                ? prev.filter((id) => id !== pick.id)
+                                : [...prev, pick.id]
+                            )
+                          }
+                          className={`min-h-[44px] rounded-lg border px-2.5 text-[11px] font-semibold ${
+                            active
+                              ? 'border-emerald-400 bg-emerald-400 text-slate-950'
+                              : 'border-slate-700 bg-slate-950 text-emerald-200'
+                          }`}
+                        >
+                          {active ? '✓ ' : ''}🎫 R{pick.round} •{' '}
+                          {pick.seasonYear}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
       )}
+      {/* MODAL NEGOSIASI KONTRAK INTERAKTIF */}
+      {negotiatingPlayer && (() => {
+        const fairSalary = estimateFairMarketSalary({
+          overall: negotiatingPlayer.overall,
+          age: negotiatingPlayer.age,
+          yearsWithClub: negotiatingPlayer.contract.yearsWithClub,
+        });
+        const maxAllowed = calculateMaxAllowedSalary(
+          negotiatingPlayer.contract.yearsWithClub
+        );
+        const willingnessScore = calculateContractOfferWillingness({
+          player: negotiatingPlayer,
+          offer: {
+            offeredSalary: offerSalary,
+            offeredYears: offerYears,
+            useMLEIfOverCap,
+          },
+          squadMorale,
+        });
+        const hasFullBird = negotiatingPlayer.contract.yearsWithClub >= 2;
+        const hasEarlyBird = negotiatingPlayer.contract.yearsWithClub === 1;
+        const salaryDelta = round2(
+          offerSalary - negotiatingPlayer.contract.annualSalary
+        );
+        const projectedPayroll = round2(capReport.totalCapPayroll + salaryDelta);
+        const projectedCapSpace = round2(
+          Math.max(0, CBA_CONSTANTS.SOFT_SALARY_CAP - projectedPayroll)
+        );
+        const isClubOverSoftCap =
+          capReport.totalCapPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP ||
+          projectedPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP;
+        const mleRemaining = round2(cbaState.finances.mleRemaining);
+        const canCheckMLE =
+          isClubOverSoftCap &&
+          mleRemaining > 0 &&
+          capReport.totalCapPayroll < CBA_CONSTANTS.SECOND_APRON;
+        const triggersHardCapOnSubmit =
+          !hasFullBird &&
+          !hasEarlyBird &&
+          isClubOverSoftCap &&
+          useMLEIfOverCap &&
+          offerSalary > CBA_CONSTANTS.MLE_TAXPAYER;
+
+        const willingnessColorClass =
+          willingnessScore >= 70
+            ? 'bg-emerald-500 text-emerald-300'
+            : willingnessScore >= 50
+              ? 'bg-amber-400 text-amber-300'
+              : 'bg-rose-500 text-rose-300';
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="contract-negotiation-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          >
+            <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-slate-700 bg-slate-900 p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="rounded bg-slate-800 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                      {negotiatingPlayer.position}
+                    </span>
+                    <h3
+                      id="contract-negotiation-title"
+                      className="text-base font-extrabold text-white"
+                    >
+                      Negosiasi Kontrak — {negotiatingPlayer.name}
+                    </h3>
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-slate-400">
+                    <span>Usia {negotiatingPlayer.age}</span>
+                    <span>•</span>
+                    <span>
+                      OVR{' '}
+                      <strong className="text-amber-300">
+                        {negotiatingPlayer.overall}
+                      </strong>
+                    </span>
+                    <span>•</span>
+                    <span>
+                      Kontrak saat ini:{' '}
+                      <strong className="text-slate-200">
+                        {formatEuroM(negotiatingPlayer.contract.annualSalary)}/thn
+                      </strong>{' '}
+                      ({negotiatingPlayer.contract.yearsRemaining} thn)
+                    </span>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setNegotiatingPlayerId(null)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              {/* Status Hak Kontrak & Estimasi Harga Pasar */}
+              <div className="mt-3 grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Estimasi Harga Pasar
+                  </div>
+                  <div className="mt-1 text-base font-extrabold text-emerald-300 tabular-nums">
+                    {formatEuroM(fairSalary)}
+                    <span className="text-[10px] font-normal text-slate-400">
+                      /musim
+                    </span>
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
+                  <div className="text-[10px] uppercase tracking-wider text-slate-400">
+                    Hak Kontrak CBA
+                  </div>
+                  <div className="mt-1 text-xs font-extrabold">
+                    {hasFullBird ? (
+                      <span className="text-sky-300">
+                        BIRD RIGHTS ({negotiatingPlayer.contract.yearsWithClub} thn)
+                      </span>
+                    ) : hasEarlyBird ? (
+                      <span className="text-cyan-300">
+                        EARLY BIRD (1 thn)
+                      </span>
+                    ) : (
+                      <span className="text-slate-300">
+                        Non-Bird (Cap / MLE)
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* Slider Tawaran Gaji */}
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+                <div className="flex items-center justify-between text-xs">
+                  <label
+                    htmlFor="salary-offer-slider"
+                    className="font-bold text-slate-200"
+                  >
+                    Tawaran Gaji Tahunan
+                  </label>
+                  <span className="font-mono text-base font-extrabold text-amber-300 tabular-nums">
+                    {formatEuroM(offerSalary)}/thn
+                  </span>
+                </div>
+                <input
+                  id="salary-offer-slider"
+                  type="range"
+                  min={CBA_CONSTANTS.VETERAN_MINIMUM}
+                  max={maxAllowed}
+                  step={0.1}
+                  value={offerSalary}
+                  onChange={(e) => {
+                    setOfferSalary(round2(Number(e.target.value)));
+                    setNegotiationFeedback(null);
+                  }}
+                  className="mt-2.5 h-2 w-full cursor-pointer accent-emerald-400"
+                />
+                <div className="mt-1.5 flex items-center justify-between text-[10px] text-slate-400">
+                  <span>Min: {formatEuroM(CBA_CONSTANTS.VETERAN_MINIMUM)}</span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOfferSalary(
+                        round2(
+                          Math.max(
+                            CBA_CONSTANTS.VETERAN_MINIMUM,
+                            Math.min(maxAllowed, fairSalary)
+                          )
+                        )
+                      );
+                      setNegotiationFeedback(null);
+                    }}
+                    className="font-bold text-emerald-300 underline hover:text-emerald-200"
+                  >
+                    Sesuaikan Harga Pasar ({formatEuroM(fairSalary)})
+                  </button>
+                  <span>Maks CBA: {formatEuroM(maxAllowed)}</span>
+                </div>
+              </div>
+
+              {/* Pilihan Durasi 1 - 5 Tahun */}
+              <div className="mt-3">
+                <div className="mb-1.5 text-xs font-bold text-slate-200">
+                  Durasi Kontrak Baru (1–5 Tahun)
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[1, 2, 3, 4, 5].map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => {
+                        setOfferYears(yr);
+                        setNegotiationFeedback(null);
+                      }}
+                      className={`min-h-[44px] rounded-xl border text-xs font-extrabold transition-colors ${
+                        offerYears === yr
+                          ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                          : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {yr} Thn
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {/* Kotak Centang Mid-Level Exception jika Klub di Atas Soft Cap */}
+              {isClubOverSoftCap && (
+                <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-950/20 p-3">
+                  <label className="flex cursor-pointer items-start gap-2.5 text-xs">
+                    <input
+                      type="checkbox"
+                      checked={useMLEIfOverCap}
+                      disabled={!canCheckMLE}
+                      onChange={(e) => {
+                        setUseMLEIfOverCap(e.target.checked);
+                        setNegotiationFeedback(null);
+                      }}
+                      className="mt-0.5 h-4 w-4 accent-sky-400"
+                    />
+                    <div>
+                      <div className="font-bold text-sky-200">
+                        Gunakan Sisa Mid-Level Exception ({formatEuroM(mleRemaining)})
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        {!canCheckMLE
+                          ? capReport.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON
+                            ? 'Terkunci: Klub di atas Second Apron (€162,0M).'
+                            : 'Sisa MLE musim ini sudah habis (€0,00M).'
+                          : triggersHardCapOnSubmit
+                            ? '⚠️ Tawaran > €5,50M memakai Full MLE dan memicu Hard Cap First Apron (€148,0M)!'
+                            : 'Di atas Soft Cap, pemain tanpa Bird Rights dapat dikontrak via sisa MLE.'}
+                      </div>
+                    </div>
+                  </label>
+                </div>
+              )}
+
+              {/* Indikator Persentase Kesediaan Pemain (Real-time) */}
+              <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-200">
+                    Kesediaan Pemain (willingnessScore)
+                  </span>
+                  <span
+                    className={`font-mono text-sm font-extrabold tabular-nums ${
+                      willingnessScore >= 70
+                        ? 'text-emerald-300'
+                        : willingnessScore >= 50
+                          ? 'text-amber-300'
+                          : 'text-rose-300'
+                    }`}
+                  >
+                    {willingnessScore}%
+                  </span>
+                </div>
+                <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full rounded-full transition-all duration-200 ${willingnessColorClass.split(' ')[0]}`}
+                    style={{ width: `${willingnessScore}%` }}
+                  />
+                </div>
+                <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                  <span>
+                    {willingnessScore >= 70
+                      ? 'Pemain & agen cenderung menerima tawaran ini (ambang ≥ 70%).'
+                      : willingnessScore >= 50
+                        ? 'Pemain masih ragu; naikkan gaji atau sesuaikan durasi.'
+                        : 'Tawaran terlalu rendah dan berpotensi langsung ditolak.'}
+                  </span>
+                  <span className="tabular-nums">
+                    Proyeksi Payroll: <strong className="text-white">{formatEuroM(projectedPayroll)}</strong> • Cap Space: <strong className="text-emerald-300">{formatEuroM(projectedCapSpace)}</strong>
+                  </span>
+                </div>
+              </div>
+
+              {negotiationFeedback && (
+                <div
+                  className={`mt-3 rounded-xl border p-3 text-xs font-semibold ${
+                    negotiationFeedback.accepted
+                      ? 'border-emerald-500/45 bg-emerald-950/35 text-emerald-200'
+                      : 'border-rose-500/45 bg-rose-950/35 text-rose-200'
+                  }`}
+                >
+                  {negotiationFeedback.message}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setNegotiatingPlayerId(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const result = onExtendContract(
+                      negotiatingPlayer.id,
+                      offerSalary,
+                      offerYears,
+                      useMLEIfOverCap
+                    );
+                    if (result && !result.accepted) {
+                      setNegotiationFeedback({
+                        accepted: false,
+                        message: result.feedback,
+                      });
+                    } else {
+                      setNegotiatingPlayerId(null);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  Ajukan Tawaran
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL KONFIRMASI WAIVE & STRETCH PROVISION */}
+      {waiveModalPlayer && (() => {
+        const preview = previewWaiveImpact({
+          playerId: waiveModalPlayer.id,
+          roster: cbaState.roster,
+          finances: cbaState.finances,
+          useStretchProvision: waiveUseStretch,
+        });
+        if (!preview) return null;
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="waive-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          >
+            <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-rose-500/40 bg-slate-900 p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3
+                    id="waive-modal-title"
+                    className="text-base font-extrabold text-white"
+                  >
+                    Lepas / Waive — {waiveModalPlayer.name}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {waiveModalPlayer.position} • OVR {waiveModalPlayer.overall} • Kontrak{' '}
+                    {formatEuroM(waiveModalPlayer.contract.annualSalary)}/thn (
+                    {waiveModalPlayer.contract.yearsRemaining} thn tersisa)
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setWaiveModalPlayerId(null)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              {!waiveModalPlayer.contract.isTwoWay && (
+                <div className="mt-4 space-y-2">
+                  <div className="text-xs font-bold text-slate-200">
+                    Pilih Skema Pelepasan Kontrak
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <button
+                      type="button"
+                      onClick={() => setWaiveUseStretch(false)}
+                      className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
+                        !waiveUseStretch
+                          ? 'border-rose-400 bg-rose-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:bg-slate-800/70'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold">Standard Waive</div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Dead Cap 60% gaji tahun berjalan ditanggung penuh musim ini.
+                      </div>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={!preview.canStretch}
+                      onClick={() => setWaiveUseStretch(true)}
+                      className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
+                        waiveUseStretch && preview.canStretch
+                          ? 'border-amber-400 bg-amber-500/15 text-white'
+                          : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:bg-slate-800/70 disabled:cursor-not-allowed disabled:opacity-50'
+                      }`}
+                    >
+                      <div className="text-xs font-extrabold">
+                        Stretch Provision (Cicil 2 Musim)
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        {preview.canStretch
+                          ? '70% total sisa kontrak dicicil rata 2 musim untuk membuka ruang gaji segera.'
+                          : preview.stretchIneligibleReason}
+                      </div>
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Simulasi Perubahan Cap Space & Dead Cap */}
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-2.5 text-xs">
+                <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
+                  Simulasi Dampak Salary Cap
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Cap Space</span>
+                  <span className="font-mono font-extrabold text-emerald-300 tabular-nums">
+                    {formatEuroM(preview.currentCapSpace)} →{' '}
+                    {formatEuroM(preview.projectedCapSpace)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Total Payroll Cap</span>
+                  <span className="font-mono font-bold text-white tabular-nums">
+                    {formatEuroM(preview.currentTotalPayroll)} →{' '}
+                    {formatEuroM(preview.projectedTotalPayroll)}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Dead Cap Musim Ini</span>
+                  <span className="font-mono font-extrabold text-rose-300 tabular-nums">
+                    {formatEuroM(preview.currentDeadCap)} →{' '}
+                    {formatEuroM(preview.projectedDeadCap)} (+
+                    {formatEuroM(preview.addedDeadCap)})
+                  </span>
+                </div>
+                {preview.nextSeasonDeadCap > 0 && (
+                  <div className="flex items-center justify-between">
+                    <span className="text-slate-400">
+                      Cicilan Dead Cap Musim Depan
+                    </span>
+                    <span className="font-mono font-bold text-amber-300 tabular-nums">
+                      +{formatEuroM(preview.nextSeasonDeadCap)}
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-3 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-2 text-[11px] text-sky-200">
+                Pemain yang dilepas akan langsung masuk ke{' '}
+                <strong>Bursa Free Agent</strong> sehingga dapat direkrut kembali oleh klub lain.
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setWaiveModalPlayerId(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  disabled={!preview.canWaive}
+                  onClick={() => {
+                    onWaivePlayer(
+                      waiveModalPlayer.id,
+                      waiveUseStretch && preview.canStretch
+                    );
+                    setWaiveModalPlayerId(null);
+                  }}
+                  className="min-h-[44px] rounded-xl bg-rose-500 px-5 text-xs font-extrabold text-white hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  Konfirmasi Lepas / Waive
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* MODAL TAWAR KONTRAK FREE AGENT */}
+      {faOfferTarget && (() => {
+        const previewSign = signFreeAgentPlayer({
+          freeAgent: faOfferTarget,
+          roster: cbaState.roster,
+          finances: ensureExtendedClubFinances(cbaState.finances),
+          squadMorale,
+          offeredSalary: faOfferSalary,
+          offeredYears: faOfferYears,
+          useMLE: faUseMLE,
+        });
+        const maxOfferCap = Math.max(
+          round2(faOfferTarget.askingSalary * 1.5),
+          calculateMaxAllowedSalary(0)
+        );
+        const projectedPayrollFa = round2(
+          capReport.totalCapPayroll + faOfferSalary
+        );
+        const projectedSpaceFa = round2(
+          Math.max(0, CBA_CONSTANTS.SOFT_SALARY_CAP - projectedPayrollFa)
+        );
+
+        return (
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="fa-offer-modal-title"
+            className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 backdrop-blur-sm"
+          >
+            <div className="max-h-[92vh] w-full max-w-lg overflow-y-auto rounded-2xl border border-emerald-500/40 bg-slate-900 p-5 shadow-2xl">
+              <div className="flex items-start justify-between gap-3 border-b border-slate-800 pb-3">
+                <div>
+                  <h3
+                    id="fa-offer-modal-title"
+                    className="text-base font-extrabold text-white"
+                  >
+                    Tawar Kontrak Free Agent — {faOfferTarget.name}
+                  </h3>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    {faOfferTarget.position} • OVR {faOfferTarget.overall} •
+                    Usia {faOfferTarget.age} • Gelombang {faOfferTarget.waveTier}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setFaOfferTarget(null)}
+                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Tutup
+                </button>
+              </div>
+
+              <div className="mt-4 grid grid-cols-2 gap-2.5">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
+                  <div className="text-[11px] text-slate-400">
+                    Permintaan Pasar
+                  </div>
+                  <div className="mt-0.5 text-sm font-extrabold text-amber-300">
+                    {formatEuroM(faOfferTarget.askingSalary)}/thn (
+                    {faOfferTarget.preferredYears} thn)
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
+                  <div className="text-[11px] text-slate-400">
+                    Sisa Cap / MLE Klub
+                  </div>
+                  <div className="mt-0.5 text-sm font-extrabold text-emerald-300">
+                    {formatEuroM(capReport.availableCapSpace)} /{' '}
+                    {capReport.canUseTaxpayerMLE
+                      ? formatEuroM(cbaState.finances.mleRemaining)
+                      : 'Terkunci'}
+                  </div>
+                </div>
+              </div>
+
+              <div className="mt-4 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-200">
+                    Tawaran Gaji Tahunan
+                  </span>
+                  <span className="font-mono font-extrabold text-emerald-300">
+                    {formatEuroM(faOfferSalary)}/thn
+                  </span>
+                </div>
+                <input
+                  type="range"
+                  min={CBA_CONSTANTS.VETERAN_MINIMUM}
+                  max={maxOfferCap}
+                  step={0.1}
+                  value={faOfferSalary}
+                  onChange={(e) => {
+                    setFaOfferSalary(round2(Number(e.target.value)));
+                    setFaOfferFeedback(null);
+                  }}
+                  className="w-full accent-emerald-400"
+                />
+              </div>
+
+              <div className="mt-4">
+                <div className="mb-1.5 text-xs font-bold text-slate-200">
+                  Durasi Kontrak
+                </div>
+                <div className="grid grid-cols-5 gap-2">
+                  {[1, 2, 3, 4, 5].map((yr) => (
+                    <button
+                      key={yr}
+                      type="button"
+                      onClick={() => {
+                        setFaOfferYears(yr);
+                        setFaOfferFeedback(null);
+                      }}
+                      className={`min-h-[44px] rounded-xl border text-xs font-extrabold ${
+                        faOfferYears === yr
+                          ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                          : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
+                      }`}
+                    >
+                      {yr} Thn
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {capReport.totalCapPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP &&
+                capReport.canUseTaxpayerMLE &&
+                cbaState.finances.mleRemaining > 0 && (
+                  <label className="mt-4 flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-sky-500/35 bg-sky-950/25 px-3 py-2 text-xs text-sky-100">
+                    <input
+                      type="checkbox"
+                      checked={faUseMLE}
+                      onChange={(e) => {
+                        setFaUseMLE(e.target.checked);
+                        setFaOfferFeedback(null);
+                      }}
+                      className="h-4 w-4 accent-sky-400"
+                    />
+                    <span>
+                      Gunakan Sisa Mid-Level Exception (
+                      <strong>
+                        {formatEuroM(cbaState.finances.mleRemaining)}
+                      </strong>
+                      )
+                    </span>
+                  </label>
+                )}
+
+              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-400">Proyeksi Cap Space</span>
+                  <span className="font-mono font-bold text-white">
+                    Payroll {formatEuroM(projectedPayrollFa)} • Space{' '}
+                    {formatEuroM(projectedSpaceFa)}
+                  </span>
+                </div>
+                <p
+                  className={`mt-1.5 text-[11px] font-semibold ${
+                    previewSign.accepted ? 'text-emerald-300' : 'text-amber-300'
+                  }`}
+                >
+                  {previewSign.accepted
+                    ? '✅ Tawaran memenuhi ekspektasi pemain & aturan CBA.'
+                    : previewSign.feedback}
+                </p>
+              </div>
+
+              {faOfferFeedback && (
+                <div
+                  className={`mt-3 rounded-xl border p-3 text-xs font-semibold ${
+                    faOfferFeedback.accepted
+                      ? 'border-emerald-500/45 bg-emerald-950/35 text-emerald-200'
+                      : 'border-rose-500/45 bg-rose-950/35 text-rose-200'
+                  }`}
+                >
+                  {faOfferFeedback.message}
+                </div>
+              )}
+
+              <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setFaOfferTarget(null)}
+                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                >
+                  Batal
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (onOfferFreeAgent) {
+                      const res = onOfferFreeAgent(
+                        faOfferTarget,
+                        faOfferSalary,
+                        faOfferYears,
+                        faUseMLE
+                      );
+                      if (res.accepted) {
+                        setFaOfferTarget(null);
+                      } else {
+                        setFaOfferFeedback({
+                          accepted: false,
+                          message: res.feedback,
+                        });
+                      }
+                    } else {
+                      onSignFreeAgent(
+                        faOfferTarget,
+                        faOfferSalary,
+                        faOfferYears,
+                        false
+                      );
+                      setFaOfferTarget(null);
+                    }
+                  }}
+                  className="min-h-[44px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  Ajukan Tawaran
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </section>
   );
 };

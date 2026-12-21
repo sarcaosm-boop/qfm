@@ -1,0 +1,1380 @@
+// ============================================================================
+// 60FPS TACTICAL 2D PITCH VISUALIZER (SYNCED WITH LINEUP SLOTS, SUBS & SHIFTS)
+// File: src/components/ClassicMatchPitch2D.tsx
+// ============================================================================
+
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { DynastyPlayerEntity, TacticalPosition } from '../types/dynasty';
+import { LineupSlotAssignment } from '../engine/narrativeAdapter';
+import { LiveMatchTimelineEvent } from '../engine/quantumEngine';
+
+interface ClassicMatchPitch2DProps {
+  homeClubName: string;
+  awayClubName: string;
+  homeFormation: string;
+  awayFormation: string;
+  homePhilosophy?: string;
+  awayPhilosophy?: string;
+  homePossession: number;
+  homeRoster: DynastyPlayerEntity[];
+  awayRoster: DynastyPlayerEntity[];
+  homeStartingXI: LineupSlotAssignment[];
+  awayStartingXI: LineupSlotAssignment[];
+  visibleEvents: LiveMatchTimelineEvent[];
+  latestEvent: LiveMatchTimelineEvent | null;
+  currentMinute?: number;
+  isPaused?: boolean;
+  playbackSpeed?: number; // 1, 2, atau 3
+  isExpandedView?: boolean;
+  showPlayerNames?: boolean;
+}
+
+interface Vec2 {
+  x: number;
+  y: number;
+}
+
+type SectorRole = 'GK' | 'DEF' | 'MID' | 'FWD';
+
+interface FormationSlotSpec {
+  x: number; // 0.0 - 1.0 (kiri ke kanan)
+  y: number; // 0.0 - 1.0 (atas ke bawah)
+  role: SectorRole;
+  defaultPos: TacticalPosition;
+}
+
+interface SimPlayerNode {
+  slotIndex: number;
+  playerId: string;
+  shortName: string;
+  positionCode: TacticalPosition;
+  shirtNumber: number;
+  role: SectorRole;
+  targetNormX: number;
+  targetNormY: number;
+  x: number;
+  y: number;
+  vx: number;
+  vy: number;
+  phase: number;
+  isSentOff: boolean;
+  subEntryTimer: number; // > 0 saat baru masuk dari garis tepi
+}
+
+const FORMATION_COORDINATES: Record<string, FormationSlotSpec[]> = {
+  '4-3-3': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.42, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.49, y: 0.28, role: 'MID', defaultPos: 'CM' },
+    { x: 0.49, y: 0.72, role: 'MID', defaultPos: 'CM' },
+    { x: 0.72, y: 0.16, role: 'FWD', defaultPos: 'LW' },
+    { x: 0.77, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.72, y: 0.84, role: 'FWD', defaultPos: 'RW' },
+  ],
+  '4-2-3-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.39, y: 0.36, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.39, y: 0.64, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.60, y: 0.18, role: 'MID', defaultPos: 'LW' },
+    { x: 0.62, y: 0.50, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.60, y: 0.82, role: 'MID', defaultPos: 'RW' },
+    { x: 0.78, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-4-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.48, y: 0.15, role: 'MID', defaultPos: 'LW' },
+    { x: 0.46, y: 0.39, role: 'MID', defaultPos: 'CM' },
+    { x: 0.46, y: 0.61, role: 'MID', defaultPos: 'CM' },
+    { x: 0.48, y: 0.85, role: 'MID', defaultPos: 'RW' },
+    { x: 0.74, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.74, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-4-2 Diamond': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.37, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.49, y: 0.27, role: 'MID', defaultPos: 'CM' },
+    { x: 0.49, y: 0.73, role: 'MID', defaultPos: 'CM' },
+    { x: 0.60, y: 0.50, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.75, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.75, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-1-4-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.23, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.20, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.20, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.23, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.35, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.52, y: 0.15, role: 'MID', defaultPos: 'LW' },
+    { x: 0.50, y: 0.38, role: 'MID', defaultPos: 'CM' },
+    { x: 0.50, y: 0.62, role: 'MID', defaultPos: 'CM' },
+    { x: 0.52, y: 0.85, role: 'MID', defaultPos: 'RW' },
+    { x: 0.77, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-3-2-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.42, y: 0.26, role: 'MID', defaultPos: 'CM' },
+    { x: 0.40, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.42, y: 0.74, role: 'MID', defaultPos: 'CM' },
+    { x: 0.60, y: 0.34, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.60, y: 0.66, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.77, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-2-2-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.21, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.39, y: 0.36, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.39, y: 0.64, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.58, y: 0.25, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.58, y: 0.75, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.75, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.75, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '4-5-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.22, y: 0.14, role: 'DEF', defaultPos: 'LB' },
+    { x: 0.19, y: 0.38, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.19, y: 0.62, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.22, y: 0.86, role: 'DEF', defaultPos: 'RB' },
+    { x: 0.45, y: 0.12, role: 'MID', defaultPos: 'LW' },
+    { x: 0.42, y: 0.31, role: 'MID', defaultPos: 'CM' },
+    { x: 0.39, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.42, y: 0.69, role: 'MID', defaultPos: 'CM' },
+    { x: 0.45, y: 0.88, role: 'MID', defaultPos: 'RW' },
+    { x: 0.74, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '3-5-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.22, y: 0.25, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.20, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.22, y: 0.75, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.46, y: 0.11, role: 'MID', defaultPos: 'LWB' },
+    { x: 0.41, y: 0.35, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.41, y: 0.65, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.46, y: 0.89, role: 'MID', defaultPos: 'RWB' },
+    { x: 0.57, y: 0.50, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.75, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.75, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '3-4-3': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.23, y: 0.24, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.23, y: 0.76, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.48, y: 0.13, role: 'MID', defaultPos: 'LWB' },
+    { x: 0.45, y: 0.38, role: 'MID', defaultPos: 'CM' },
+    { x: 0.45, y: 0.62, role: 'MID', defaultPos: 'CM' },
+    { x: 0.48, y: 0.87, role: 'MID', defaultPos: 'RWB' },
+    { x: 0.73, y: 0.17, role: 'FWD', defaultPos: 'LW' },
+    { x: 0.77, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.73, y: 0.83, role: 'FWD', defaultPos: 'RW' },
+  ],
+  '3-4-1-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.22, y: 0.25, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.20, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.22, y: 0.75, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.46, y: 0.13, role: 'MID', defaultPos: 'LWB' },
+    { x: 0.42, y: 0.38, role: 'MID', defaultPos: 'CM' },
+    { x: 0.42, y: 0.62, role: 'MID', defaultPos: 'CM' },
+    { x: 0.46, y: 0.87, role: 'MID', defaultPos: 'RWB' },
+    { x: 0.60, y: 0.50, role: 'MID', defaultPos: 'CAM' },
+    { x: 0.76, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.76, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '3-1-4-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.22, y: 0.25, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.20, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.22, y: 0.75, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.34, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.51, y: 0.13, role: 'MID', defaultPos: 'LWB' },
+    { x: 0.50, y: 0.37, role: 'MID', defaultPos: 'CM' },
+    { x: 0.50, y: 0.63, role: 'MID', defaultPos: 'CM' },
+    { x: 0.51, y: 0.87, role: 'MID', defaultPos: 'RWB' },
+    { x: 0.75, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.75, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '5-3-2': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.24, y: 0.12, role: 'DEF', defaultPos: 'LWB' },
+    { x: 0.19, y: 0.31, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.18, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.19, y: 0.69, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.24, y: 0.88, role: 'DEF', defaultPos: 'RWB' },
+    { x: 0.43, y: 0.28, role: 'MID', defaultPos: 'CM' },
+    { x: 0.40, y: 0.50, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.43, y: 0.72, role: 'MID', defaultPos: 'CM' },
+    { x: 0.72, y: 0.36, role: 'FWD', defaultPos: 'ST' },
+    { x: 0.72, y: 0.64, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '5-4-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.23, y: 0.12, role: 'DEF', defaultPos: 'LWB' },
+    { x: 0.18, y: 0.31, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.17, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.18, y: 0.69, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.23, y: 0.88, role: 'DEF', defaultPos: 'RWB' },
+    { x: 0.42, y: 0.15, role: 'MID', defaultPos: 'LW' },
+    { x: 0.39, y: 0.38, role: 'MID', defaultPos: 'CM' },
+    { x: 0.39, y: 0.62, role: 'MID', defaultPos: 'CM' },
+    { x: 0.42, y: 0.85, role: 'MID', defaultPos: 'RW' },
+    { x: 0.71, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+  '3-6-1': [
+    { x: 0.06, y: 0.50, role: 'GK', defaultPos: 'GK' },
+    { x: 0.21, y: 0.25, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.19, y: 0.50, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.21, y: 0.75, role: 'DEF', defaultPos: 'CB' },
+    { x: 0.37, y: 0.37, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.37, y: 0.63, role: 'MID', defaultPos: 'CDM' },
+    { x: 0.52, y: 0.12, role: 'MID', defaultPos: 'LWB' },
+    { x: 0.53, y: 0.37, role: 'MID', defaultPos: 'CM' },
+    { x: 0.53, y: 0.63, role: 'MID', defaultPos: 'CM' },
+    { x: 0.52, y: 0.88, role: 'MID', defaultPos: 'RWB' },
+    { x: 0.75, y: 0.50, role: 'FWD', defaultPos: 'ST' },
+  ],
+};
+
+function getSectorRole(pos: TacticalPosition): SectorRole {
+  if (pos === 'GK') return 'GK';
+  if (pos === 'CB' || pos === 'LB' || pos === 'RB' || pos === 'LWB' || pos === 'RWB') {
+    return 'DEF';
+  }
+  if (pos === 'ST' || pos === 'CF' || pos === 'LW' || pos === 'RW') {
+    return 'FWD';
+  }
+  return 'MID';
+}
+
+function getShortDisplayName(fullName?: string, shirtNumber = 1): string {
+  if (!fullName) return `#${shirtNumber}`;
+  const parts = fullName.trim().split(/\s+/);
+  const last = parts[parts.length - 1] || fullName;
+  return last.length > 10 ? `${last.slice(0, 9)}.` : last;
+}
+
+function easeInOutCubic(t: number): number {
+  return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+}
+
+function evalQuadraticBezier(p0: Vec2, pc: Vec2, p2: Vec2, t: number): Vec2 {
+  const u = 1 - t;
+  return {
+    x: u * u * p0.x + 2 * u * t * pc.x + t * t * p2.x,
+    y: u * u * p0.y + 2 * u * t * pc.y + t * t * p2.y,
+  };
+}
+
+/**
+ * Mengonversi koordinat normalisasi slot (0..1) menjadi titik lapangan SVG (400x210)
+ * dengan mempertimbangkan filosofi bermain, arah serangan, dan pengurangan pemain kartu merah
+ */
+function computeTacticalTargetPoint(params: {
+  normX: number;
+  normY: number;
+  role: SectorRole;
+  philosophy: string;
+  isHome: boolean;
+  attackSurge: number;
+  activePlayerCount: number;
+}): Vec2 {
+  const {
+    normX,
+    normY,
+    role,
+    philosophy,
+    isHome,
+    attackSurge,
+    activePlayerCount,
+  } = params;
+
+  let nx = normX;
+  let ny = normY;
+  const phil = (philosophy || '').toLowerCase();
+
+  if (role !== 'GK') {
+    if (phil.includes('park the bus') || phil.includes('catenaccio')) {
+      nx = nx * 0.76 + 0.03;
+      ny = 0.5 + (ny - 0.5) * 0.84;
+    } else if (phil.includes('high-line') || phil.includes('gegenpressing')) {
+      nx = Math.min(0.84, nx + 0.09);
+    } else if (phil.includes('wing play')) {
+      if (ny < 0.35) ny = Math.max(0.08, ny - 0.06);
+      if (ny > 0.65) ny = Math.min(0.92, ny + 0.06);
+    } else if (phil.includes('tiki-taka') || phil.includes('overload')) {
+      ny = 0.5 + (ny - 0.5) * 0.88;
+    } else if (phil.includes('long ball') || phil.includes('counter')) {
+      if (role === 'FWD') nx = Math.min(0.86, nx + 0.06);
+      if (role === 'DEF') nx = Math.max(0.16, nx - 0.03);
+    }
+
+    // Jika tim bermain dengan 10 orang (kartu merah), rapatkan kerapatan ke poros tengah
+    if (activePlayerCount < 11) {
+      ny = 0.5 + (ny - 0.5) * 0.86;
+      nx = Math.max(0.14, nx - 0.04);
+    }
+
+    const surgeFactor = role === 'DEF' ? 0.08 : role === 'MID' ? 0.13 : 0.15;
+    nx = Math.max(0.13, Math.min(0.91, nx + attackSurge * surgeFactor));
+  }
+
+  const finalNormX = isHome ? nx : 1 - nx;
+  const finalNormY = isHome ? ny : 1 - ny;
+
+  return {
+    x: 14 + finalNormX * 372,
+    y: 12 + finalNormY * 186,
+  };
+}
+
+/**
+ * Memetakan 11 pemain aktif ke koordinat formasi baru TANPA menukar nomor punggung
+ * dengan mencocokkan sektor peran dan jarak terdekat di atas lapangan
+ */
+function resolveIdentityPreservingSlots(params: {
+  players: Array<{
+    playerId: string;
+    shortName: string;
+    positionCode: TacticalPosition;
+    shirtNumber: number;
+    isSentOff: boolean;
+    prevNormX: number;
+    prevNormY: number;
+  }>;
+  formation: string;
+}): Array<{
+  playerId: string;
+  shortName: string;
+  positionCode: TacticalPosition;
+  shirtNumber: number;
+  role: SectorRole;
+  isSentOff: boolean;
+  targetNormX: number;
+  targetNormY: number;
+}> {
+  const { players, formation } = params;
+  const template = FORMATION_COORDINATES[formation] || FORMATION_COORDINATES['4-3-3'];
+  const takenSlotIndices = new Set<number>();
+
+  return players.map((p, idx) => {
+    const role = getSectorRole(p.positionCode);
+
+    // Kiper selalu terikat ke slot 0
+    if (idx === 0 || role === 'GK') {
+      takenSlotIndices.add(0);
+      return {
+        ...p,
+        role: 'GK',
+        targetNormX: template[0].x,
+        targetNormY: template[0].y,
+      };
+    }
+
+    // Cari slot kosong dengan peran sama yang jaraknya paling dekat dengan posisi pemain saat ini
+    let bestSlotIdx = -1;
+    let bestCost = 999;
+
+    for (let sIdx = 1; sIdx < template.length; sIdx++) {
+      if (takenSlotIndices.has(sIdx)) continue;
+      const spec = template[sIdx];
+      const roleMismatchPenalty = spec.role === role ? 0 : 0.45;
+      const dist = Math.hypot(spec.x - p.prevNormX, spec.y - p.prevNormY);
+      const cost = roleMismatchPenalty + dist;
+      if (cost < bestCost) {
+        bestCost = cost;
+        bestSlotIdx = sIdx;
+      }
+    }
+
+    const chosenIdx = bestSlotIdx !== -1 ? bestSlotIdx : idx;
+    takenSlotIndices.add(chosenIdx);
+    const chosenSpec = template[chosenIdx] || template[idx] || template[1];
+
+    return {
+      ...p,
+      role,
+      targetNormX: chosenSpec.x,
+      targetNormY: chosenSpec.y,
+    };
+  });
+}
+
+export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
+  homeClubName,
+  awayClubName,
+  homeFormation,
+  awayFormation,
+  homePhilosophy = 'Total Football',
+  awayPhilosophy = 'Counter-Attack',
+  homePossession,
+  homeRoster,
+  awayRoster,
+  homeStartingXI,
+  awayStartingXI,
+  visibleEvents,
+  latestEvent,
+  currentMinute = 1,
+  isPaused = false,
+  playbackSpeed = 1,
+  isExpandedView = false,
+  showPlayerNames = true,
+}) => {
+  // 1. Rekonstruksi formasi, filosofi, susunan aktif, pergantian, & kartu merah secara kronologis
+  const livePitchSnapshot = useMemo(() => {
+    let activeHomeForm = homeFormation;
+    let activeAwayForm = awayFormation;
+    let activeHomePhil = homePhilosophy;
+    let activeAwayPhil = awayPhilosophy;
+    let tacticalBanner: string | null = null;
+
+    const homeMap = new Map(homeRoster.map((p) => [p.id, p]));
+    const awayMap = new Map(awayRoster.map((p) => [p.id, p]));
+
+    const buildInitialSlots = (
+      xi: LineupSlotAssignment[],
+      rosterMap: Map<string, DynastyPlayerEntity>,
+      form: string,
+      prefix: string
+    ) => {
+      const template = FORMATION_COORDINATES[form] || FORMATION_COORDINATES['4-3-3'];
+      return Array.from({ length: 11 }, (_, idx) => {
+        const assignment = xi.find((s) => s.slotIndex === idx) || xi[idx];
+        const player = assignment ? rosterMap.get(assignment.playerId) : undefined;
+        const spec = template[idx] || template[0];
+        const pos = assignment?.assignedPosition ?? player?.primaryPosition ?? spec.defaultPos;
+        const shirt = player?.shirtNumber ?? idx + 1;
+        return {
+          playerId: player?.id ?? `${prefix}_${idx}`,
+          shortName: getShortDisplayName(player?.name, shirt),
+          positionCode: pos,
+          shirtNumber: shirt,
+          isSentOff: false,
+          prevNormX: spec.x,
+          prevNormY: spec.y,
+        };
+      });
+    };
+
+    const homeActive = buildInitialSlots(homeStartingXI, homeMap, homeFormation, 'home');
+    const awayActive = buildInitialSlots(awayStartingXI, awayMap, awayFormation, 'away');
+    const recentSubInIds = new Set<string>();
+
+    for (let i = 0; i < visibleEvents.length; i++) {
+      const ev = visibleEvents[i];
+
+      if (ev.type === 'SUBSTITUTION' && ev.primaryPlayerId && ev.secondaryPlayerId) {
+        const targetList = ev.side === 'HOME' ? homeActive : awayActive;
+        const rosterMap = ev.side === 'HOME' ? homeMap : awayMap;
+        const slotIdx = targetList.findIndex((s) => s.playerId === ev.secondaryPlayerId);
+        const subInPlayer = rosterMap.get(ev.primaryPlayerId);
+
+        if (slotIdx !== -1) {
+          const shirt = subInPlayer?.shirtNumber ?? targetList[slotIdx].shirtNumber;
+          targetList[slotIdx] = {
+            ...targetList[slotIdx],
+            playerId: ev.primaryPlayerId,
+            shortName: getShortDisplayName(
+              ev.primaryPlayerName ?? subInPlayer?.name,
+              shirt
+            ),
+            positionCode:
+              subInPlayer?.primaryPosition ?? targetList[slotIdx].positionCode,
+            shirtNumber: shirt,
+            isSentOff: false,
+          };
+          if (i >= visibleEvents.length - 1) {
+            recentSubInIds.add(ev.primaryPlayerId);
+          }
+        }
+      }
+
+      if (ev.type === 'RED_CARD' && ev.primaryPlayerId) {
+        const targetList = ev.side === 'HOME' ? homeActive : awayActive;
+        const slotIdx = targetList.findIndex((s) => s.playerId === ev.primaryPlayerId);
+        if (slotIdx !== -1) {
+          targetList[slotIdx].isSentOff = true;
+        }
+      }
+
+      if (ev.type === 'TACTICAL_SHIFT') {
+        const matchForm = ev.commentaryText.match(/formasi\s+([0-9]+-[0-9]+(?:-[0-9]+)*)/i);
+        if (ev.side === 'HOME') {
+          if (matchForm?.[1] && FORMATION_COORDINATES[matchForm[1]]) {
+            activeHomeForm = matchForm[1];
+          }
+          if (i >= visibleEvents.length - 2) {
+            tacticalBanner = `${homeClubName} → ${activeHomeForm}`;
+          }
+        } else {
+          if (matchForm?.[1] && FORMATION_COORDINATES[matchForm[1]]) {
+            activeAwayForm = matchForm[1];
+          }
+          if (i >= visibleEvents.length - 2) {
+            tacticalBanner = `${awayClubName} → ${activeAwayForm}`;
+          }
+        }
+      }
+    }
+
+    return {
+      homeForm: activeHomeForm,
+      awayForm: activeAwayForm,
+      homePhil: activeHomePhil,
+      awayPhil: activeAwayPhil,
+      tacticalBanner,
+      homeMapped: resolveIdentityPreservingSlots({
+        players: homeActive,
+        formation: activeHomeForm,
+      }),
+      awayMapped: resolveIdentityPreservingSlots({
+        players: awayActive,
+        formation: activeAwayForm,
+      }),
+      recentSubInIds,
+    };
+  }, [
+    homeFormation,
+    awayFormation,
+    homePhilosophy,
+    awayPhilosophy,
+    homeRoster,
+    awayRoster,
+    homeStartingXI,
+    awayStartingXI,
+    visibleEvents,
+    homeClubName,
+    awayClubName,
+  ]);
+
+  const homeNodeRefs = useRef<Array<SVGGElement | null>>([]);
+  const awayNodeRefs = useRef<Array<SVGGElement | null>>([]);
+  const ballGroupRef = useRef<SVGGElement | null>(null);
+  const ballShadowRef = useRef<SVGEllipseElement | null>(null);
+  const ballTrailRef = useRef<SVGPathElement | null>(null);
+  const actionHaloRef = useRef<SVGCircleElement | null>(null);
+  const activeActorLabelRef = useRef<SVGGElement | null>(null);
+  const activeActorTextRef = useRef<SVGTextElement | null>(null);
+
+  const simRef = useRef<{
+    homeNodes: SimPlayerNode[];
+    awayNodes: SimPlayerNode[];
+    ballPos: Vec2;
+    eventProgress: number;
+    lastEventKey: string;
+    clockSec: number;
+    activeBallHolderLabel: string;
+  }>({
+    homeNodes: Array.from({ length: 11 }, (_, i) => ({
+      slotIndex: i,
+      playerId: `home_${i}`,
+      shortName: `#${i + 1}`,
+      positionCode: i === 0 ? 'GK' : 'CM',
+      shirtNumber: i + 1,
+      role: i === 0 ? 'GK' : i <= 4 ? 'DEF' : i <= 7 ? 'MID' : 'FWD',
+      targetNormX: 0.25,
+      targetNormY: 0.5,
+      x: 90,
+      y: 105,
+      vx: 0,
+      vy: 0,
+      phase: i * 0.85,
+      isSentOff: false,
+      subEntryTimer: 0,
+    })),
+    awayNodes: Array.from({ length: 11 }, (_, i) => ({
+      slotIndex: i,
+      playerId: `away_${i}`,
+      shortName: `#${i + 1}`,
+      positionCode: i === 0 ? 'GK' : 'CM',
+      shirtNumber: i + 1,
+      role: i === 0 ? 'GK' : i <= 4 ? 'DEF' : i <= 7 ? 'MID' : 'FWD',
+      targetNormX: 0.25,
+      targetNormY: 0.5,
+      x: 310,
+      y: 105,
+      vx: 0,
+      vy: 0,
+      phase: i * 1.05 + 0.3,
+      isSentOff: false,
+      subEntryTimer: 0,
+    })),
+    ballPos: { x: 200, y: 105 },
+    eventProgress: 0,
+    lastEventKey: '',
+    clockSec: 0,
+    activeBallHolderLabel: '',
+  });
+
+  const [eventBadge, setEventBadge] = useState<{
+    text: string;
+    tone: 'GOAL' | 'SAVE' | 'CARD' | 'SUB' | null;
+  }>({ text: '', tone: null });
+
+  // 2. Sinkronkan identitas pemain, pergantian di garis tepi, & koordinat formasi baru ke node 60fps
+  useEffect(() => {
+    const sim = simRef.current;
+
+    const syncTeamNodes = (
+      nodes: SimPlayerNode[],
+      mapped: typeof livePitchSnapshot.homeMapped,
+      domRefs: Array<SVGGElement | null>
+    ) => {
+      mapped.forEach((slot, idx) => {
+        const node = nodes[idx];
+        if (!node) return;
+
+        // Jika terjadi pergantian pemain baru, mulai animasi masuk dari garis tengah lapangan
+        if (
+          node.playerId !== slot.playerId &&
+          livePitchSnapshot.recentSubInIds.has(slot.playerId)
+        ) {
+          node.x = 200;
+          node.y = 203;
+          node.vx = 0;
+          node.vy = -18;
+          node.subEntryTimer = 1.2;
+        }
+
+        node.playerId = slot.playerId;
+        node.shortName = slot.shortName;
+        node.positionCode = slot.positionCode;
+        node.shirtNumber = slot.shirtNumber;
+        node.role = slot.role;
+        node.isSentOff = slot.isSentOff;
+        node.targetNormX = slot.targetNormX;
+        node.targetNormY = slot.targetNormY;
+
+        const textEl = domRefs[idx]?.querySelector('text');
+        if (textEl) {
+          textEl.textContent = String(slot.shirtNumber);
+        }
+      });
+    };
+
+    syncTeamNodes(sim.homeNodes, livePitchSnapshot.homeMapped, homeNodeRefs.current);
+    syncTeamNodes(sim.awayNodes, livePitchSnapshot.awayMapped, awayNodeRefs.current);
+  }, [livePitchSnapshot]);
+
+  // 3. Perbarui label aktor bola & lencana kejadian setiap kali baris komentar baru muncul
+  useEffect(() => {
+    if (!latestEvent) return;
+    const key = `${latestEvent.id}_${latestEvent.minute}_${latestEvent.type}`;
+    if (simRef.current.lastEventKey === key) return;
+
+    simRef.current.lastEventKey = key;
+    simRef.current.eventProgress = 0;
+
+    const allNodes = [...simRef.current.homeNodes, ...simRef.current.awayNodes];
+    const matchedNode = latestEvent.primaryPlayerId
+      ? allNodes.find((n) => n.playerId === latestEvent.primaryPlayerId)
+      : undefined;
+
+    const shortActor =
+      matchedNode?.shortName ||
+      getShortDisplayName(latestEvent.primaryPlayerName, 9);
+    const posCode = matchedNode?.positionCode || '';
+    simRef.current.activeBallHolderLabel = posCode
+      ? `${shortActor} (${posCode})`
+      : shortActor;
+
+    if (latestEvent.type === 'GOAL' || latestEvent.type === 'GOAL_SET_PIECE') {
+      setEventBadge({
+        text: `GOL! ${simRef.current.activeBallHolderLabel}`,
+        tone: 'GOAL',
+      });
+    } else if (latestEvent.type === 'SHOT_SAVED') {
+      setEventBadge({
+        text: `PENYELAMATAN! ${simRef.current.activeBallHolderLabel}`,
+        tone: 'SAVE',
+      });
+    } else if (latestEvent.type === 'RED_CARD') {
+      setEventBadge({
+        text: `KARTU MERAH • ${simRef.current.activeBallHolderLabel}`,
+        tone: 'CARD',
+      });
+    } else if (latestEvent.type === 'YELLOW_CARD') {
+      setEventBadge({
+        text: `KARTU KUNING • ${simRef.current.activeBallHolderLabel}`,
+        tone: 'CARD',
+      });
+    } else if (latestEvent.type === 'SUBSTITUTION') {
+      setEventBadge({
+        text: `MASUK: ${simRef.current.activeBallHolderLabel}`,
+        tone: 'SUB',
+      });
+    } else {
+      setEventBadge({ text: '', tone: null });
+    }
+  }, [latestEvent]);
+
+  // 4. Loop Fisika 60fps dengan Sub-Stepping (1x/2x/3x) & Gaya Tolak Anti-Tumpuk
+  useEffect(() => {
+    let rafId = 0;
+    let lastTimestamp = performance.now();
+
+    const stepFrame = (now: number) => {
+      const rawDt = (now - lastTimestamp) / 1000;
+      lastTimestamp = now;
+      const baseDt = Math.min(0.05, Math.max(0.001, rawDt));
+
+      const sim = simRef.current;
+      const speedMult =
+        playbackSpeed >= 3 ? 3.0 : playbackSpeed >= 2 ? 2.0 : 1.0;
+
+      if (!isPaused) {
+        sim.clockSec += baseDt * speedMult;
+        sim.eventProgress = Math.min(
+          1,
+          sim.eventProgress + baseDt * 0.72 * speedMult
+        );
+      }
+
+      const p = sim.eventProgress;
+      const ev = latestEvent;
+      const isHomeAttacking =
+        ev?.side === 'HOME'
+          ? true
+          : ev?.side === 'AWAY'
+            ? false
+            : homePossession >= 50;
+      const attackDir = isHomeAttacking ? 1 : -1;
+      const evType = ev?.type || 'FLOW';
+
+      const attackingNodes = isHomeAttacking ? sim.homeNodes : sim.awayNodes;
+      const defendingNodes = isHomeAttacking ? sim.awayNodes : sim.homeNodes;
+
+      const findNodeById = (
+        nodes: SimPlayerNode[],
+        targetId: string | undefined,
+        fallbackRole: SectorRole
+      ): SimPlayerNode => {
+        const active = nodes.filter((n) => !n.isSentOff);
+        const pool = active.length > 0 ? active : nodes;
+        if (targetId) {
+          const exact = pool.find((n) => n.playerId === targetId);
+          if (exact) return exact;
+        }
+        return pool.find((n) => n.role === fallbackRole) || pool[pool.length - 1];
+      };
+
+      const actorNode = findNodeById(
+        attackingNodes,
+        ev?.primaryPlayerId,
+        evType === 'YELLOW_CARD' || evType === 'RED_CARD' ? 'DEF' : 'FWD'
+      );
+      const partnerNode = findNodeById(
+        attackingNodes,
+        ev?.secondaryPlayerId,
+        'MID'
+      );
+      const keeperNode =
+        defendingNodes.find((n) => !n.isSentOff && n.role === 'GK') ||
+        defendingNodes[0];
+
+      let homeSurge = isHomeAttacking ? 0.45 : -0.35;
+      let awaySurge = !isHomeAttacking ? 0.45 : -0.35;
+      if (
+        evType === 'GOAL' ||
+        evType === 'GOAL_SET_PIECE' ||
+        evType === 'SHOT_SAVED'
+      ) {
+        homeSurge = isHomeAttacking ? 0.85 : -0.65;
+        awaySurge = !isHomeAttacking ? 0.85 : -0.65;
+      } else if (evType === 'HALF_TIME' || evType === 'FULL_TIME') {
+        homeSurge = 0;
+        awaySurge = 0;
+      }
+
+      const goalTarget: Vec2 = isHomeAttacking
+        ? { x: 391, y: 105 + Math.sin(sim.clockSec * 2.1) * 10 }
+        : { x: 9, y: 105 + Math.cos(sim.clockSec * 2.1) * 10 };
+
+      let ballStart: Vec2 = { x: partnerNode.x, y: partnerNode.y };
+      let ballEnd: Vec2 = { x: actorNode.x, y: actorNode.y };
+      let controlOffsetY =
+        evType === 'GOAL_SET_PIECE' ? -38 : (actorNode.y - partnerNode.y) * 0.25;
+      let ballProgress = easeInOutCubic(p);
+      let maxArcHeight = evType === 'GOAL_SET_PIECE' ? 1.0 : 0.18;
+
+      if (evType === 'GOAL' || evType === 'GOAL_SET_PIECE') {
+        if (p < 0.52) {
+          const subT = easeInOutCubic(p / 0.52);
+          ballStart =
+            evType === 'GOAL_SET_PIECE'
+              ? { x: isHomeAttacking ? 384 : 16, y: 16 }
+              : { x: partnerNode.x, y: partnerNode.y };
+          ballEnd = {
+            x: isHomeAttacking ? 336 : 64,
+            y: 105 + (actorNode.slotIndex % 2 === 0 ? -15 : 15),
+          };
+          ballProgress = subT;
+        } else {
+          const subT = easeInOutCubic((p - 0.52) / 0.48);
+          ballStart = {
+            x: isHomeAttacking ? 336 : 64,
+            y: 105 + (actorNode.slotIndex % 2 === 0 ? -15 : 15),
+          };
+          ballEnd = goalTarget;
+          controlOffsetY = -8;
+          ballProgress = subT;
+          maxArcHeight = 0.25;
+        }
+      } else if (evType === 'SHOT_SAVED') {
+        if (p < 0.62) {
+          const subT = easeInOutCubic(p / 0.62);
+          ballStart = { x: actorNode.x, y: actorNode.y };
+          ballEnd = { x: isHomeAttacking ? 382 : 18, y: 98 };
+          ballProgress = subT;
+          maxArcHeight = 0.3;
+        } else {
+          const subT = easeInOutCubic((p - 0.62) / 0.38);
+          ballStart = { x: isHomeAttacking ? 382 : 18, y: 98 };
+          ballEnd = { x: isHomeAttacking ? 348 : 52, y: 24 };
+          controlOffsetY = -22;
+          ballProgress = subT;
+          maxArcHeight = 0.72;
+        }
+      } else if (evType === 'HALF_TIME' || evType === 'FULL_TIME') {
+        ballStart = { x: 200, y: 105 };
+        ballEnd = { x: 200, y: 105 };
+        maxArcHeight = 0;
+      } else {
+        const activeOutfield = attackingNodes.filter(
+          (n) => !n.isSentOff && n.role !== 'GK'
+        );
+        const thirdNode =
+          activeOutfield[(actorNode.slotIndex + 2) % Math.max(1, activeOutfield.length)] ||
+          actorNode;
+        if (p < 0.5) {
+          ballStart = { x: partnerNode.x, y: partnerNode.y };
+          ballEnd = { x: actorNode.x, y: actorNode.y };
+          ballProgress = easeInOutCubic(p * 2);
+        } else {
+          ballStart = { x: actorNode.x, y: actorNode.y };
+          ballEnd = { x: thirdNode.x, y: thirdNode.y };
+          ballProgress = easeInOutCubic((p - 0.5) * 2);
+        }
+      }
+
+      const controlPt: Vec2 = {
+        x: (ballStart.x + ballEnd.x) * 0.5,
+        y: Math.max(
+          8,
+          Math.min(202, (ballStart.y + ballEnd.y) * 0.5 + controlOffsetY)
+        ),
+      };
+      const curBall = evalQuadraticBezier(
+        ballStart,
+        controlPt,
+        ballEnd,
+        ballProgress
+      );
+      sim.ballPos = curBall;
+      const ballElevation = 4 * ballProgress * (1 - ballProgress) * maxArcHeight;
+
+      const physicsSubSteps = Math.max(1, Math.round(speedMult));
+      const homeActiveCount = sim.homeNodes.filter((n) => !n.isSentOff).length;
+      const awayActiveCount = sim.awayNodes.filter((n) => !n.isSentOff).length;
+
+      const updateTeamPhysics = (
+        nodes: SimPlayerNode[],
+        isHome: boolean,
+        phil: string,
+        surge: number,
+        activeCount: number
+      ) => {
+        const isTeamAttacking = isHome === isHomeAttacking;
+        const philLower = (phil || '').toLowerCase();
+        const fatigueScale = currentMinute >= 75 ? 0.84 : 1.0;
+
+        for (let i = 0; i < nodes.length; i++) {
+          const node = nodes[i];
+
+          if (node.isSentOff) {
+            node.x = 200;
+            node.y = 207;
+            const domList = isHome ? homeNodeRefs.current : awayNodeRefs.current;
+            const gEl = domList[i];
+            if (gEl) {
+              gEl.setAttribute('transform', 'translate(200, 207)');
+              gEl.style.opacity = '0.22';
+            }
+            continue;
+          }
+
+          if (node.subEntryTimer > 0) {
+            node.subEntryTimer = Math.max(0, node.subEntryTimer - baseDt * speedMult);
+          }
+
+          const base = computeTacticalTargetPoint({
+            normX: node.targetNormX,
+            normY: node.targetNormY,
+            role: node.role,
+            philosophy: phil,
+            isHome,
+            attackSurge: surge,
+            activePlayerCount: activeCount,
+          });
+
+          const swayX = Math.sin(sim.clockSec * 1.65 + node.phase) * 3.0;
+          const swayY = Math.cos(sim.clockSec * 1.3 + node.phase * 1.25) * 3.4;
+          let targetX = base.x + swayX;
+          let targetY = base.y + swayY;
+
+          if (node.role === 'GK') {
+            targetY = 105 + Math.max(-16, Math.min(16, (curBall.y - 105) * 0.35));
+            if (
+              !isTeamAttacking &&
+              (evType === 'SHOT_SAVED' ||
+                evType === 'GOAL' ||
+                evType === 'GOAL_SET_PIECE') &&
+              p > 0.45
+            ) {
+              targetY = 105 + (curBall.y < 105 ? -15 : 15);
+            }
+          }
+
+          if (isTeamAttacking && node.playerId === actorNode.playerId) {
+            if (evType === 'GOAL_SET_PIECE') {
+              targetX = isHome ? 336 : 64;
+              targetY = 105 + (i % 2 === 0 ? -12 : 12);
+            } else if (
+              evType === 'GOAL' ||
+              evType === 'SHOT_SAVED' ||
+              evType === 'SHOT_OFF_TARGET'
+            ) {
+              targetX = Math.max(
+                24,
+                Math.min(376, base.x + attackDir * (44 * p * fatigueScale))
+              );
+            }
+          }
+
+          if (!isTeamAttacking && node.role !== 'GK') {
+            const distToBall = Math.hypot(curBall.x - node.x, curBall.y - node.y);
+            const pressRadius = philLower.includes('gegenpressing') ? 112 : 66;
+            if (distToBall < pressRadius) {
+              const pull = philLower.includes('gegenpressing') ? 0.32 : 0.16;
+              targetX += (curBall.x - targetX) * pull;
+              targetY += (curBall.y - targetY) * pull;
+            }
+          }
+
+          const stiffness = 12.2;
+          const damping = 5.6;
+          for (let step = 0; step < physicsSubSteps; step++) {
+            const ax = (targetX - node.x) * stiffness - node.vx * damping;
+            const ay = (targetY - node.y) * stiffness - node.vy * damping;
+            node.vx += ax * baseDt;
+            node.vy += ay * baseDt;
+            node.x += node.vx * baseDt;
+            node.y += node.vy * baseDt;
+          }
+        }
+      };
+
+      updateTeamPhysics(
+        sim.homeNodes,
+        true,
+        livePitchSnapshot.homePhil,
+        homeSurge,
+        homeActiveCount
+      );
+      updateTeamPhysics(
+        sim.awayNodes,
+        false,
+        livePitchSnapshot.awayPhil,
+        awaySurge,
+        awayActiveCount
+      );
+
+      // Gaya Tolak Jarak Dekat (Pairwise Soft Separation >= 13.5px) agar lingkaran tidak bertumpuk
+      const allActiveNodes = [...sim.homeNodes, ...sim.awayNodes].filter(
+        (n) => !n.isSentOff
+      );
+      const minSeparation = 13.5;
+      for (let i = 0; i < allActiveNodes.length; i++) {
+        for (let j = i + 1; j < allActiveNodes.length; j++) {
+          const a = allActiveNodes[i];
+          const b = allActiveNodes[j];
+          const dx = b.x - a.x;
+          const dy = b.y - a.y;
+          const dist = Math.hypot(dx, dy);
+          if (dist > 0.01 && dist < minSeparation) {
+            const push = (minSeparation - dist) * 0.35;
+            const nx = dx / dist;
+            const ny = dy / dist;
+            if (a.role !== 'GK') {
+              a.x -= nx * push;
+              a.y -= ny * push;
+            }
+            if (b.role !== 'GK') {
+              b.x += nx * push;
+              b.y += ny * push;
+            }
+          }
+        }
+      }
+
+      // Render langsung ke atribut SVG DOM
+      sim.homeNodes.forEach((node, idx) => {
+        const gEl = homeNodeRefs.current[idx];
+        if (!gEl) return;
+        gEl.setAttribute(
+          'transform',
+          `translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`
+        );
+        gEl.style.opacity = node.isSentOff ? '0.22' : '1';
+      });
+
+      sim.awayNodes.forEach((node, idx) => {
+        const gEl = awayNodeRefs.current[idx];
+        if (!gEl) return;
+        gEl.setAttribute(
+          'transform',
+          `translate(${node.x.toFixed(1)}, ${node.y.toFixed(1)})`
+        );
+        gEl.style.opacity = node.isSentOff ? '0.22' : '1';
+      });
+
+      if (ballGroupRef.current) {
+        const scale = 1 + ballElevation * 0.42;
+        ballGroupRef.current.setAttribute(
+          'transform',
+          `translate(${curBall.x.toFixed(1)}, ${(curBall.y - ballElevation * 11).toFixed(1)}) scale(${scale.toFixed(2)})`
+        );
+      }
+      if (ballShadowRef.current) {
+        ballShadowRef.current.setAttribute('cx', curBall.x.toFixed(1));
+        ballShadowRef.current.setAttribute('cy', (curBall.y + 3.5).toFixed(1));
+        ballShadowRef.current.setAttribute(
+          'rx',
+          (3.6 + ballElevation * 2.2).toFixed(1)
+        );
+        ballShadowRef.current.setAttribute(
+          'opacity',
+          (0.45 - ballElevation * 0.22).toFixed(2)
+        );
+      }
+      if (ballTrailRef.current) {
+        ballTrailRef.current.setAttribute(
+          'd',
+          `M ${ballStart.x.toFixed(1)} ${ballStart.y.toFixed(1)} Q ${controlPt.x.toFixed(1)} ${controlPt.y.toFixed(1)} ${curBall.x.toFixed(1)} ${curBall.y.toFixed(1)}`
+        );
+      }
+      if (actionHaloRef.current) {
+        const haloTarget =
+          evType === 'SHOT_SAVED' ? keeperNode : actorNode;
+        actionHaloRef.current.setAttribute('cx', haloTarget.x.toFixed(1));
+        actionHaloRef.current.setAttribute('cy', haloTarget.y.toFixed(1));
+        actionHaloRef.current.setAttribute(
+          'r',
+          (10.5 + Math.sin(sim.clockSec * 9) * 2.5).toFixed(1)
+        );
+      }
+      if (activeActorLabelRef.current && activeActorTextRef.current) {
+        if (!showPlayerNames) {
+          activeActorLabelRef.current.style.display = 'none';
+        } else {
+          activeActorLabelRef.current.style.display = 'block';
+          const labelTarget =
+            evType === 'SHOT_SAVED' ? keeperNode : actorNode;
+          const labelStr = `${labelTarget.shortName} (${labelTarget.positionCode})`;
+
+          activeActorLabelRef.current.setAttribute(
+            'transform',
+            `translate(${labelTarget.x.toFixed(1)}, ${Math.min(204, labelTarget.y + 15).toFixed(1)})`
+          );
+          activeActorTextRef.current.textContent = labelStr;
+        }
+      }
+
+      rafId = window.requestAnimationFrame(stepFrame);
+    };
+
+    rafId = window.requestAnimationFrame(stepFrame);
+    return () => window.cancelAnimationFrame(rafId);
+  }, [
+    isPaused,
+    playbackSpeed,
+    latestEvent,
+    homePossession,
+    currentMinute,
+    livePitchSnapshot,
+    showPlayerNames,
+  ]);
+
+  return (
+    <div
+      className={`w-full ${isExpandedView ? 'h-60 sm:h-72' : 'h-40 sm:h-48'} relative rounded-xl overflow-hidden border border-emerald-900/70 bg-emerald-950 shadow-inner select-none`}
+    >
+      <div className="absolute top-1.5 left-2 right-2 z-10 flex items-center justify-between pointer-events-none text-[10px] font-semibold">
+        <span className="px-2 py-0.5 rounded bg-sky-950/85 text-sky-200 border border-sky-700/50 truncate max-w-[44%]">
+          {livePitchSnapshot.homeForm} • {livePitchSnapshot.homePhil}
+        </span>
+        <span className="px-2 py-0.5 rounded bg-amber-950/85 text-amber-200 border border-amber-700/50 truncate max-w-[44%]">
+          {livePitchSnapshot.awayForm} • {livePitchSnapshot.awayPhil}
+        </span>
+      </div>
+
+      {livePitchSnapshot.tacticalBanner && (
+        <div className="absolute bottom-1.5 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded-full bg-indigo-950/90 border border-indigo-400/50 text-[10px] font-bold text-indigo-200 whitespace-nowrap shadow">
+          Pergeseran Formasi: {livePitchSnapshot.tacticalBanner}
+        </div>
+      )}
+
+      {eventBadge.tone && !livePitchSnapshot.tacticalBanner && (
+        <div
+          className={`absolute bottom-1.5 left-1/2 -translate-x-1/2 z-10 px-2.5 py-0.5 rounded-full text-[10px] font-extrabold tracking-wide whitespace-nowrap shadow ${
+            eventBadge.tone === 'GOAL'
+              ? 'bg-emerald-500 text-slate-950'
+              : eventBadge.tone === 'SAVE'
+                ? 'bg-cyan-400 text-slate-950'
+                : eventBadge.tone === 'CARD'
+                  ? 'bg-rose-500 text-white'
+                  : 'bg-indigo-600 text-white'
+          }`}
+        >
+          {eventBadge.text}
+        </div>
+      )}
+
+      <svg
+        viewBox="0 0 400 210"
+        preserveAspectRatio="none"
+        className="w-full h-full block"
+      >
+        <defs>
+          <pattern
+            id="pitchStripes"
+            width="40"
+            height="210"
+            patternUnits="userSpaceOnUse"
+          >
+            <rect x="0" y="0" width="20" height="210" fill="#065f46" />
+            <rect x="20" y="0" width="20" height="210" fill="#047857" />
+          </pattern>
+        </defs>
+
+        <rect x="0" y="0" width="400" height="210" fill="url(#pitchStripes)" />
+        <rect
+          x="12"
+          y="10"
+          width="376"
+          height="190"
+          fill="none"
+          stroke="rgba(255,255,255,0.45)"
+          strokeWidth="1.4"
+        />
+        <line
+          x1="200"
+          y1="10"
+          x2="200"
+          y2="200"
+          stroke="rgba(255,255,255,0.45)"
+          strokeWidth="1.4"
+        />
+        <circle
+          cx="200"
+          cy="105"
+          r="26"
+          fill="none"
+          stroke="rgba(255,255,255,0.45)"
+          strokeWidth="1.4"
+        />
+        <circle cx="200" cy="105" r="2.2" fill="rgba(255,255,255,0.65)" />
+
+        <rect
+          x="12"
+          y="55"
+          width="54"
+          height="100"
+          fill="none"
+          stroke="rgba(255,255,255,0.42)"
+          strokeWidth="1.3"
+        />
+        <rect
+          x="12"
+          y="78"
+          width="20"
+          height="54"
+          fill="none"
+          stroke="rgba(255,255,255,0.35)"
+          strokeWidth="1.2"
+        />
+        <rect
+          x="5"
+          y="91"
+          width="7"
+          height="28"
+          fill="rgba(255,255,255,0.22)"
+          stroke="#ffffff"
+          strokeWidth="1.4"
+        />
+
+        <rect
+          x="334"
+          y="55"
+          width="54"
+          height="100"
+          fill="none"
+          stroke="rgba(255,255,255,0.42)"
+          strokeWidth="1.3"
+        />
+        <rect
+          x="368"
+          y="78"
+          width="20"
+          height="54"
+          fill="none"
+          stroke="rgba(255,255,255,0.35)"
+          strokeWidth="1.2"
+        />
+        <rect
+          x="388"
+          y="91"
+          width="7"
+          height="28"
+          fill="rgba(255,255,255,0.22)"
+          stroke="#ffffff"
+          strokeWidth="1.4"
+        />
+
+        <path
+          ref={ballTrailRef}
+          d="M 200 105 Q 200 105 200 105"
+          fill="none"
+          stroke="rgba(255,255,255,0.42)"
+          strokeWidth="1.3"
+          strokeDasharray="3 3"
+        />
+
+        <circle
+          ref={actionHaloRef}
+          cx="200"
+          cy="105"
+          r="11"
+          fill="none"
+          stroke="#fde047"
+          strokeWidth="1.6"
+          opacity="0.85"
+        />
+
+        {Array.from({ length: 11 }, (_, idx) => (
+          <g
+            key={`home-node-${idx}`}
+            ref={(el) => {
+              homeNodeRefs.current[idx] = el;
+            }}
+            transform="translate(100, 105)"
+          >
+            <circle
+              r="7.5"
+              fill={idx === 0 ? '#0284c7' : '#2563eb'}
+              stroke="#ffffff"
+              strokeWidth="1.5"
+            />
+            <text
+              y="2.7"
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize="7.5"
+              fontWeight="bold"
+            >
+              {idx + 1}
+            </text>
+          </g>
+        ))}
+
+        {Array.from({ length: 11 }, (_, idx) => (
+          <g
+            key={`away-node-${idx}`}
+            ref={(el) => {
+              awayNodeRefs.current[idx] = el;
+            }}
+            transform="translate(300, 105)"
+          >
+            <circle
+              r="7.5"
+              fill={idx === 0 ? '#d97706' : '#dc2626'}
+              stroke="#ffffff"
+              strokeWidth="1.5"
+            />
+            <text
+              y="2.7"
+              textAnchor="middle"
+              fill="#ffffff"
+              fontSize="7.5"
+              fontWeight="bold"
+            >
+              {idx + 1}
+            </text>
+          </g>
+        ))}
+
+        <g ref={activeActorLabelRef} transform="translate(200, 120)">
+          <rect
+            x="-36"
+            y="-6"
+            width="72"
+            height="11"
+            rx="3"
+            fill="rgba(2, 6, 23, 0.84)"
+          />
+          <text
+            ref={activeActorTextRef}
+            y="2.2"
+            textAnchor="middle"
+            fill="#f8fafc"
+            fontSize="6.8"
+            fontWeight="bold"
+          />
+        </g>
+
+        <ellipse
+          ref={ballShadowRef}
+          cx="200"
+          cy="108.5"
+          rx="4"
+          ry="2.2"
+          fill="#020617"
+          opacity="0.4"
+        />
+
+        <g ref={ballGroupRef} transform="translate(200, 105)">
+          <circle
+            r="4.2"
+            fill="#ffffff"
+            stroke="#0f172a"
+            strokeWidth="1.3"
+          />
+          <circle cx="-1" cy="-1" r="1.2" fill="#0f172a" />
+        </g>
+      </svg>
+    </div>
+  );
+};
