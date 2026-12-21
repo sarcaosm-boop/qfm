@@ -29,16 +29,28 @@ import {
   signFreeAgentPlayer,
   validateContractSigning,
 } from '../engine/cbaCapAndDraftEngine';
-import { Player } from '../engine/quantumEngine';
+import {
+  deriveInitialCoachTraits,
+  deriveInitialPlayerTraits,
+  deriveInitialPresidentTraits,
+} from '../engine/dynamicTraitsAndSalaryEngine';
+import { Coach, Player } from '../engine/quantumEngine';
 import { ClubState } from '../engine/seasonEngine';
+import {
+  getNextTransferWindowDescription,
+  type CalendarWeekDescriptor,
+} from '../engine/footballCalendarEngine';
+import { TraitBadgeList } from './TraitBadgeList';
 
 interface CbaFinanceTabProps {
   gamerClub: ClubState;
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
+  coach?: Coach | null;
   season: number;
   currentWeek?: number;
   isOffseason?: boolean;
+  calendarInfo?: CalendarWeekDescriptor | null;
   cbaState: ClubCbaState;
   squadMorale?: number;
   onExtendContract: (
@@ -77,9 +89,12 @@ interface CbaFinanceTabProps {
   onResignExpiredFa: (playerId: string) => void;
   onDismissExpiredFa: (playerId: string) => void;
   onResetCbaFromSquad: () => void;
+  controlledSubTab?: FrontOfficeSubTab;
+  hideInternalSubNav?: boolean;
+  extraFinanceFooter?: React.ReactNode;
 }
 
-type FrontOfficeSubTab =
+export type FrontOfficeSubTab =
   | 'SKUAD_KONTRAK'
   | 'NERACA_KAS'
   | 'DRAFT_POOL'
@@ -91,44 +106,44 @@ const CAP_TIER_META: Record<
   { label: string; badgeClass: string; desc: string }
 > = {
   BELOW_FLOOR: {
-    label: 'Di Bawah Floor',
+    label: 'Di Bawah Batas Minimum',
     badgeClass: 'border-amber-500/40 bg-amber-500/15 text-amber-300',
-    desc: 'Total gaji di bawah batas minimum €75M; kekurangan dibagikan ke skuad akhir musim.',
+    desc: 'Total gaji di bawah batas bawah €45M; kekurangan dibagikan ke skuad akhir musim.',
   },
   UNDER_CAP: {
-    label: 'Under Cap',
+    label: 'Aman (Bawah Batas)',
     badgeClass: 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300',
-    desc: 'Ruang gaji tersedia di bawah Soft Cap €110M untuk merekrut Free Agent bebas.',
+    desc: 'Sisa ruang gaji tersedia di bawah Batas Gaji Liga (€85M) untuk merekrut pemain bebas transfer.',
   },
   OVER_CAP_SAFE: {
-    label: 'Over Cap (Aman)',
+    label: 'Di Atas Batas (Aman)',
     badgeClass: 'border-sky-500/40 bg-sky-500/15 text-sky-300',
-    desc: 'Melewati Soft Cap namun di bawah Pajak Mewah €135M. Gunakan Bird Rights, MLE, atau Vet Min.',
+    desc: 'Melewati Batas Gaji Liga (€85M) namun masih aman di bawah Pajak Kemewahan Gaji (€100M).',
   },
   LUXURY_TAX: {
-    label: 'Luxury Tax',
+    label: 'Pajak Kemewahan Gaji',
     badgeClass: 'border-amber-500/50 bg-amber-500/20 text-amber-200',
-    desc: 'Melewati €135M. Pajak mewah progresif 1,5x untuk zona €135M–€148M di akhir musim.',
+    desc: 'Melewati €100M. Pajak Kemewahan Gaji 1,5x berlaku di akhir musim.',
   },
   FIRST_APRON: {
-    label: 'First Apron',
+    label: 'Zona Pajak €112M',
     badgeClass: 'border-orange-500/50 bg-orange-500/20 text-orange-300',
-    desc: 'Melewati €148M. Pajak mewah naik ke 2,0x, MLE turun ke €5,5M, dan Trade Match dibatasi 110%.',
+    desc: 'Melewati €112M. Pajak naik ke 2,0x, Slot Pengecualian Gaji dibatasi €4,5M, dan tukar pemain dibatasi 110%.',
   },
   SECOND_APRON: {
-    label: 'Second Apron',
+    label: 'Zona Pajak €125M',
     badgeClass: 'border-rose-500/50 bg-rose-500/25 text-rose-200',
-    desc: 'Melewati €162M (Hard Ceiling). Tanpa MLE, Trade maks 1 pemain keluar & 100% gaji, serta 1st Round Pick dibekukan.',
+    desc: 'Melewati €125M. Tanpa Slot Pengecualian Gaji, tukar pemain maks. 1 pemain keluar, dan hak pilih putaran pertama dibekukan.',
   },
 };
 
 const CONTRACT_TYPE_LABEL: Record<ContractType, string> = {
   STANDARD: 'Standar',
-  ROOKIE_SCALE: 'Rookie Scale',
+  ROOKIE_SCALE: 'Pemain Muda',
   MAX_CONTRACT: 'Maksimum',
-  MID_LEVEL_EXCEPTION: 'MLE',
-  VETERAN_MIN: 'Veteran Min',
-  TWO_WAY: 'Two-Way',
+  MID_LEVEL_EXCEPTION: 'Pengecualian Gaji',
+  VETERAN_MIN: 'Minimum Liga',
+  TWO_WAY: 'Akademi U-21',
 };
 
 const POS_OPTIONS = [
@@ -156,9 +171,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   gamerClub,
   clubs,
   players,
+  coach = null,
   season,
   currentWeek = 1,
   isOffseason = false,
+  calendarInfo = null,
   cbaState,
   squadMorale = 75,
   onExtendContract,
@@ -176,8 +193,12 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   onResignExpiredFa,
   onDismissExpiredFa,
   onResetCbaFromSquad,
+  controlledSubTab,
+  hideInternalSubNav = false,
+  extraFinanceFooter,
 }) => {
   const [subTab, setSubTab] = useState<FrontOfficeSubTab>('SKUAD_KONTRAK');
+  const activeSubTab = controlledSubTab ?? subTab;
   const [negotiatingPlayerId, setNegotiatingPlayerId] = useState<string | null>(null);
   const [offerSalary, setOfferSalary] = useState<number>(5.0);
   const [offerYears, setOfferYears] = useState<number>(3);
@@ -446,7 +467,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     if (outgoingPlayers.length === 0 && incomingPlayers.length === 0) {
       return {
         isLegal: true,
-        reason: 'Pertukaran murni Draft Pick sah sesuai regulasi gaji CBA.',
+        reason: 'Pertukaran murni hak pilih pemain sah sesuai regulasi gaji liga.',
       };
     }
     return evaluateTradeProposal({
@@ -494,8 +515,41 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
     });
   }, [cbaState.roster, cbaState.finances]);
 
-  const MAX_BAR = 185;
+  const MAX_BAR = 145;
   const pct = (val: number) => Math.max(0, Math.min(100, (val / MAX_BAR) * 100));
+
+  const isTransferWindowActive =
+    isOffseason || !calendarInfo || calendarInfo.isTransferWindowOpen;
+  const isEmergencyRosterLow = capReport.activeRosterCount < CBA_CONSTANTS.ROSTER_MIN;
+
+  const presidentTraits = useMemo(
+    () =>
+      gamerClub.presidentTraits && gamerClub.presidentTraits.length > 0
+        ? gamerClub.presidentTraits
+        : deriveInitialPresidentTraits({
+            clubId: gamerClub.id,
+            presidentName: gamerClub.presidentName ?? 'Dewan Direksi Klub',
+            fanaticism: gamerClub.supporterFanaticism,
+          }),
+    [gamerClub]
+  );
+
+  const coachTraits = useMemo(
+    () =>
+      coach
+        ? coach.traits && coach.traits.length > 0
+          ? coach.traits
+          : deriveInitialCoachTraits({
+              coachId: coach.id,
+              name: coach.name,
+              tacticalRating: coach.tacticalRating,
+              playerDevelopment: coach.playerDevelopment,
+              preferredTactic: coach.preferredTactic,
+              preferredPhilosophy: coach.preferredPhilosophy,
+            })
+        : [],
+    [coach]
+  );
 
   const negotiatingPlayer = useMemo(
     () => cbaState.roster.find((p) => p.id === negotiatingPlayerId) ?? null,
@@ -573,22 +627,22 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </h4>
               {isBird && (
                 <span className="rounded-md border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-sky-300">
-                  BIRD RIGHTS
+                  HAK LOYALITAS
                 </span>
               )}
               {isEarlyBird && (
                 <span className="rounded-md border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-cyan-300">
-                  EARLY BIRD
+                  LOYALITAS AWAL
                 </span>
               )}
               {isTwoWay && (
                 <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-emerald-300">
-                  TWO-WAY (Sisa: {isTwoWayPlayerMatchdayEligible(player).remainingCallUps}/12 Laga)
+                  AKADEMI U-21 (Sisa: {isTwoWayPlayerMatchdayEligible(player).remainingCallUps}/12 Laga)
                 </span>
               )}
               {player.contract.hasTeamOption && (
                 <span className="rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[9px] font-extrabold tracking-wide text-amber-300">
-                  TEAM OPTION
+                  OPSI KLUB
                 </span>
               )}
             </div>
@@ -614,6 +668,25 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 Masa bakti: {player.contract.yearsWithClub} thn
               </span>
             </div>
+            {(() => {
+              const playerTraits =
+                player.traits && player.traits.length > 0
+                  ? player.traits
+                  : deriveInitialPlayerTraits({
+                      id: player.id,
+                      name: player.name,
+                      age: player.age,
+                      overall: player.overall,
+                      primaryPosition: player.position,
+                      yearsWithClub: player.contract.yearsWithClub,
+                      potential: player.potential,
+                    });
+              return playerTraits.length > 0 ? (
+                <div className="mt-1.5">
+                  <TraitBadgeList traits={playerTraits} variant="compact" />
+                </div>
+              ) : null;
+            })()}
           </div>
 
           <div className="text-right">
@@ -659,18 +732,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               onClick={() => onPromoteTwoWay(player.id)}
               className="min-h-[44px] rounded-xl bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
             >
-              Promosikan ke Skuad Utama
+              Promosikan ke Tim Utama
             </button>
           )}
 
           <button
             type="button"
             disabled={!canWaive}
-            title={waiveCheck?.blockedReason ?? 'Lepas pemain ke Bursa Free Agent'}
+            title={waiveCheck?.blockedReason ?? 'Putus kontrak pemain'}
             onClick={() => openWaiveModal(player)}
             className="min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
           >
-            Lepas / Waive
+            Putus Kontrak
           </button>
         </div>
         {!canWaive && waiveCheck?.blockedReason && (
@@ -690,7 +763,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           <div>
             <div className="flex flex-wrap items-center gap-2">
               <h2 className="text-base font-extrabold tracking-tight text-white">
-                💼 Front Office, Kontrak &amp; Salary Cap — {gamerClub.name}
+                Kantor Klub &amp; Batas Gaji Liga — {gamerClub.name}
               </h2>
               <span
                 className={`rounded-full border px-2.5 py-0.5 text-[10px] font-bold ${tierMeta.badgeClass}`}
@@ -699,7 +772,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </span>
               {cbaState.finances.isHardCappedAtFirstApron && (
                 <span className="rounded-full border border-orange-500/50 bg-orange-500/20 px-2.5 py-0.5 text-[10px] font-extrabold text-orange-200">
-                  🔒 HARD CAP FIRST APRON (€148,0M)
+                  Batas Zona Pajak (€112M) Aktif
                 </span>
               )}
               <span className="rounded-full border border-slate-700 bg-slate-800 px-2.5 py-0.5 text-[10px] font-semibold text-slate-300">
@@ -709,7 +782,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             <p className="mt-1 text-xs text-slate-400">{tierMeta.desc}</p>
             {cbaState.finances.isHardCappedAtFirstApron && (
               <p className="mt-1 text-[11px] font-semibold text-orange-300">
-                Hard Cap First Apron aktif musim ini karena pemakaian Full MLE (&gt; €5,50M): total payroll klub tidak dapat melewati €148,00M.
+                Batas Zona Pajak (€112M) aktif musim ini karena pemakaian penuh Slot Pengecualian Gaji (&gt; €4,50M).
               </p>
             )}
           </div>
@@ -750,27 +823,27 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           </div>
         </div>
 
-        {/* Kartu Meteran Batas Gaji CBA (5 Titik Ambang) */}
+        {/* Kartu Meteran Batas Gaji Liga (5 Titik Ambang) */}
         <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div>
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
-                Meteran Batas Gaji CBA
+                Meteran Batas Gaji Liga
               </h3>
               <span className="font-semibold text-slate-300">
-                Total Beban Cap:{' '}
+                Total Beban Gaji:{' '}
                 <strong className="text-white">
                   {formatEuroM(capReport.totalCapPayroll)}
                 </strong>{' '}
                 <span className="text-slate-400">
                   (Skuad Utama {capReport.activeRosterCount}/
-                  {CBA_CONSTANTS.ROSTER_MAX} • Akademi Two-Way{' '}
+                  {CBA_CONSTANTS.ROSTER_MAX} • Akademi U-21{' '}
                   {capReport.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX})
                 </span>
               </span>
             </div>
             <span className="text-[11px] text-slate-400">
-              Batas Trade Match:{' '}
+              Batas Tukar Pemain:{' '}
               <strong className="text-emerald-300">
                 {Math.round(capReport.tradeMatchRatio * 100)}%
               </strong>
@@ -811,19 +884,19 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
 
           <div className="mt-2 grid grid-cols-5 gap-1 text-[10px] text-slate-400">
             <div>
-              <span className="font-bold text-amber-300">Floor</span> (€75M)
+              <span className="font-bold text-amber-300">Minimum</span> (€45M)
             </div>
             <div>
-              <span className="font-bold text-emerald-300">Soft Cap</span> (€110M)
+              <span className="font-bold text-emerald-300">Batas Gaji</span> (€85M)
             </div>
             <div>
-              <span className="font-bold text-yellow-300">Tax</span> (€135M)
+              <span className="font-bold text-yellow-300">Pajak</span> (€100M)
             </div>
             <div>
-              <span className="font-bold text-orange-300">1st Apron</span> (€148M)
+              <span className="font-bold text-orange-300">Batas I</span> (€112M)
             </div>
             <div className="text-right">
-              <span className="font-bold text-rose-300">2nd Apron</span> (€162M)
+              <span className="font-bold text-rose-300">Batas II</span> (€125M)
             </div>
           </div>
         </div>
@@ -838,7 +911,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">
             <div className="text-[10px] text-slate-400">
-              Estimasi Pajak Mewah Musim Ini
+              Estimasi Pajak Kemewahan Gaji
             </div>
             <div
               className={`mt-0.5 text-sm font-extrabold ${
@@ -850,7 +923,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">
             <div className="text-[10px] text-slate-400">
-              Sisa Mid-Level Exception (MLE)
+              Slot Pengecualian Gaji
             </div>
             <div className="mt-0.5 text-sm font-extrabold text-sky-300">
               {capReport.canUseTaxpayerMLE
@@ -859,13 +932,15 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">
-            <div className="text-[10px] text-slate-400">Cap Space</div>
+            <div className="text-[10px] text-slate-400">Sisa Ruang Gaji</div>
             <div className="mt-0.5 text-sm font-extrabold text-emerald-300">
               {formatEuroM(capReport.availableCapSpace)}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">
-            <div className="text-[10px] text-slate-400">Dead Cap</div>
+            <div className="text-[10px] text-slate-400">
+              Beban Gaji Putus Kontrak
+            </div>
             <div
               className={`mt-0.5 text-sm font-extrabold ${
                 cbaState.finances.deadCapPenalty > 0
@@ -877,41 +952,78 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-2.5">
-            <div className="text-[10px] text-slate-400">Draft Picks</div>
+            <div className="text-[10px] text-slate-400">Hak Pilih Pemain</div>
             <div className="mt-0.5 text-sm font-extrabold text-amber-200">
-              {cbaState.finances.draftPicks.length} Pick
+              {cbaState.finances.draftPicks.length} Hak
             </div>
           </div>
         </div>
 
-        {/* Sub-Tabs */}
-        <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
-          {(
-            [
-              { id: 'SKUAD_KONTRAK', label: '📋 Skuad & Kontrak' },
-              { id: 'NERACA_KAS', label: '📒 Neraca & Mutasi Kas' },
-              { id: 'DRAFT_POOL', label: '🎓 Draft Pool (40)' },
-              { id: 'FREE_AGENT', label: '✍️ Bursa Free Agent' },
-              { id: 'TRADE', label: '🔄 Trade Machine' },
-            ] as Array<{ id: FrontOfficeSubTab; label: string }>
-          ).map((item) => {
-            const active = subTab === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setSubTab(item.id)}
-                className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold transition-colors ${
-                  active
-                    ? 'border-emerald-400 bg-emerald-500 text-slate-950'
-                    : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+        {/* Profil Kepemimpinan Klub (Presiden & Pelatih) */}
+        <div className="mt-3 grid grid-cols-1 gap-2.5 md:grid-cols-2">
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                Presiden Klub
+              </span>
+              <span className="truncate text-xs font-bold text-white">
+                {gamerClub.presidentName || 'Dewan Direksi Klub'}
+              </span>
+            </div>
+            <TraitBadgeList
+              traits={presidentTraits}
+              variant="detailed"
+              emptyText="Kebijakan kepemimpinan seimbang."
+            />
+          </div>
+
+          <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                Pelatih Kepala
+              </span>
+              <span className="truncate text-xs font-bold text-white">
+                {coach?.name ?? 'Pelatih Utama'}
+              </span>
+            </div>
+            <TraitBadgeList
+              traits={coachTraits}
+              variant="detailed"
+              emptyText="Pendekatan taktik adaptif standar."
+            />
+          </div>
         </div>
+
+        {/* Sub-Tabs */}
+        {!hideInternalSubNav && (
+          <div className="mt-4 grid grid-cols-2 gap-2 sm:grid-cols-5">
+            {(
+              [
+                { id: 'SKUAD_KONTRAK', label: 'Kontrak' },
+                { id: 'NERACA_KAS', label: 'Keuangan' },
+                { id: 'DRAFT_POOL', label: 'Pemain Muda' },
+                { id: 'FREE_AGENT', label: 'Bursa Pemain' },
+                { id: 'TRADE', label: 'Tukar Pemain' },
+              ] as Array<{ id: FrontOfficeSubTab; label: string }>
+            ).map((item) => {
+              const active = activeSubTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setSubTab(item.id)}
+                  className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    active
+                      ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                      : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700'
+                  }`}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </div>
+        )}
       </div>
 
       {/* Pending Season-Transition Decisions Banner */}
@@ -967,7 +1079,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   <strong className="text-emerald-300">
                     {formatEuroM(fair)}
                   </strong>
-                  {p.contract.yearsWithClub >= 2 ? ', Bird Rights' : ''})
+                  {p.contract.yearsWithClub >= 2 ? ', Hak Loyalitas Klub' : ''})
                 </div>
                 <div className="flex gap-2">
                   <button
@@ -992,7 +1104,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
       )}
 
       {/* SUB-TAB 1: SKUAD & KONTRAK */}
-      {subTab === 'SKUAD_KONTRAK' && (
+      {activeSubTab === 'SKUAD_KONTRAK' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
@@ -1015,11 +1127,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           <div className="rounded-2xl border border-emerald-500/30 bg-slate-900/90 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-emerald-300">
-                Akademi Two-Way ({twoWayRoster.length}/
-                {CBA_CONSTANTS.TWO_WAY_MAX} Slot · Bebas Salary Cap)
+                Pemain Akademi U-21 (Maks. 12 Laga) ({twoWayRoster.length}/
+                {CBA_CONSTANTS.TWO_WAY_MAX} Slot)
               </h3>
               <span className="text-[11px] text-slate-400">
-                Gaji tetap €0,45M/musim. Promosikan bila skuad utama &lt; 23.
+                Gaji tetap €0,35M/musim. Promosikan bila skuad utama &lt; 23.
               </span>
             </div>
             {twoWayRoster.length > 0 ? (
@@ -1028,16 +1140,15 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
-                Belum ada pemain di slot Akademi Two-Way. Rekrut prospek U-22
-                Two-Way dari Bursa Free Agent.
+                Belum ada Pemain Akademi U-21. Rekrut pemain muda dari Bursa Pemain.
               </div>
             )}
           </div>
         </div>
       )}
 
-      {/* SUB-TAB 1B: NERACA & RIWAYAT MUTASI KEUANGAN (LEDGER) */}
-      {subTab === 'NERACA_KAS' && (
+      {/* SUB-TAB 1B: NERACA & RIWAYAT MUTASI KEUANGAN */}
+      {activeSubTab === 'NERACA_KAS' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
@@ -1142,21 +1253,22 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               )}
             </div>
           </div>
+          {extraFinanceFooter}
         </div>
       )}
 
-      {/* SUB-TAB 2: ROOKIE DRAFT POOL (2 PUTARAN / 40 PROSPEK) */}
-      {subTab === 'DRAFT_POOL' && (
+      {/* SUB-TAB 2: PEMAIN MUDA / DRAFT */}
+      {activeSubTab === 'DRAFT_POOL' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  🎓 Rookie Draft Pool 2 Putaran (40 Prospek · Musim #
+                  🎓 Bursa Pemain Muda 2 Putaran (40 Prospek · Musim #
                   {cbaState.seasonYear})
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Urutan draft ditentukan lewat lotere 6 klub terbawah &amp; penalti Second Apron. Kontrak Rookie Scale tetap €0,65M–€4,50M (3+1 tahun Opsi Tim).
+                  Urutan pemilihan ditentukan lewat undian 6 klub terbawah &amp; aturan Batas Zona Pajak (€125M). Kontrak pemain muda tetap €0,65M–€4,50M (3+1 tahun Opsi Klub).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1211,8 +1323,8 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             >
               {isDraftComplete ? (
                 <span>
-                  ✅ Seluruh 40 slot Rookie Draft musim #{cbaState.seasonYear}{' '}
-                  telah selesai. Prospek Putaran 2 U-21 yang tersisa dapat direkrut ke Akademi Two-Way (€0,45M).
+                  ✅ Seluruh 40 slot pemilihan pemain muda musim #{cbaState.seasonYear}{' '}
+                  telah selesai. Prospek Putaran 2 U-21 yang tersisa dapat direkrut ke Akademi U-21 (€0,35M).
                 </span>
               ) : currentDraftSlot ? (
                 <>
@@ -1222,11 +1334,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         ? '🔔 GILIRAN ANDA MEMILIH'
                         : '⏳ GILIRAN KLUB AI'}
                     </strong>{' '}
-                    — Pick #{currentDraftSlot.pickNumber} (Putaran{' '}
+                    — Pilihan #{currentDraftSlot.pickNumber} (Putaran{' '}
                     {currentDraftSlot.round}) •{' '}
                     <strong>{currentDraftSlot.clubName}</strong>
                     {currentDraftSlot.isFrozenPenalty
-                      ? ' (❄️ Terlempar ke akhir R1 akibat Second Apron)'
+                      ? ' (Digeser ke akhir Putaran 1 akibat Zona Pajak €125M)'
                       : ''}
                   </span>
                   <span className="font-mono text-[11px] font-bold">
@@ -1324,13 +1436,13 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     🎫 Pick R{pick.round} • {pick.seasonYear} (
                     {pick.originalClubName})
                     {pick.frozenToEndOfRound
-                      ? ' • ❄️ Beku Akhir Putaran (2nd Apron)'
+                      ? ' • Dibekukan ke Akhir Putaran (Zona Pajak II)'
                       : ''}
                   </span>
                 ))
               ) : (
                 <span className="rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300">
-                  Seluruh hak pilih Draft Pick musim ini telah digunakan.
+                  Seluruh hak pilih pemain musim ini telah digunakan.
                 </span>
               )}
             </div>
@@ -1418,12 +1530,12 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                                 ? 'Hanya prospek usia <= 21 tahun'
                                 : capReport.twoWayCount >=
                                     CBA_CONSTANTS.TWO_WAY_MAX
-                                  ? 'Slot Akademi Two-Way penuh (2/2)'
-                                  : 'Rekrut langsung ke Slot Akademi Two-Way (€0,45M bebas Cap)'
+                                  ? 'Slot Akademi U-21 penuh (2/2)'
+                                  : 'Rekrut langsung ke Slot Akademi U-21 (€0,35M di luar batas gaji)'
                             }
                             className="min-h-[44px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                           >
-                            Rekrut Two-Way U-21
+                            Rekrut Akademi U-21
                           </button>
                         )}
                     </div>
@@ -1435,32 +1547,44 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
         </div>
       )}
 
-      {/* SUB-TAB 3: BURSA FREE AGENT (3 GELOMBANG) */}
-      {subTab === 'FREE_AGENT' && (
+      {/* SUB-TAB 3: BURSA PEMAIN */}
+      {activeSubTab === 'FREE_AGENT' && (
         <div className="space-y-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex flex-wrap items-center justify-between gap-3">
               <div>
                 <h3 className="text-sm font-bold text-white">
-                  ✍️ Bursa Free Agent 3 Gelombang ({filteredFreeAgents.length}{' '}
-                  Pemain)
+                  Bursa Pemain Bebas Transfer ({filteredFreeAgents.length} Pemain)
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-400">
                   Gelombang Aktif:{' '}
                   <strong className="text-amber-300">
                     Gelombang {currentFaWave}/3
                   </strong>{' '}
-                  • Sisa Cap Space:{' '}
+                  • Sisa Ruang Gaji:{' '}
                   <strong className="text-emerald-300">
                     {formatEuroM(capReport.availableCapSpace)}
                   </strong>{' '}
-                  • Sisa MLE:{' '}
+                  • Slot Pengecualian Gaji:{' '}
                   <strong className="text-sky-300">
                     {capReport.canUseTaxpayerMLE
                       ? formatEuroM(cbaState.finances.mleRemaining)
                       : 'Terkunci'}
                   </strong>
                 </p>
+                {calendarInfo && (
+                  <div
+                    className={`mt-2 inline-flex items-center rounded-md border px-2.5 py-0.5 text-[11px] font-bold ${
+                      isTransferWindowActive
+                        ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                    }`}
+                  >
+                    {isTransferWindowActive
+                      ? calendarInfo.transferWindowLabel ?? 'Bursa Transfer Dibuka'
+                      : `Bursa Transfer Tutup — ${getNextTransferWindowDescription(calendarInfo.weekOfYear)}`}
+                  </div>
+                )}
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 {onAdvanceFreeAgencyWave && (
@@ -1568,7 +1692,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           </span>
                           {(fa.contract.isTwoWay || fa.age <= 21) && (
                             <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                              Kandidat Two-Way
+                              Kandidat Akademi U-21
                             </span>
                           )}
                         </div>
@@ -1582,6 +1706,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           </span>
                           <span>Target: {fa.preferredYears} thn</span>
                         </div>
+                        {fa.traits && fa.traits.length > 0 && (
+                          <div className="mt-1.5">
+                            <TraitBadgeList traits={fa.traits} variant="compact" />
+                          </div>
+                        )}
                       </div>
                       <div className="text-right">
                         <div className="text-xs font-extrabold text-emerald-300">
@@ -1596,6 +1725,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
+                        disabled={!isTransferWindowActive && !isEmergencyRosterLow}
                         onClick={() => {
                           setFaOfferTarget(fa);
                           setFaOfferSalary(fa.askingSalary);
@@ -1608,9 +1738,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           );
                           setFaOfferFeedback(null);
                         }}
-                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
                       >
-                        Tawar Kontrak
+                        {isTransferWindowActive || isEmergencyRosterLow
+                          ? 'Tawar Kontrak'
+                          : 'Bursa Tutup'}
                       </button>
 
                       {(fa.contract.isTwoWay || fa.age <= 21) && (
@@ -1627,7 +1759,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           }
                           className="min-h-[44px] rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                         >
-                          Two-Way (€0,45M)
+                          Akademi U-21 (€0,35M)
                         </button>
                       )}
                     </div>
@@ -1639,8 +1771,8 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
         </div>
       )}
 
-      {/* SUB-TAB 4: TRADE MACHINE */}
-      {subTab === 'TRADE' && (
+      {/* SUB-TAB 4: TUKAR PEMAIN */}
+      {activeSubTab === 'TRADE' && (
         <div className="space-y-4">
           <div
             className={`rounded-2xl border p-4 ${
@@ -1652,30 +1784,35 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             <div className="mb-2 flex flex-wrap items-center gap-2 text-[11px]">
               <span
                 className={`rounded-full border px-2.5 py-0.5 font-extrabold ${
-                  isTradeDeadlinePassed
+                  !isTransferWindowActive || isTradeDeadlinePassed
                     ? 'border-rose-500/50 bg-rose-500/20 text-rose-200'
                     : 'border-sky-500/40 bg-sky-500/15 text-sky-200'
                 }`}
               >
                 {isOffseason
-                  ? '🟢 Bursa Offseason Terbuka'
-                  : isTradeDeadlinePassed
-                    ? `⛔ Trade Deadline Terlewat (Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK})`
-                    : `📅 Trade Deadline: Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK}`}
+                  ? 'Bursa Pergantian Musim Terbuka'
+                  : !isTransferWindowActive && calendarInfo
+                    ? `Bursa Transfer Tutup — ${getNextTransferWindowDescription(calendarInfo.weekOfYear)}`
+                    : !isTransferWindowActive
+                      ? 'Bursa Transfer Tutup (Dibuka Pra-Musim & Januari)'
+                      : calendarInfo?.transferWindowLabel ??
+                        (isTradeDeadlinePassed
+                          ? `Batas Waktu Tukar Pemain Lewat (Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK})`
+                          : `Batas Waktu Tukar Pemain: Pekan ${currentWeek}/${CBA_CONSTANTS.TRADE_DEADLINE_WEEK}`)}
               </span>
               <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-0.5 font-bold text-amber-200">
-                Aturan CBA:{' '}
+                Aturan Liga:{' '}
                 {capReport.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON
-                  ? '100% (Second Apron · Maks 1 Pemain)'
+                  ? '100% (Zona Pajak €125M · Maks 1 Pemain)'
                   : capReport.totalCapPayroll >= CBA_CONSTANTS.FIRST_APRON
-                    ? '110% (First Apron)'
+                    ? '110% (Zona Pajak €112M)'
                     : capReport.totalCapPayroll <= CBA_CONSTANTS.SOFT_SALARY_CAP
-                      ? 'Under Cap (Bebas hingga €110M) / 125%'
+                      ? 'Bebas hingga Batas Gaji Liga (€85M)'
                       : '125% (+€0,25M)'}
               </span>
               <span className="rounded-full border border-slate-700 bg-slate-900 px-2.5 py-0.5 font-bold text-slate-200">
-                Skor Paket: Anda {userPackageScore} pts vs{' '}
-                {activePartnerClub?.shortName ?? 'AI'} {partnerPackageScore} pts
+                Nilai Paket: Anda {userPackageScore} poin vs{' '}
+                {activePartnerClub?.shortName ?? 'Lawan'} {partnerPackageScore} poin
               </span>
             </div>
 
@@ -1689,18 +1826,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         : 'bg-rose-500 text-white'
                     }`}
                   >
-                    {tradeEval.isLegal ? 'CBA SAH' : 'CBA DITOLAK'}
+                    {tradeEval.isLegal ? 'SAH' : 'DITOLAK'}
                   </span>
                   <span className="text-xs font-bold text-white">
                     Keluar: {formatEuroM(outSalaryTotal)}
                     {selectedOutPickIds.length > 0
-                      ? ` + ${selectedOutPickIds.length} Pick`
+                      ? ` + ${selectedOutPickIds.length} Hak Pilih`
                       : ''}{' '}
                     • Masuk: {formatEuroM(inSalaryTotal)}
                     {selectedInPickIds.length > 0
-                      ? ` + ${selectedInPickIds.length} Pick`
+                      ? ` + ${selectedInPickIds.length} Hak Pilih`
                       : ''}{' '}
-                    • Proyeksi Cap: {formatEuroM(projectedTradePayroll)}
+                    • Proyeksi Total Gaji: {formatEuroM(projectedTradePayroll)}
                   </span>
                 </div>
                 <p className="mt-1 text-xs text-slate-200">
@@ -1709,7 +1846,11 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </div>
               <button
                 type="button"
-                disabled={!tradeEval.isLegal || !activePartnerClub}
+                disabled={
+                  !tradeEval.isLegal ||
+                  !activePartnerClub ||
+                  !isTransferWindowActive
+                }
                 onClick={() => {
                   if (!activePartnerClub) return;
                   const result = onExecuteTrade({
@@ -2045,25 +2186,34 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
                   <div className="text-[10px] uppercase tracking-wider text-slate-400">
-                    Hak Kontrak CBA
+                    Status Loyalitas Kontrak
                   </div>
                   <div className="mt-1 text-xs font-extrabold">
                     {hasFullBird ? (
                       <span className="text-sky-300">
-                        BIRD RIGHTS ({negotiatingPlayer.contract.yearsWithClub} thn)
+                        HAK LOYALITAS KLUB ({negotiatingPlayer.contract.yearsWithClub} thn)
                       </span>
                     ) : hasEarlyBird ? (
                       <span className="text-cyan-300">
-                        EARLY BIRD (1 thn)
+                        LOYALITAS AWAL (1 thn)
                       </span>
                     ) : (
                       <span className="text-slate-300">
-                        Non-Bird (Cap / MLE)
+                        Kontrak Standar (Ruang Gaji)
                       </span>
                     )}
                   </div>
                 </div>
               </div>
+
+              {negotiatingPlayer.traits && negotiatingPlayer.traits.length > 0 && (
+                <div className="mt-3">
+                  <TraitBadgeList
+                    traits={negotiatingPlayer.traits}
+                    variant="compact"
+                  />
+                </div>
+              )}
 
               {/* Slider Tawaran Gaji */}
               <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
@@ -2110,7 +2260,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   >
                     Sesuaikan Harga Pasar ({formatEuroM(fairSalary)})
                   </button>
-                  <span>Maks CBA: {formatEuroM(maxAllowed)}</span>
+                  <span className="text-slate-400">Maks Liga: {formatEuroM(maxAllowed)}</span>
                 </div>
               </div>
 
@@ -2140,7 +2290,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 </div>
               </div>
 
-              {/* Kotak Centang Mid-Level Exception jika Klub di Atas Soft Cap */}
+              {/* Kotak Centang Pengecualian Gaji jika Klub di Atas Batas Gaji */}
               {isClubOverSoftCap && (
                 <div className="mt-3 rounded-xl border border-sky-500/35 bg-sky-950/20 p-3">
                   <label className="flex cursor-pointer items-start gap-2.5 text-xs">
@@ -2156,27 +2306,27 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     />
                     <div>
                       <div className="font-bold text-sky-200">
-                        Gunakan Sisa Mid-Level Exception ({formatEuroM(mleRemaining)})
+                        Gunakan Slot Pengecualian Gaji ({formatEuroM(mleRemaining)})
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
                         {!canCheckMLE
                           ? capReport.totalCapPayroll >= CBA_CONSTANTS.SECOND_APRON
-                            ? 'Terkunci: Klub di atas Second Apron (€162,0M).'
-                            : 'Sisa MLE musim ini sudah habis (€0,00M).'
+                            ? 'Terkunci: Klub melewati Batas Zona Pajak (€125M).'
+                            : 'Slot Pengecualian Gaji musim ini sudah habis.'
                           : triggersHardCapOnSubmit
-                            ? '⚠️ Tawaran > €5,50M memakai Full MLE dan memicu Hard Cap First Apron (€148,0M)!'
-                            : 'Di atas Soft Cap, pemain tanpa Bird Rights dapat dikontrak via sisa MLE.'}
+                            ? 'Tawaran > €4,50M akan mengunci Batas Zona Pajak (€112M).'
+                            : 'Di atas Batas Gaji Liga, pemain tanpa Hak Loyalitas Klub dapat dikontrak via slot ini.'}
                       </div>
                     </div>
                   </label>
                 </div>
               )}
 
-              {/* Indikator Persentase Kesediaan Pemain (Real-time) */}
+              {/* Indikator Persentase Kesediaan Pemain */}
               <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/75 p-3">
                 <div className="flex items-center justify-between text-xs">
                   <span className="font-bold text-slate-200">
-                    Kesediaan Pemain (willingnessScore)
+                    Kesediaan Pemain
                   </span>
                   <span
                     className={`font-mono text-sm font-extrabold tabular-nums ${
@@ -2205,7 +2355,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         : 'Tawaran terlalu rendah dan berpotensi langsung ditolak.'}
                   </span>
                   <span className="tabular-nums">
-                    Proyeksi Payroll: <strong className="text-white">{formatEuroM(projectedPayroll)}</strong> • Cap Space: <strong className="text-emerald-300">{formatEuroM(projectedCapSpace)}</strong>
+                    Total Gaji: <strong className="text-white">{formatEuroM(projectedPayroll)}</strong> • Sisa Ruang Gaji: <strong className="text-emerald-300">{formatEuroM(projectedCapSpace)}</strong>
                   </span>
                 </div>
               </div>
@@ -2282,7 +2432,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     id="waive-modal-title"
                     className="text-base font-extrabold text-white"
                   >
-                    Lepas / Waive — {waiveModalPlayer.name}
+                    Putus Kontrak — {waiveModalPlayer.name}
                   </h3>
                   <p className="mt-0.5 text-xs text-slate-400">
                     {waiveModalPlayer.position} • OVR {waiveModalPlayer.overall} • Kontrak{' '}
@@ -2302,7 +2452,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               {!waiveModalPlayer.contract.isTwoWay && (
                 <div className="mt-4 space-y-2">
                   <div className="text-xs font-bold text-slate-200">
-                    Pilih Skema Pelepasan Kontrak
+                    Pilih Skema Putus Kontrak
                   </div>
                   <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
                     <button
@@ -2314,9 +2464,9 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:bg-slate-800/70'
                       }`}
                     >
-                      <div className="text-xs font-extrabold">Standard Waive</div>
+                      <div className="text-xs font-extrabold">Putus Kontrak</div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
-                        Dead Cap 60% gaji tahun berjalan ditanggung penuh musim ini.
+                        Beban gaji 60% tahun berjalan ditanggung penuh musim ini.
                       </div>
                     </button>
 
@@ -2331,7 +2481,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                       }`}
                     >
                       <div className="text-xs font-extrabold">
-                        Stretch Provision (Cicil 2 Musim)
+                        Putus Kontrak (Cicil 2 Musim)
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
                         {preview.canStretch
@@ -2343,27 +2493,27 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 </div>
               )}
 
-              {/* Simulasi Perubahan Cap Space & Dead Cap */}
-              <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 space-y-2.5 text-xs">
+              {/* Simulasi Perubahan Sisa Ruang Gaji */}
+              <div className="mt-4 space-y-2.5 rounded-xl border border-slate-800 bg-slate-950/80 p-3.5 text-xs">
                 <div className="text-[11px] font-extrabold uppercase tracking-wider text-amber-300">
-                  Simulasi Dampak Salary Cap
+                  Simulasi Dampak Batas Gaji Liga
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Cap Space</span>
+                  <span className="text-slate-400">Sisa Ruang Gaji</span>
                   <span className="font-mono font-extrabold text-emerald-300 tabular-nums">
                     {formatEuroM(preview.currentCapSpace)} →{' '}
                     {formatEuroM(preview.projectedCapSpace)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Total Payroll Cap</span>
+                  <span className="text-slate-400">Total Gaji Skuad</span>
                   <span className="font-mono font-bold text-white tabular-nums">
                     {formatEuroM(preview.currentTotalPayroll)} →{' '}
                     {formatEuroM(preview.projectedTotalPayroll)}
                   </span>
                 </div>
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Dead Cap Musim Ini</span>
+                  <span className="text-slate-400">Beban Putus Kontrak</span>
                   <span className="font-mono font-extrabold text-rose-300 tabular-nums">
                     {formatEuroM(preview.currentDeadCap)} →{' '}
                     {formatEuroM(preview.projectedDeadCap)} (+
@@ -2373,7 +2523,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 {preview.nextSeasonDeadCap > 0 && (
                   <div className="flex items-center justify-between">
                     <span className="text-slate-400">
-                      Cicilan Dead Cap Musim Depan
+                      Cicilan Musim Depan
                     </span>
                     <span className="font-mono font-bold text-amber-300 tabular-nums">
                       +{formatEuroM(preview.nextSeasonDeadCap)}
@@ -2384,7 +2534,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
 
               <div className="mt-3 rounded-xl border border-sky-500/30 bg-sky-950/20 px-3 py-2 text-[11px] text-sky-200">
                 Pemain yang dilepas akan langsung masuk ke{' '}
-                <strong>Bursa Free Agent</strong> sehingga dapat direkrut kembali oleh klub lain.
+                <strong>Bursa Pemain</strong> sehingga dapat direkrut klub lain.
               </div>
 
               <div className="mt-4 flex flex-wrap items-center justify-end gap-2">
@@ -2407,7 +2557,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   }}
                   className="min-h-[44px] rounded-xl bg-rose-500 px-5 text-xs font-extrabold text-white hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500"
                 >
-                  Konfirmasi Lepas / Waive
+                  Konfirmasi Putus Kontrak
                 </button>
               </div>
             </div>
@@ -2457,6 +2607,14 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     {faOfferTarget.position} • OVR {faOfferTarget.overall} •
                     Usia {faOfferTarget.age} • Gelombang {faOfferTarget.waveTier}
                   </p>
+                  {faOfferTarget.traits && faOfferTarget.traits.length > 0 && (
+                    <div className="mt-2">
+                      <TraitBadgeList
+                        traits={faOfferTarget.traits}
+                        variant="compact"
+                      />
+                    </div>
+                  )}
                 </div>
                 <button
                   type="button"
@@ -2479,7 +2637,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 </div>
                 <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-3">
                   <div className="text-[11px] text-slate-400">
-                    Sisa Cap / MLE Klub
+                    Sisa Ruang / Pengecualian Gaji
                   </div>
                   <div className="mt-0.5 text-sm font-extrabold text-emerald-300">
                     {formatEuroM(capReport.availableCapSpace)} /{' '}
@@ -2552,7 +2710,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                       className="h-4 w-4 accent-sky-400"
                     />
                     <span>
-                      Gunakan Sisa Mid-Level Exception (
+                      Gunakan Slot Pengecualian Gaji (
                       <strong>
                         {formatEuroM(cbaState.finances.mleRemaining)}
                       </strong>
@@ -2563,9 +2721,9 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
 
               <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs">
                 <div className="flex items-center justify-between">
-                  <span className="text-slate-400">Proyeksi Cap Space</span>
+                  <span className="text-slate-400">Proyeksi Sisa Ruang Gaji</span>
                   <span className="font-mono font-bold text-white">
-                    Payroll {formatEuroM(projectedPayrollFa)} • Space{' '}
+                    Total Gaji {formatEuroM(projectedPayrollFa)} • Sisa{' '}
                     {formatEuroM(projectedSpaceFa)}
                   </span>
                 </div>
@@ -2575,7 +2733,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   }`}
                 >
                   {previewSign.accepted
-                    ? '✅ Tawaran memenuhi ekspektasi pemain & aturan CBA.'
+                    ? 'Tawaran memenuhi ekspektasi pemain & aturan liga.'
                     : previewSign.feedback}
                 </p>
               </div>

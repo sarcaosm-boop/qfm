@@ -57,8 +57,8 @@ const STEP_ORDER: Array<{ id: OffseasonPhaseStep; shortLabel: string }> = [
   { id: 'FINANCE_AND_AWARDS', shortLabel: '1. Keuangan' },
   { id: 'AGING_AND_DEVELOPMENT', shortLabel: '2. Skuad' },
   { id: 'TEAM_OPTIONS_AND_EXPIRATIONS', shortLabel: '3. Opsi' },
-  { id: 'ROOKIE_DRAFT_NIGHT', shortLabel: '4. Draft' },
-  { id: 'BIRD_RIGHTS_AND_FREE_AGENCY', shortLabel: '5. FA' },
+  { id: 'ROOKIE_DRAFT_NIGHT', shortLabel: '4. Muda' },
+  { id: 'BIRD_RIGHTS_AND_FREE_AGENCY', shortLabel: '5. Bursa' },
   { id: 'PRESEASON_AUDIT_AND_KICKOFF', shortLabel: '6. Audit' },
 ];
 
@@ -289,11 +289,23 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                   </dd>
                 </div>
                 <div className="flex justify-between rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
-                  <dt className="font-sans text-slate-300">Tagihan Luxury Tax</dt>
+                  <dt className="font-sans text-slate-300">Pajak Kemewahan Gaji</dt>
                   <dd className="font-bold text-rose-300">
                     -{formatEuro(wizardState.userFinancialSummary.luxuryTaxPaid)}
                   </dd>
                 </div>
+                {(wizardState.userFinancialSummary.deadCapCleared ?? 0) > 0 && (
+                  <div className="flex justify-between rounded-xl border border-amber-500/30 bg-amber-950/20 px-3 py-2">
+                    <dt className="font-sans text-amber-200">
+                      Pelunasan Beban Gaji Putus Kontrak
+                    </dt>
+                    <dd className="font-bold text-amber-300">
+                      {formatEuro(
+                        wizardState.userFinancialSummary.deadCapCleared ?? 0
+                      )}
+                    </dd>
+                  </div>
+                )}
                 {wizardState.userFinancialSummary.floorShortfallPaid > 0 && (
                   <div className="flex justify-between rounded-xl border border-amber-500/30 bg-amber-950/20 px-3 py-2">
                     <dt className="font-sans text-amber-200">
@@ -320,7 +332,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               </dl>
               {wizardState.userFinancialSummary.secondApronPickFrozen && (
                 <p className="mt-3 rounded-xl border border-rose-500/40 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-200">
-                  Peringatan Second Apron: Pilihan putaran pertama klub Anda musim depan digeser ke urutan paling akhir putaran pertama.
+                  Peringatan Batas Zona Pajak (€125M): Hak pilih putaran pertama klub Anda musim depan digeser ke urutan terakhir.
                 </p>
               )}
             </div>
@@ -408,33 +420,96 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             )}
           </div>
 
+          {/* Dinamika Perubahan Sifat (Presiden, Pelatih & Pemain) */}
+          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+            <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
+              <Award className="h-4 w-4 text-amber-400" />
+              <h2 className="text-sm font-extrabold text-white">
+                Dinamika Sifat Presiden, Pelatih &amp; Pemain
+              </h2>
+            </div>
+            {(wizardState.traitEvolutionEvents ?? []).length === 0 ? (
+              <p className="mt-3 text-xs text-slate-400">
+                Tidak ada perubahan sifat baru maupun sifat yang hilang sepanjang musim {wizardState.completedSeasonYear}.
+              </p>
+            ) : (
+              <div className="mt-3 grid gap-2 sm:grid-cols-2">
+                {(wizardState.traitEvolutionEvents ?? []).map((ev, idx) => {
+                  const isGained = ev.changeType === 'GAINED';
+                  const roleTag =
+                    ev.entityKind === 'PRESIDENT'
+                      ? 'Presiden'
+                      : ev.entityKind === 'COACH'
+                        ? 'Pelatih'
+                        : 'Pemain';
+                  return (
+                    <div
+                      key={`${ev.entityKind}-${ev.entityName}-${ev.trait.id}-${idx}`}
+                      className={`rounded-xl border p-3 text-xs ${
+                        isGained
+                          ? 'border-emerald-500/35 bg-emerald-950/20'
+                          : 'border-rose-500/35 bg-rose-950/20'
+                      }`}
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex items-center gap-1.5 min-w-0">
+                          <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                            {roleTag}
+                          </span>
+                          <span className="truncate font-bold text-white">
+                            {ev.entityName}
+                          </span>
+                        </div>
+                        <span
+                          className={`shrink-0 rounded-md px-2 py-0.5 text-[10px] font-extrabold ${
+                            isGained
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-rose-500/20 text-rose-300'
+                          }`}
+                        >
+                          {isGained ? 'SIFAT BARU' : 'SIFAT HILANG'}
+                        </span>
+                      </div>
+                      <div className="mt-1.5 font-semibold text-amber-200">
+                        {ev.trait.name}
+                      </div>
+                      <p className="mt-0.5 text-[11px] leading-relaxed text-slate-300">
+                        {ev.reasonText}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+
           <div className="flex justify-end">
             <button
               type="button"
               onClick={onAdvanceToOptions}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Lanjut ke Team Option &amp; Kontrak Habis</span>
+              <span>Lanjut ke Opsi Klub &amp; Kontrak Habis</span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* LANGKAH 3: TEAM OPTION & KONTRAK HABIS */}
+      {/* LANGKAH 3: OPSI KLUB & KONTRAK HABIS */}
       {wizardState.currentStep === 'TEAM_OPTIONS_AND_EXPIRATIONS' && (
         <section className="space-y-4">
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
               <Award className="h-4 w-4 text-amber-400" />
               <h2 className="text-sm font-extrabold text-white">
-                Keputusan Team Option Tahun Ke-4 (Rookie Scale)
+                Keputusan Opsi Klub Tahun Ke-4 (Pemain Muda)
               </h2>
             </div>
 
             {wizardState.pendingTeamOptionPlayers.length === 0 ? (
               <p className="mt-3 text-xs text-slate-400">
-                Tidak ada pemain dengan klausul Team Option yang menunggu keputusan musim ini.
+                Tidak ada pemain dengan klausul Opsi Klub yang menunggu keputusan musim ini.
               </p>
             ) : (
               <div className="mt-3 space-y-2.5">
@@ -480,7 +555,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
 
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <h3 className="text-xs font-extrabold uppercase tracking-wider text-sky-300">
-              Pemain Kontrak Habis (Bird Rights) Menuju Tahap 5
+              Pemain Kontrak Habis (Hak Loyalitas Klub) Menuju Tahap 5
             </h3>
             {wizardState.userExpiringBirdPlayers.length === 0 ? (
               <p className="mt-2 text-xs text-slate-400">
@@ -543,6 +618,61 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                 </button>
               )}
             </div>
+
+            {/* Urutan Draft Pick */}
+            {wizardState.draftOrderSlots.length > 0 && (
+              <div className="mt-3 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+                <div className="mb-2 flex items-center justify-between text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                  <span>
+                    Urutan Draft Pick ({wizardState.draftOrderSlots.length} Slot)
+                  </span>
+                  <span className="text-amber-300">
+                    Aktif:{' '}
+                    {Math.min(
+                      wizardState.currentDraftPickIndex + 1,
+                      wizardState.draftOrderSlots.length
+                    )}
+                    /{wizardState.draftOrderSlots.length}
+                  </span>
+                </div>
+                <div className="flex gap-1.5 overflow-x-auto pb-1">
+                  {wizardState.draftOrderSlots.map((slot, slotIdx) => {
+                    const isCurrent =
+                      slotIdx === wizardState.currentDraftPickIndex &&
+                      !isDraftComplete;
+                    const isDone = slotIdx < wizardState.currentDraftPickIndex;
+                    const isUserSlot = slot.clubId === userClub.id;
+                    return (
+                      <div
+                        key={`${slot.round}_${slot.pickNumber}_${slot.clubId}`}
+                        className={`shrink-0 rounded-lg border px-2.5 py-1.5 text-[11px] ${
+                          isCurrent
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-100 ring-1 ring-amber-400/50'
+                            : isUserSlot
+                              ? 'border-emerald-500/45 bg-emerald-950/35 text-emerald-200'
+                              : isDone
+                                ? 'border-slate-800/80 bg-slate-900/50 text-slate-500'
+                                : 'border-slate-800 bg-slate-900/80 text-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1.5 font-mono text-[10px] font-bold">
+                          <span>#{slot.pickNumber}</span>
+                          <span className="opacity-70">R{slot.round}</span>
+                          {isUserSlot && (
+                            <span className="rounded bg-emerald-500/20 px-1 text-[9px] text-emerald-300">
+                              ANDA
+                            </span>
+                          )}
+                        </div>
+                        <div className="max-w-[110px] truncate text-[10px] font-semibold">
+                          {slot.clubName}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             {/* Riwayat Pick Terbaru */}
             {wizardState.draftHistoryLog.length > 0 && (
@@ -631,27 +761,26 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               onClick={onAdvanceToFreeAgency}
               className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Lanjut ke Bird Rights &amp; Free Agency</span>
+              <span>Lanjut ke Hak Loyalitas &amp; Bursa Pemain</span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* LANGKAH 5: BIRD RIGHTS & FREE AGENCY */}
+      {/* LANGKAH 5: HAK LOYALITAS & BURSA PEMAIN */}
       {wizardState.currentStep === 'BIRD_RIGHTS_AND_FREE_AGENCY' && (
         <section className="space-y-4">
-          {/* Pemain Bird Rights */}
           <div className="rounded-2xl border border-sky-500/30 bg-slate-900/90 p-4">
             <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
               <Users className="h-4 w-4 text-sky-400" />
               <h2 className="text-sm font-extrabold text-white">
-                Perpanjangan Kontrak Klub (Bird Rights)
+                Perpanjangan Kontrak Klub (Hak Loyalitas Klub)
               </h2>
             </div>
             {wizardState.userExpiringBirdPlayers.length === 0 ? (
               <p className="mt-3 text-xs text-slate-400">
-                Seluruh pemain Bird Rights sudah diputuskan.
+                Seluruh pemain dengan Hak Loyalitas Klub sudah diputuskan.
               </p>
             ) : (
               <div className="mt-3 space-y-2">
@@ -672,7 +801,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                             {p.name}
                           </span>
                           <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-sky-300 ring-1 ring-sky-400/40">
-                            BIRD RIGHTS
+                            HAK LOYALITAS
                           </span>
                         </div>
                         <p className="text-xs text-slate-400">
@@ -712,7 +841,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
           <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
               <h2 className="text-sm font-extrabold text-white">
-                Pasar Free Agent 3 Gelombang
+                Bursa Pemain Bebas Transfer (3 Gelombang)
               </h2>
               <div className="flex gap-1.5">
                 {([1, 2, 3] as const).map((wave) => (
@@ -834,7 +963,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-center">
                 <span className="block text-[10px] text-slate-400">
-                  Two-Way U-21
+                  Akademi U-21
                 </span>
                 <strong className="text-base text-amber-300">
                   {complianceReport.twoWayCount}
@@ -866,7 +995,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                     className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300 sm:w-auto"
                   >
                     <UserPlus className="h-4 w-4" />
-                    <span>Rekrut Veteran Minimum (€0,90M)</span>
+                    <span>Rekrut Minimum Liga (€0,65M)</span>
                   </button>
                 )}
               </div>
@@ -874,7 +1003,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               <div className="mt-4 flex items-center gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/30 p-3.5 text-xs font-semibold text-emerald-200">
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
                 <span>
-                  Skuad Anda lolos seluruh audit CBA dan siap memulai musim{' '}
+                  Skuad Anda lolos seluruh audit liga dan siap memulai musim{' '}
                   {wizardState.nextSeasonYear}!
                 </span>
               </div>

@@ -211,3 +211,132 @@ export function getOfflineStorageDiagnostics(): {
     hasBackupSave: b.length > 0,
   };
 }
+
+// ============================================================================
+// MULTI-SLOT SAVE MANAGER FOR "CONTINUE GAME" & "LOAD GAME"
+// ============================================================================
+
+export type SaveSlotId = 'AUTOSAVE' | 'SLOT_1' | 'SLOT_2' | 'SLOT_3';
+
+export interface SaveSlotMetadata {
+  slotId: SaveSlotId;
+  slotLabel: string;
+  isEmpty: boolean;
+  userClubName?: string;
+  gameModeLabel?: string; // 'Draft (Fantasy Game)' atau 'Original Bawaan Game'
+  seasonYear?: number;
+  currentWeek?: number;
+  savedAtFormatted?: string;
+}
+
+const SLOT_KEY_MAP: Record<SaveSlotId, string> = {
+  AUTOSAVE: 'qfm_dynasty_career_primary_v1',
+  SLOT_1: 'qfm_dynasty_slot_1_v1',
+  SLOT_2: 'qfm_dynasty_slot_2_v1',
+  SLOT_3: 'qfm_dynasty_slot_3_v1',
+};
+
+const SLOT_TITLE_MAP: Record<SaveSlotId, string> = {
+  AUTOSAVE: 'Simpan Otomatis Terakhir',
+  SLOT_1: 'Slot Karier 1',
+  SLOT_2: 'Slot Karier 2',
+  SLOT_3: 'Slot Karier 3',
+};
+
+export function listAllCareerSaveSlots(): SaveSlotMetadata[] {
+  const slots: SaveSlotId[] = ['AUTOSAVE', 'SLOT_1', 'SLOT_2', 'SLOT_3'];
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return slots.map((id) => ({
+      slotId: id,
+      slotLabel: SLOT_TITLE_MAP[id],
+      isEmpty: true,
+    }));
+  }
+
+  return slots.map((slotId) => {
+    try {
+      const raw = window.localStorage.getItem(SLOT_KEY_MAP[slotId]);
+      if (!raw) {
+        return { slotId, slotLabel: SLOT_TITLE_MAP[slotId], isEmpty: true };
+      }
+      const parsed = JSON.parse(raw);
+      const summary = parsed?.summary ?? {};
+      const dateStr = parsed?.savedAtIso
+        ? new Date(parsed.savedAtIso).toLocaleDateString('id-ID', {
+            day: '2-digit',
+            month: 'short',
+            hour: '2-digit',
+            minute: '2-digit',
+          })
+        : '';
+
+      return {
+        slotId,
+        slotLabel: SLOT_TITLE_MAP[slotId],
+        isEmpty: false,
+        userClubName: summary.userClubName || 'Klub Liga',
+        gameModeLabel: summary.gameModeLabel || 'Original Bawaan Game',
+        seasonYear: summary.seasonYear || 2026,
+        currentWeek: summary.currentWeek || 1,
+        savedAtFormatted: dateStr,
+      };
+    } catch {
+      return { slotId, slotLabel: SLOT_TITLE_MAP[slotId], isEmpty: true };
+    }
+  });
+}
+
+export function saveToSpecificSlot<TState>(params: {
+  slotId: SaveSlotId;
+  state: TState;
+  userClubName: string;
+  gameModeLabel: string;
+  seasonYear: number;
+  currentWeek: number;
+}): { ok: boolean } {
+  if (typeof window === 'undefined' || !window.localStorage) {
+    return { ok: false };
+  }
+  try {
+    const envelope = {
+      schemaVersion: CURRENT_SCHEMA_VERSION,
+      savedAtIso: new Date().toISOString(),
+      summary: {
+        userClubName: params.userClubName,
+        gameModeLabel: params.gameModeLabel,
+        seasonYear: params.seasonYear,
+        currentWeek: params.currentWeek,
+      },
+      payload: params.state,
+    };
+    const serialized = JSON.stringify(envelope);
+    window.localStorage.setItem(SLOT_KEY_MAP[params.slotId], serialized);
+    // Perbarui juga AUTOSAVE agar Continue Game selalu menunjuk ke progres terbaru
+    if (params.slotId !== 'AUTOSAVE') {
+      window.localStorage.setItem(SLOT_KEY_MAP.AUTOSAVE, serialized);
+    }
+    return { ok: true };
+  } catch {
+    return { ok: false };
+  }
+}
+
+export function loadFromSpecificSlot<TState>(
+  slotId: SaveSlotId
+): TState | null {
+  if (typeof window === 'undefined' || !window.localStorage) return null;
+  try {
+    const raw = window.localStorage.getItem(SLOT_KEY_MAP[slotId]);
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (parsed?.payload) {
+      // Sinkronkan ke AUTOSAVE sehingga tombol Continue Game mengikuti slot yang baru dimuat
+      window.localStorage.setItem(SLOT_KEY_MAP.AUTOSAVE, raw);
+      return parsed.payload as TState;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+

@@ -201,38 +201,38 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
           </span>
         </div>
 
-        <div className="overflow-x-auto">
-          <table className="w-full min-w-[780px] border-collapse text-left text-xs">
+        <div className="overflow-x-hidden lg:overflow-x-auto">
+          <table className="w-full border-collapse text-left text-xs lg:min-w-[780px]">
             <thead>
               <tr className="border-b border-slate-800 bg-slate-950/70 text-[11px] font-semibold text-slate-400">
-                <th className="w-16 px-3 py-2.5 text-center">#</th>
-                <th className="sticky left-0 z-10 bg-slate-950 px-2 py-2.5">Klub</th>
-                <th className="w-10 px-2 py-2.5 text-right" title="Pertandingan Dimainkan">
-                  MP
+                <th className="w-11 px-2 py-2.5 text-center lg:w-16 lg:px-3">#</th>
+                <th className="px-2 py-2.5 lg:sticky lg:left-0 lg:z-10 lg:bg-slate-950">Klub</th>
+                <th className="w-11 px-1.5 py-2.5 text-right lg:w-12 lg:px-2" title="Pertandingan Dimainkan">
+                  Main
                 </th>
-                <th className="w-10 px-2 py-2.5 text-right" title="Menang">
-                  W
+                <th className="hidden w-10 px-2 py-2.5 text-right lg:table-cell" title="Menang">
+                  M
                 </th>
-                <th className="w-10 px-2 py-2.5 text-right" title="Seri">
-                  D
+                <th className="hidden w-10 px-2 py-2.5 text-right lg:table-cell" title="Seri">
+                  S
                 </th>
-                <th className="w-10 px-2 py-2.5 text-right" title="Kalah">
-                  L
+                <th className="hidden w-10 px-2 py-2.5 text-right lg:table-cell" title="Kalah">
+                  K
                 </th>
-                <th className="w-11 px-2 py-2.5 text-right" title="Gol Masuk">
-                  GF
+                <th className="hidden w-11 px-2 py-2.5 text-right lg:table-cell" title="Gol Masuk">
+                  GM
                 </th>
-                <th className="w-11 px-2 py-2.5 text-right" title="Kebobolan">
-                  GA
+                <th className="hidden w-11 px-2 py-2.5 text-right lg:table-cell" title="Kebobolan">
+                  GK
                 </th>
-                <th className="w-12 px-2 py-2.5 text-right" title="Selisih Gol">
-                  GD
+                <th className="w-11 px-1.5 py-2.5 text-right lg:w-12 lg:px-2" title="Selisih Gol">
+                  SG
                 </th>
                 <th className="w-12 px-2.5 py-2.5 text-right text-slate-100" title="Total Poin">
-                  Pts
+                  Poin
                 </th>
-                <th className="w-36 px-2.5 py-2.5 text-center">5 Terakhir</th>
-                <th className="w-32 px-3 py-2.5 text-left">Lawan Berikutnya</th>
+                <th className="hidden w-36 px-2.5 py-2.5 text-center lg:table-cell">5 Terakhir</th>
+                <th className="hidden w-32 px-3 py-2.5 text-left lg:table-cell">Lawan Berikutnya</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-800/70">
@@ -281,36 +281,36 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                         : 'hover:bg-slate-800/50'
                     }`}
                   >
-                    <td className="px-3 py-2.5">
-                      <div className="flex items-center justify-center gap-1.5 font-mono tabular-nums">
+                    <td className="px-2 py-2.5 lg:px-3">
+                      <div className="flex items-center justify-center gap-0.5 font-mono tabular-nums lg:gap-1.5">
                         <span className={`font-bold ${rankColor}`}>
                           {row.rank}
                         </span>
                         {rankDelta > 0 ? (
                           <span
                             title={`Naik ${rankDelta} peringkat`}
-                            className="text-[10px] font-bold text-emerald-400"
+                            className="hidden text-[10px] font-bold text-emerald-400 lg:inline"
                           >
                             ▲{rankDelta}
                           </span>
                         ) : rankDelta < 0 ? (
                           <span
                             title={`Turun ${Math.abs(rankDelta)} peringkat`}
-                            className="text-[10px] font-bold text-rose-400"
+                            className="hidden text-[10px] font-bold text-rose-400 lg:inline"
                           >
                             ▼{Math.abs(rankDelta)}
                           </span>
                         ) : (
-                          <span className="text-[10px] text-slate-600">—</span>
+                          <span className="hidden text-[10px] text-slate-600 lg:inline">—</span>
                         )}
                       </div>
                     </td>
                     <td
-                      className={`sticky left-0 z-10 px-2 py-2.5 ${
-                        row.isGamer ? 'bg-slate-900' : 'bg-slate-900/95'
+                      className={`px-2 py-2.5 lg:sticky lg:left-0 lg:z-10 ${
+                        row.isGamer ? 'lg:bg-slate-900' : 'lg:bg-slate-900/95'
                       }`}
                     >
-                      <div className="flex min-w-[165px] items-center justify-between gap-2">
+                      <div className="flex min-w-0 items-center justify-between gap-1.5 lg:min-w-[165px] lg:gap-2">
                         <div className="flex min-w-0 items-center gap-2">
                           <ClubBadge
                             clubId={row.clubId}
@@ -327,34 +327,34 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                             {row.clubName}
                           </span>
                           {row.isGamer && (
-                            <span className="shrink-0 rounded bg-emerald-500 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-slate-950">
+                            <span className="hidden shrink-0 rounded bg-emerald-500 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-slate-950 sm:inline">
                               ANDA
                             </span>
                           )}
                         </div>
-                        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-slate-600" />
+                        <ChevronRight className="hidden h-3.5 w-3.5 shrink-0 text-slate-600 sm:block" />
                       </div>
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                    <td className="px-1.5 py-2.5 text-right font-mono text-slate-300 tabular-nums lg:px-2">
                       {row.played}
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-emerald-300/90 tabular-nums">
+                    <td className="hidden px-2 py-2.5 text-right font-mono text-emerald-300/90 tabular-nums lg:table-cell">
                       {row.won}
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums">
+                    <td className="hidden px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums lg:table-cell">
                       {row.drawn}
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-rose-300/90 tabular-nums">
+                    <td className="hidden px-2 py-2.5 text-right font-mono text-rose-300/90 tabular-nums lg:table-cell">
                       {row.lost}
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums">
+                    <td className="hidden px-2 py-2.5 text-right font-mono text-slate-300 tabular-nums lg:table-cell">
                       {row.gf}
                     </td>
-                    <td className="px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums">
+                    <td className="hidden px-2 py-2.5 text-right font-mono text-slate-400 tabular-nums lg:table-cell">
                       {row.ga}
                     </td>
                     <td
-                      className={`px-2 py-2.5 text-right font-mono font-semibold tabular-nums ${
+                      className={`px-1.5 py-2.5 text-right font-mono font-semibold tabular-nums lg:px-2 ${
                         row.gd > 0
                           ? 'text-emerald-300'
                           : row.gd < 0
@@ -367,7 +367,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                     <td className="px-2.5 py-2.5 text-right font-mono text-sm font-extrabold text-white tabular-nums">
                       {row.pts}
                     </td>
-                    <td className="px-2.5 py-2.5">
+                    <td className="hidden px-2.5 py-2.5 lg:table-cell">
                       <div className="flex items-center justify-center gap-1">
                         {formSlots.map((entry, idx) => {
                           if (!entry) {
@@ -398,7 +398,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                         })}
                       </div>
                     </td>
-                    <td className="px-3 py-2.5">
+                    <td className="hidden px-3 py-2.5 lg:table-cell">
                       {nextOpp ? (
                         <div
                           title={`Pekan ${nextOpp.week}: vs ${nextOpp.name} (${nextOpp.venue})`}

@@ -62,6 +62,36 @@ import {
   type FreeAgentListing,
 } from './cbaCapAndDraftEngine';
 import type { ClubAtmosphereState } from './narrativeAdapter';
+import type { DynastyPlayerEntity } from '../types/dynasty';
+import {
+  computePlayerTraitModifiers,
+  type DynamicTrait,
+} from './dynamicTraitsAndSalaryEngine';
+
+export interface ClubSeasonTraitTracking {
+  playerStats: Record<
+    string,
+    {
+      bigMatchGoals: number;
+      seasonRedCards: number;
+      seasonYellowCards: number;
+      seasonInjuries: number;
+      cleanCardStreakMatches: number;
+      injuryFreeStreakMatches: number;
+      consecutiveStartsWithHighMorale: number;
+      consecutiveBenchWeeks?: number;
+    }
+  >;
+  coachStats: {
+    winsVsEliteClubs: number;
+    calmPressResponsesStreak: number;
+    aggressivePressResponsesCount: number;
+  };
+  presidentStats: {
+    consecutiveProfitableCompliantSeasons: number;
+    seasonsAboveBoardTarget: number;
+  };
+}
 
 export interface RecentFormEntry {
   result: 'W' | 'D' | 'L';
@@ -108,6 +138,7 @@ export interface ClubState {
   previousStarterIds?: string[];
   tacticExposureScore?: Record<string, number>;
   reserveIds?: string[];
+  reserveAcademyRoster?: DynastyPlayerEntity[];
   captainId?: string;
   viceCaptainId?: string;
   startingXI: string[]; // 11 ID pemain
@@ -121,10 +152,16 @@ export interface ClubState {
   nextMatchOvrTempBonus?: number;
   weeksSinceLastEvent?: number;
   marketTier?: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
+  presidentName?: string;
+  presidentTraits?: DynamicTrait[];
+  stadiumName?: string;
+  stadiumCapacity?: number;
+  preferredFormations?: string[];
   clubDNA?: ClubPhilosophyProfile;
   supporterFanaticism?: number;
   finances?: ClubFinancialSheet;
   atmosphere?: ClubAtmosphereState;
+  seasonTraitTracking?: ClubSeasonTraitTracking;
 }
 
 export interface Fixture {
@@ -4651,6 +4688,24 @@ export function commitMatchweekResultsToSeason(
       tacticExposureScore: { ...(c.tacticExposureScore ?? {}) },
       stats: { ...c.stats },
       recentForm: c.recentForm ? [...c.recentForm] : [],
+      seasonTraitTracking: c.seasonTraitTracking
+        ? {
+            playerStats: { ...c.seasonTraitTracking.playerStats },
+            coachStats: { ...c.seasonTraitTracking.coachStats },
+            presidentStats: { ...c.seasonTraitTracking.presidentStats },
+          }
+        : {
+            playerStats: {},
+            coachStats: {
+              winsVsEliteClubs: 0,
+              calmPressResponsesStreak: 0,
+              aggressivePressResponsesCount: 0,
+            },
+            presidentStats: {
+              consecutiveProfitableCompliantSeasons: 0,
+              seasonsAboveBoardTarget: 0,
+            },
+          },
       // Modifier sementara dari pekan sebelumnya telah dipakai pada laga Pekan N -> reset ke 0
       nextMatchHarmonyBonus: 0,
       nextMatchOvrTempBonus: 0,
@@ -5108,6 +5163,174 @@ export function commitMatchweekResultsToSeason(
       nextPlayers[res.motmPlayerId].seasonMotmCount += 1;
       nextPlayers[res.motmPlayerId].careerMotm =
         (nextPlayers[res.motmPlayerId].careerMotm ?? 0) + 1;
+    }
+
+    // Pembaruan pelacak sifat dinamis (gol laga besar, kartu, cedera, kemenangan lawan klub elite)
+    const isBigMatchForTracking = Boolean(
+      res.rivalry?.isRivalry ||
+        homeClub?.marketTier === 'ELITE' ||
+        awayClub?.marketTier === 'ELITE' ||
+        (homeClub?.initialOvrRank ?? 20) <= 4 ||
+        (awayClub?.initialOvrRank ?? 20) <= 4
+    );
+    const ensureClubTracking = (clubObj: ClubState): ClubSeasonTraitTracking => {
+      if (!clubObj.seasonTraitTracking) {
+        clubObj.seasonTraitTracking = {
+          playerStats: {},
+          coachStats: {
+            winsVsEliteClubs: 0,
+            calmPressResponsesStreak: 0,
+            aggressivePressResponsesCount: 0,
+          },
+          presidentStats: {
+            consecutiveProfitableCompliantSeasons: 0,
+            seasonsAboveBoardTarget: 0,
+          },
+        };
+      }
+      return clubObj.seasonTraitTracking;
+    };
+
+    if (homeClub && awayClub) {
+      const hTrack = ensureClubTracking(homeClub);
+      const aTrack = ensureClubTracking(awayClub);
+      const isAwayElite =
+        awayClub.marketTier === 'ELITE' || (awayClub.initialOvrRank ?? 20) <= 4;
+      const isHomeElite =
+        homeClub.marketTier === 'ELITE' || (homeClub.initialOvrRank ?? 20) <= 4;
+      if (res.outcome === 'HOME_WIN' && isAwayElite) {
+        hTrack.coachStats.winsVsEliteClubs += 1;
+      } else if (res.outcome === 'AWAY_WIN' && isHomeElite) {
+        aTrack.coachStats.winsVsEliteClubs += 1;
+      }
+
+      const scorerCounts = new Map<string, number>();
+      if (isBigMatchForTracking) {
+        for (const g of res.goals) {
+          if (!g.isOwnGoal && g.scorerId) {
+            scorerCounts.set(g.scorerId, (scorerCounts.get(g.scorerId) ?? 0) + 1);
+          }
+        }
+      }
+
+      for (const statLine of allStatLines) {
+        const pid = statLine.playerId;
+        const p = nextPlayers[pid];
+        if (!p || p.originClubId === 'academy') continue;
+        const targetClub =
+          statLine.teamId === homeClub.id
+            ? homeClub
+            : statLine.teamId === awayClub.id
+              ? awayClub
+              : null;
+        if (!targetClub) continue;
+        const tr = ensureClubTracking(targetClub);
+        const prevP = tr.playerStats[pid] ?? {
+          bigMatchGoals: 0,
+          seasonRedCards: 0,
+          seasonYellowCards: 0,
+          seasonInjuries: 0,
+          cleanCardStreakMatches: 0,
+          injuryFreeStreakMatches: 0,
+          consecutiveStartsWithHighMorale: 0,
+        };
+        const conseq = consequenceByPlayerId.get(pid);
+        const gotYellow = (conseq?.yellowCardsEarned ?? (statLine.yellowCard ? 1 : 0)) > 0;
+        const gotRed = Boolean(conseq?.redCardEarned || statLine.redCard);
+        const gotInjured = (conseq?.injuredMatchesAdded ?? 0) > 0;
+        const currentMorale = p.morale ?? 70;
+
+        tr.playerStats[pid] = {
+          bigMatchGoals: prevP.bigMatchGoals + (scorerCounts.get(pid) ?? 0),
+          seasonRedCards: prevP.seasonRedCards + (gotRed ? 1 : 0),
+          seasonYellowCards:
+            prevP.seasonYellowCards +
+            (conseq?.yellowCardsEarned ?? (statLine.yellowCard ? 1 : 0)),
+          seasonInjuries: prevP.seasonInjuries + (gotInjured ? 1 : 0),
+          cleanCardStreakMatches:
+            gotYellow || gotRed ? 0 : prevP.cleanCardStreakMatches + 1,
+          injuryFreeStreakMatches: gotInjured
+            ? 0
+            : prevP.injuryFreeStreakMatches + 1,
+          consecutiveStartsWithHighMorale:
+            statLine.isStarter && currentMorale >= 70
+              ? prevP.consecutiveStartsWithHighMorale + 1
+              : statLine.isStarter
+                ? 0
+                : prevP.consecutiveStartsWithHighMorale,
+          consecutiveBenchWeeks: statLine.isStarter
+            ? 0
+            : (prevP.consecutiveBenchWeeks ?? 0) + 1,
+        };
+      }
+
+      // Pantau pemain yang dicadangkan/di luar starting XI selama 3 pekan beruntun (dampak moral HIGH_EGO)
+      const starterIdsInMatch = new Set(
+        allStatLines.filter((s) => s.isStarter).map((s) => s.playerId)
+      );
+      for (const club of [homeClub, awayClub]) {
+        const tr = ensureClubTracking(club);
+        const squadIds = Array.from(
+          new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+        );
+        for (const pid of squadIds) {
+          const p = nextPlayers[pid];
+          if (!p || p.originClubId === 'academy') continue;
+          const prevP = tr.playerStats[pid] ?? {
+            bigMatchGoals: 0,
+            seasonRedCards: 0,
+            seasonYellowCards: 0,
+            seasonInjuries: 0,
+            cleanCardStreakMatches: 0,
+            injuryFreeStreakMatches: 0,
+            consecutiveStartsWithHighMorale: 0,
+            consecutiveBenchWeeks: 0,
+          };
+          const wasStarter = starterIdsInMatch.has(pid);
+          const nextBenchWeeks = wasStarter
+            ? 0
+            : (prevP.consecutiveBenchWeeks ?? 0) + 1;
+          // Catat jika belum diperbarui melalui allStatLines (misal cadangan yang tidak masuk bermain)
+          if (!allStatLines.some((s) => s.playerId === pid)) {
+            tr.playerStats[pid] = {
+              ...prevP,
+              consecutiveBenchWeeks: nextBenchWeeks,
+            };
+          } else if (tr.playerStats[pid]) {
+            tr.playerStats[pid].consecutiveBenchWeeks = wasStarter
+              ? 0
+              : (prevP.consecutiveBenchWeeks ?? 0) + 1;
+          }
+
+          const effectiveBenchWeeks =
+            tr.playerStats[pid]?.consecutiveBenchWeeks ?? nextBenchWeeks;
+          if (effectiveBenchWeeks >= 3 && effectiveBenchWeeks % 3 === 0) {
+            const pTraitMods = computePlayerTraitModifiers({
+              playerTraits: p.traits ?? [],
+              currentStamina: p.stamina ?? 80,
+              isBigMatchOrDerby: false,
+            });
+            if (pTraitMods.benchedMoralePenalty !== 0) {
+              p.morale = Math.round(
+                clamp((p.morale ?? 70) + pTraitMods.benchedMoralePenalty, 20, 99)
+              );
+              if (club.atmosphere) {
+                club.atmosphere = {
+                  ...club.atmosphere,
+                  squadMorale: Math.round(
+                    clamp(
+                      (club.atmosphere.squadMorale ?? 72) +
+                        pTraitMods.benchedMoralePenalty,
+                      20,
+                      99
+                    )
+                  ),
+                };
+              }
+            }
+          }
+        }
+      }
     }
 
     // Morale pemain cadangan tak terpakai dari hasil pertandingan jika tersedia
@@ -6810,6 +7033,25 @@ export function applyAiDraftPickToClub(params: {
     },
   };
 }
+
+// ============================================================================
+// RE-EXPORT: 6-STAGE OFFSEASON DYNASTY ENGINE (PEMBENAHAN #14)
+// ============================================================================
+
+export {
+  startOffseasonSettlement,
+  runLeagueAgingAndDevelopmentStep,
+  evaluateContractExpirationsStep,
+  initializeRookieDraftNightStep,
+  advanceDraftUntilUserPick,
+  openFreeAgencyOffseasonStep,
+  finalizePreseasonAuditForNewSeason,
+  type OffseasonPhaseStep,
+  type OffseasonWizardState,
+  type SeasonAwardsSummary as DynastySeasonAwardsSummary,
+  type PlayerProgressionReportItem,
+} from './offseasonDynastyEngine';
+
 
 
 

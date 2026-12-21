@@ -5,10 +5,14 @@ import {
   CheckCircle2,
   AlertCircle,
   AlertTriangle,
+  Briefcase,
   Compass,
   Flame,
+  Home,
+  Play,
   Swords,
   Trophy,
+  Users,
   X,
   ArrowLeftRight,
 } from 'lucide-react';
@@ -36,6 +40,7 @@ import {
 import { MANAGER_AUTO_TIPS_100 } from './data/autoTips100';
 import {
   ClubState,
+  ClubSeasonTraitTracking,
   SeasonPlayerCareerLedger,
   WeeklyLeagueMediaDigest,
   applyAiDraftPickToClub,
@@ -84,6 +89,7 @@ import {
   exerciseRookieTeamOption,
   generateAnnualDraftPool,
   generateFreeAgentPool,
+  initializeLeagueRosterContracts,
   isTwoWayPlayerMatchdayEligible,
   negotiateContractExtension,
   promoteTwoWayToMainRoster,
@@ -126,9 +132,9 @@ import {
   exitAndroidApp,
   initAndroidStatusBar,
   isRunningOnAndroidApk,
+  loadOrMigrateCareerData,
   offlineSaveStorage,
-  registerAndroidAppStateListener,
-  registerAndroidBackButton,
+  registerAndroidLifecycleHandlers,
   stadiumAudioEngine,
   stopAllMatchAudio,
 } from './utils/androidBridge';
@@ -136,12 +142,13 @@ import { TopHeader } from './components/TopHeader';
 import { ClubSelectionScreen } from './components/ClubSelectionScreen';
 import { InitialDraftScreen } from './components/InitialDraftScreen';
 import { TacticsSquadTab } from './components/TacticsSquadTab';
-import { SquadRotationTab } from './components/SquadRotationTab';
-import { CbaFinanceTab } from './components/CbaFinanceTab';
-import { StadiumSupporterTab } from './components/StadiumSupporterTab';
+import { CbaFinanceTab, type FrontOfficeSubTab } from './components/CbaFinanceTab';
 import { ScheduleSimulationTab } from './components/ScheduleSimulationTab';
 import { StandingsStatsTab } from './components/StandingsStatsTab';
 import { HallOfFameTab } from './components/HallOfFameTab';
+import { HomeDashboardTab } from './components/HomeDashboardTab';
+import { MatchPrepTab } from './components/MatchPrepTab';
+import { AllPlayersSubTab } from './components/AllPlayersSubTab';
 import { OffseasonScreen } from './components/OffseasonScreen';
 import { getPhilosophyTierStyle } from './components/ClubPhilosophyCard';
 import { MatchdayBroadcastOverlay } from './components/MatchdayBroadcastOverlay';
@@ -175,15 +182,55 @@ import {
   startOffseasonSettlement,
   type OffseasonWizardState,
 } from './engine/offseasonDynastyEngine';
+import { InauguralDraftRoom } from './components/InauguralDraftRoom';
+import {
+  LandingMenuScreen,
+  type SetupStep,
+} from './components/LandingMenuScreen';
+import {
+  RATIONALIZED_CAP_RULES,
+  deriveInitialCoachTraits,
+  deriveInitialPlayerTraits,
+  deriveInitialPresidentTraits,
+  evaluateDynamicTraitEvolution,
+  evaluatePresidentDecisionApproval,
+  type DynamicTrait,
+  type TraitEvolutionEvent,
+} from './engine/dynamicTraitsAndSalaryEngine';
+import { TraitBadgeList } from './components/TraitBadgeList';
+import {
+  autoCompleteFantasyDraft,
+  createInauguralFantasyDraftSession,
+  executeFantasyDraftSelection,
+  finalizeFantasyDraftToSeason,
+  simulateFantasyDraftUntilUserTurn,
+  type CareerStartMode,
+  type InauguralDraftSession,
+} from './engine/inauguralDraftEngine';
 import { MatchDualAudioEngine } from './engine/matchDualAudioEngine';
 import {
   buildCareerJsonExportString,
   clearCareerSaveOffline,
   getOfflineStorageDiagnostics,
+  listAllCareerSaveSlots,
   loadCareerStateOffline,
+  loadFromSpecificSlot,
   parseCareerJsonImportString,
   saveCareerStateOffline,
+  saveToSpecificSlot,
+  type SaveSlotId,
 } from './engine/offlineSaveStorage';
+import {
+  advanceCalendarByOneWeek,
+  configurePreseasonTrainingCamp,
+  createInitialSeasonCalendar,
+  findCalendarWeekForLeagueMatchday,
+  getCalendarWeekInfo,
+  getNextTransferWindowDescription,
+  type SeasonCalendarState,
+  type TrainingCampLocationId,
+} from './engine/footballCalendarEngine';
+import { populateAllOriginalReserveTeams } from './data/reserveAcademyPoolData';
 
 const CLUB_ATMOSPHERE_STORAGE_KEY = 'ecfm_club_atmosphere_v1';
 const CBA_STATE_STORAGE_KEY = 'ecfm_cba_state_v1';
@@ -213,6 +260,7 @@ function createInitialState(): GameState {
     offseasonAiRegensDistributed: false,
     lastAiTransferLogs: [],
     committedMatchweekKeys: [],
+    calendarState: createInitialSeasonCalendar(2026),
     leagueHistory: {
       ...createEmptyLeagueHistory(db.clubs),
       allTimeHeadToHead: readAllTimeHeadToHeadStorage(),
@@ -335,7 +383,19 @@ type ActiveMatchdayBroadcast = {
 
 export function App() {
   const [state, setState] = useState<GameState>(createInitialState);
-  const [activeTab, setActiveTab] = useState<DashboardTab>('LINEUP');
+  const [setupStep, setSetupStep] = useState<SetupStep>('MENU');
+  const [selectedStartMode, setSelectedStartMode] =
+    useState<CareerStartMode>('INAUGURAL_DRAFT');
+  const [activeTab, setActiveTab] = useState<DashboardTab>('HOME');
+  const [squadSubTab, setSquadSubTab] = useState<
+    'LINEUP' | 'TACTICS' | 'ALL_PLAYERS'
+  >('LINEUP');
+  const [standingsSubTab, setStandingsSubTab] = useState<
+    'TABLE' | 'SCHEDULE' | 'STATS'
+  >('TABLE');
+  const [officeSubTab, setOfficeSubTab] = useState<
+    'CONTRACTS' | 'MARKET' | 'TRADE' | 'FINANCE_DATA'
+  >('CONTRACTS');
   const [fyiModalOpen, setFyiModalOpen] = useState(false);
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
   const [activeMatchdayBroadcast, setActiveMatchdayBroadcast] =
@@ -343,9 +403,18 @@ export function App() {
   const [saveSummaries, setSaveSummaries] = useState(() =>
     readAllSaveSlotSummaries()
   );
+  const [multiSaveSlots, setMultiSaveSlots] = useState(() =>
+    listAllCareerSaveSlots()
+  );
   const [toast, setToast] = useState<{
     type: 'success' | 'error';
     message: string;
+  } | null>(null);
+  const [presidentRejectionModal, setPresidentRejectionModal] = useState<{
+    presidentName: string;
+    actionTitle: string;
+    message: string;
+    traits: DynamicTrait[];
   } | null>(null);
   const [broadcastPauseSignal, setBroadcastPauseSignal] = useState(0);
   const matchDualAudioRef = useRef<MatchDualAudioEngine | null>(null);
@@ -394,6 +463,10 @@ export function App() {
   const broadcastBackHandlerRef = useRef<(() => boolean) | null>(null);
   const latestStateRef = useRef<GameState>(state);
   const latestGamerClubRef = useRef<ClubState | null>(null);
+  const latestPressCommitRef = useRef<{
+    state: GameState;
+    atmosphere: ClubAtmosphereState;
+  } | null>(null);
   const backButtonHandlerRef = useRef<() => void>(() => {});
 
   const handleSelectTab = (nextTab: DashboardTab) => {
@@ -403,6 +476,35 @@ export function App() {
   const gamerClub = useMemo(
     () => Object.values(state.clubs).find((c) => c.isGamer) ?? null,
     [state.clubs]
+  );
+
+  const activeCalendarState = useMemo<SeasonCalendarState>(() => {
+    if (state.calendarState) return state.calendarState;
+    const baseCal = createInitialSeasonCalendar(
+      2025 + Math.max(1, state.season)
+    );
+    if (state.screen === 'OFFSEASON_DYNASTY_WIZARD') {
+      return { ...baseCal, currentWeekOfYear: 25 };
+    }
+    const matchWeek = findCalendarWeekForLeagueMatchday(state.currentWeek);
+    return {
+      ...baseCal,
+      currentWeekOfYear: matchWeek.weekOfYear,
+      seasonYear:
+        matchWeek.weekOfYear <= 28
+          ? baseCal.seasonYear + 1
+          : baseCal.seasonYear,
+    };
+  }, [
+    state.calendarState,
+    state.season,
+    state.currentWeek,
+    state.screen,
+  ]);
+
+  const activeCalendarInfo = useMemo(
+    () => getCalendarWeekInfo(activeCalendarState.currentWeekOfYear),
+    [activeCalendarState.currentWeekOfYear]
   );
 
   const activeCbaState = useMemo<ClubCbaState | null>(() => {
@@ -791,6 +893,11 @@ export function App() {
     return () => window.clearTimeout(timer);
   }, [toast]);
 
+  const resolveGameModeLabel = (snap: GameState): string =>
+    snap.careerStartMode === 'INAUGURAL_DRAFT'
+      ? 'Draft (Fantasy Game)'
+      : 'Original Bawaan Game';
+
   const persistOfflineCareerSnapshot = (nextState: GameState) => {
     const club = Object.values(nextState.clubs).find((c) => c.isGamer);
     if (!club || nextState.screen === 'SETUP') return;
@@ -800,27 +907,61 @@ export function App() {
       seasonYear: nextState.season,
       currentWeek: nextState.currentWeek,
     });
+    saveToSpecificSlot({
+      slotId: 'AUTOSAVE',
+      state: nextState,
+      userClubName: club.name,
+      gameModeLabel: resolveGameModeLabel(nextState),
+      seasonYear: nextState.season,
+      currentWeek: nextState.currentWeek,
+    });
     if (!res.ok && res.error) {
       setToast({ type: 'error', message: res.error });
     }
+    setMultiSaveSlots(listAllCareerSaveSlots());
     setStorageDiagTick((n) => n + 1);
   };
 
-  // Pemulihan otomatis saat aplikasi dibuka jika slot utama rusak
+  // Pemulihan & auto-migrasi otomatis saat aplikasi dibuka (save v1 rusak atau save lama)
   useEffect(() => {
     if (offlineRecoveryCheckedRef.current) return;
     offlineRecoveryCheckedRef.current = true;
-    const result = loadCareerStateOffline<GameState>();
-    if (result.status === 'RECOVERED_BACKUP' && result.envelope?.payload) {
-      setState(result.envelope.payload);
+    const migrated = loadOrMigrateCareerData<Record<string, unknown>>((raw) => {
+      const normalized = normalizeLoadedGameState(raw as Partial<GameState>);
+      return (normalized ?? raw) as Record<string, unknown>;
+    });
+    if (
+      migrated.wasMigratedFromLegacy &&
+      migrated.state &&
+      (migrated.state as unknown as GameState).clubs
+    ) {
+      const nextGame = migrated.state as unknown as GameState;
+      setState(nextGame);
+      writeSaveSlot(AUTOSAVE_KEY, 0, nextGame);
+      setSaveSummaries(readAllSaveSlotSummaries());
       notify(
         'success',
-        result.message ??
+        migrated.recoveryBanner ??
+          'Data karier lama berhasil dimigrasikan ke sistem Salary Cap CBA & Draft Pool.'
+      );
+      setStorageDiagTick((n) => n + 1);
+    } else if (
+      migrated.recoveryStatus === 'RECOVERED_BACKUP' &&
+      migrated.state &&
+      (migrated.state as unknown as GameState).clubs
+    ) {
+      setState(migrated.state as unknown as GameState);
+      notify(
+        'success',
+        migrated.recoveryBanner ??
           'Progres karier dipulihkan otomatis dari titik simpan cadangan terakhir.'
       );
       setStorageDiagTick((n) => n + 1);
-    } else if (result.status === 'CORRUPTED' && result.message) {
-      notify('error', result.message);
+    } else if (
+      migrated.recoveryStatus === 'CORRUPTED' &&
+      migrated.recoveryBanner
+    ) {
+      notify('error', migrated.recoveryBanner);
     }
   }, []);
 
@@ -876,8 +1017,16 @@ export function App() {
         }
         return;
       }
-      if (state.screen === 'DASHBOARD' && activeTab !== 'LINEUP') {
-        setActiveTab('LINEUP');
+      if (state.screen === 'SETUP' && setupStep !== 'MENU') {
+        if (setupStep === 'SELECT_CLUB') {
+          setSetupStep('SELECT_MODE');
+        } else {
+          setSetupStep('MENU');
+        }
+        return;
+      }
+      if (state.screen === 'DASHBOARD' && activeTab !== 'HOME') {
+        setActiveTab('HOME');
         return;
       }
 
@@ -890,6 +1039,7 @@ export function App() {
     activeMatchdayBroadcast,
     lifecyclePhase,
     state.screen,
+    setupStep,
     activeTab,
   ]);
 
@@ -908,25 +1058,24 @@ export function App() {
       });
     }
 
-    const cleanupBack = registerAndroidBackButton(() => {
-      backButtonHandlerRef.current();
-    });
-
-    const cleanupAppState = registerAndroidAppStateListener((isActive) => {
-      if (!isActive) {
-        // Jeda simulasi live, hentikan suara komentator & stadion, dan pastikan progres tersimpan saat pindah aplikasi
+    const cleanupLifecycle = registerAndroidLifecycleHandlers({
+      onHardwareBackPressed: () => {
+        backButtonHandlerRef.current();
+      },
+      onAppBackgrounded: () => {
+        // Jeda simulasi live, hentikan suara komentator & stadion, dan pastikan progres tersimpan saat pindah aplikasi / tab
         stopAllMatchAudio();
         setBroadcastPauseSignal((n) => n + 1);
         const snap = latestStateRef.current;
         if (snap.screen !== 'SETUP' && latestGamerClubRef.current) {
           writeSaveSlot(AUTOSAVE_KEY, 0, snap);
+          persistOfflineCareerSnapshot(snap);
         }
-      }
+      },
     });
 
     return () => {
-      cleanupBack();
-      cleanupAppState();
+      cleanupLifecycle();
     };
   }, []);
 
@@ -938,8 +1087,21 @@ export function App() {
     const slotKey = MANUAL_SLOT_KEYS[slotIndex];
     if (!slotKey || !gamerClub) return;
     const saved = writeSaveSlot(slotKey, slotIndex + 1, state);
+    const slotIdMap: SaveSlotId[] = ['SLOT_1', 'SLOT_2', 'SLOT_3'];
+    const targetSlotId = slotIdMap[slotIndex];
+    if (targetSlotId) {
+      saveToSpecificSlot({
+        slotId: targetSlotId,
+        state,
+        userClubName: gamerClub.name,
+        gameModeLabel: resolveGameModeLabel(state),
+        seasonYear: state.season,
+        currentWeek: state.currentWeek,
+      });
+    }
     if (saved) {
       refreshSaveSummaries();
+      setMultiSaveSlots(listAllCareerSaveSlots());
       notify(
         'success',
         `Karier disimpan ke Slot ${slotIndex + 1} (${saved.clubName} · M${saved.season} P${saved.currentWeek}).`
@@ -949,12 +1111,8 @@ export function App() {
     }
   };
 
-  const handleLoadFromSlot = (slotKey: string, label: string) => {
-    const loaded = readSaveSlotState(slotKey);
-    if (!loaded) {
-      notify('error', `Data pada ${label} tidak ditemukan atau rusak.`);
-      return;
-    }
+  const applyLoadedCareerState = (rawLoaded: GameState, label: string) => {
+    const loaded = normalizeLoadedGameState(rawLoaded) ?? rawLoaded;
     const mergedAllTime = mergeAllTimeHeadToHeadMaps(
       readAllTimeHeadToHeadStorage(),
       loaded.leagueHistory.allTimeHeadToHead
@@ -967,22 +1125,66 @@ export function App() {
         allTimeHeadToHead: mergedAllTime,
       },
     });
-    setActiveTab('LINEUP');
+    setActiveTab('HOME');
+    setMultiSaveSlots(listAllCareerSaveSlots());
     notify(
       'success',
       `${label} berhasil dimuat: Musim ${loaded.season}, Pekan ${loaded.currentWeek}.`
     );
   };
 
+  const handleLoadFromSlot = (slotKey: string, label: string) => {
+    const loaded = readSaveSlotState(slotKey);
+    if (!loaded) {
+      notify('error', `Data pada ${label} tidak ditemukan atau rusak.`);
+      return;
+    }
+    applyLoadedCareerState(loaded, label);
+  };
+
+  const handleLoadFromMultiSlot = (slotId: SaveSlotId, label: string) => {
+    const fromMulti = loadFromSpecificSlot<GameState>(slotId);
+    if (fromMulti && fromMulti.clubs) {
+      applyLoadedCareerState(fromMulti, label);
+      return;
+    }
+    const legacyKey =
+      slotId === 'AUTOSAVE'
+        ? AUTOSAVE_KEY
+        : slotId === 'SLOT_1'
+          ? MANUAL_SLOT_KEYS[0]
+          : slotId === 'SLOT_2'
+            ? MANUAL_SLOT_KEYS[1]
+            : MANUAL_SLOT_KEYS[2];
+    handleLoadFromSlot(legacyKey, label);
+  };
+
   const handleDeleteManualSlot = (slotIndex: number) => {
     const slotKey = MANUAL_SLOT_KEYS[slotIndex];
     if (!slotKey) return;
     deleteSaveSlot(slotKey);
+    const slotIdMap: SaveSlotId[] = ['SLOT_1', 'SLOT_2', 'SLOT_3'];
+    const targetSlotId = slotIdMap[slotIndex];
+    if (targetSlotId && typeof window !== 'undefined' && window.localStorage) {
+      const keyMap: Record<SaveSlotId, string> = {
+        AUTOSAVE: 'qfm_dynasty_career_primary_v1',
+        SLOT_1: 'qfm_dynasty_slot_1_v1',
+        SLOT_2: 'qfm_dynasty_slot_2_v1',
+        SLOT_3: 'qfm_dynasty_slot_3_v1',
+      };
+      window.localStorage.removeItem(keyMap[targetSlotId]);
+    }
     refreshSaveSummaries();
+    setMultiSaveSlots(listAllCareerSaveSlots());
     notify('success', `Slot ${slotIndex + 1} berhasil dihapus.`);
   };
 
   const handleContinueCareer = () => {
+    const latestFromMulti = loadFromSpecificSlot<GameState>('AUTOSAVE');
+    if (latestFromMulti && latestFromMulti.clubs) {
+      applyLoadedCareerState(latestFromMulti, 'Karier Terakhir');
+      return;
+    }
     if (!continueSaveSummary) return;
     handleLoadFromSlot(
       continueSaveSummary.slotKey,
@@ -1029,13 +1231,13 @@ export function App() {
           allTimeHeadToHead: mergedAllTime,
         },
       });
-      setActiveTab('LINEUP');
+      setActiveTab('HOME');
       notify(
         'success',
         `Save berhasil dimuat: Musim ${normalized.season}, Pekan ${normalized.currentWeek}.`
       );
     } catch {
-      notify('error', 'Gagal membaca file save (.json). Pastikan format JSON benar.');
+      notify('error', 'Gagal membaca berkas karier. Pastikan format berkas benar.');
     }
   };
 
@@ -1043,11 +1245,13 @@ export function App() {
     deleteSaveSlot(AUTOSAVE_KEY);
     clearCareerSaveOffline();
     refreshSaveSummaries();
+    setMultiSaveSlots(listAllCareerSaveSlots());
     setStorageDiagTick((n) => n + 1);
     setNewCareerConfirmOpen(false);
+    setSetupStep('MENU');
     setState(createInitialState());
-    setActiveTab('LINEUP');
-    notify('success', 'Karier baru dimulai. Silakan pilih klub.');
+    setActiveTab('HOME');
+    notify('success', 'Kembali ke menu utama. Pilih mode karier baru.');
   };
 
   const handleExportOfflineJson = () => {
@@ -1072,7 +1276,7 @@ export function App() {
     document.body.removeChild(a);
     URL.revokeObjectURL(url);
     persistOfflineCareerSnapshot(state);
-    notify('success', 'Cadangan JSON berhasil diekspor ke perangkat Anda.');
+    notify('success', 'Cadangan data karier berhasil disimpan ke perangkat Anda.');
   };
 
   const handleApplyOfflineJsonImport = (rawText: string) => {
@@ -1087,7 +1291,7 @@ export function App() {
     refreshSaveSummaries();
     setState(nextState);
     setJsonImportText('');
-    setActiveTab('LINEUP');
+    setActiveTab('HOME');
     notify(
       'success',
       `Cadangan karier ${parsed.envelope.summary.userClubName} (Musim ${parsed.envelope.summary.seasonYear}, Pekan ${parsed.envelope.summary.currentWeek}) berhasil dipulihkan.`
@@ -1103,7 +1307,7 @@ export function App() {
       const text = await file.text();
       handleApplyOfflineJsonImport(text);
     } catch {
-      notify('error', 'Gagal membaca berkas JSON dari perangkat.');
+      notify('error', 'Gagal membaca berkas karier dari perangkat.');
     } finally {
       event.target.value = '';
     }
@@ -1113,13 +1317,16 @@ export function App() {
   // SCREEN 1: DIRECT CLUB SELECTION -> DASHBOARD
   // ============================================================================
 
-  const handleSelectClub = (clubId: string) => {
+  const handleSelectClub = (
+    clubId: string,
+    startMode: CareerStartMode = 'ORIGINAL_ROSTERS'
+  ) => {
     const selectedClub = state.clubs[clubId];
     if (!selectedClub) return;
 
-    const nextClubs: Record<string, ClubState> = {};
+    const preparedClubs: Record<string, ClubState> = {};
     for (const c of Object.values(state.clubs)) {
-      nextClubs[c.id] = {
+      preparedClubs[c.id] = {
         ...c,
         startingXI: [...c.startingXI],
         bench: [...c.bench],
@@ -1127,9 +1334,17 @@ export function App() {
       };
     }
 
+    const initialized = initializeLeagueRosterContracts({
+      clubs: preparedClubs,
+      players: state.players,
+      seasonYear: 1,
+    });
+    const nextClubs = initialized.clubs;
+    const nextPlayers = initialized.players;
+
     const chosen = nextClubs[clubId];
     const allIds = Array.from(new Set([...chosen.startingXI, ...chosen.bench]));
-    const caps = pickDefaultClubCaptains(allIds, state.players);
+    const caps = pickDefaultClubCaptains(allIds, nextPlayers);
     chosen.captainId = chosen.captainId ?? caps.captainId;
     chosen.viceCaptainId = chosen.viceCaptainId ?? caps.viceCaptainId;
 
@@ -1142,8 +1357,82 @@ export function App() {
         ? [...chosen.selectedTacticIds]
         : [chosen.tacticId];
 
+    if (startMode === 'INAUGURAL_DRAFT') {
+      const clubEntities: ClubEntity[] = Object.values(nextClubs).map((c) => {
+        const coach =
+          state.coaches[c.coachId] ?? Object.values(state.coaches)[0];
+        return toClubEntity({
+          club: c,
+          coach,
+          players: nextPlayers,
+          seasonYear: 1,
+        });
+      });
+
+      const createdSession = createInauguralFantasyDraftSession({
+        clubs: clubEntities,
+        seasonYear: 1,
+      });
+      const activeSession = simulateFantasyDraftUntilUserTurn({
+        session: createdSession,
+        userClubId: clubId,
+      });
+
+      const nextState: GameState = {
+        ...state,
+        screen: 'INAUGURAL_DRAFT_ROOM',
+        season: 1,
+        currentWeek: 1,
+        clubs: nextClubs,
+        players: nextPlayers,
+        fixtures: [],
+        unlockedFormationIds: unlockedFormations,
+        unlockedStrategyIds: unlockedStrategies,
+        lastWeekResults: [],
+        lastWeekMediaDigest: null,
+        draftState: null,
+        careerStartMode: 'INAUGURAL_DRAFT',
+        inauguralDraftSession: activeSession,
+        calendarState: createInitialSeasonCalendar(2026),
+      };
+
+      setState(nextState);
+      setActiveTab('HOME');
+      writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+      persistOfflineCareerSnapshot(nextState);
+      notify(
+        'success',
+        `Draft Awal Musim dibuka! 20 pelatih & seluruh pemain masuk ke pool 19 putaran.`
+      );
+      return;
+    }
+
+    const originalClubEntities: ClubEntity[] = Object.values(nextClubs).map(
+      (c) => {
+        const coach =
+          state.coaches[c.coachId] ?? Object.values(state.coaches)[0];
+        return toClubEntity({
+          club: c,
+          coach,
+          players: nextPlayers,
+          seasonYear: 1,
+        });
+      }
+    );
+    const populatedReserves = populateAllOriginalReserveTeams(
+      originalClubEntities
+    );
+    for (const ent of populatedReserves) {
+      if (nextClubs[ent.id]) {
+        nextClubs[ent.id] = {
+          ...nextClubs[ent.id],
+          reserveAcademyRoster: ent.reserveAcademyRoster ?? [],
+        };
+      }
+    }
+
     const fixtures = generate38WeekSchedule(Object.keys(nextClubs));
-    const freshCba = seedClubCbaState(chosen, state.players, 1);
+    const freshCba = seedClubCbaState(nextClubs[clubId], nextPlayers, 1);
 
     setCbaStore((prevStore) => {
       const nextStore = { ...prevStore, [chosen.id]: freshCba };
@@ -1151,24 +1440,282 @@ export function App() {
       return nextStore;
     });
 
-    setState((prev) => ({
-      ...prev,
+    const nextState: GameState = {
+      ...state,
       screen: 'DASHBOARD',
       season: 1,
       currentWeek: 1,
       clubs: nextClubs,
+      players: nextPlayers,
       fixtures,
       unlockedFormationIds: unlockedFormations,
       unlockedStrategyIds: unlockedStrategies,
       lastWeekResults: [],
       lastWeekMediaDigest: null,
       draftState: null,
-    }));
+      careerStartMode: 'ORIGINAL_ROSTERS',
+      inauguralDraftSession: null,
+      calendarState: createInitialSeasonCalendar(2026),
+    };
 
-    setActiveTab('LINEUP');
+    setState(nextState);
+    setActiveTab('HOME');
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
     notify(
       'success',
-      `${chosen.name} siap memulai Musim 1 dengan sistem Salary Cap (€110M Soft Cap).`
+      `${chosen.name} siap memulai Musim 1 di bawah Batas Gaji Liga (€${CBA_CONSTANTS.SOFT_SALARY_CAP.toFixed(0)}M).`
+    );
+  };
+
+  const persistInauguralDraftSession = (
+    updatedSession: InauguralDraftSession
+  ) => {
+    const nextState: GameState = {
+      ...state,
+      screen: 'INAUGURAL_DRAFT_ROOM',
+      inauguralDraftSession: updatedSession,
+    };
+    setState(nextState);
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
+  };
+
+  const handleInauguralPickCandidate = (
+    kind: 'COACH' | 'PLAYER',
+    id: string
+  ) => {
+    const session = state.inauguralDraftSession;
+    if (!session) return;
+    const res = executeFantasyDraftSelection({
+      session,
+      candidateKind: kind,
+      candidateId: id,
+    });
+    if (!res.success) {
+      notify('error', res.reason ?? 'Pilihan tidak dapat dilakukan.');
+      return;
+    }
+    const latestLog = res.updatedSession.draftLogs[0];
+    persistInauguralDraftSession(res.updatedSession);
+    if (latestLog) {
+      notify(
+        'success',
+        `Memilih ${latestLog.pickedName} (${latestLog.roleLabel}, Rating ${latestLog.rating}) — €${latestLog.assignedSalary.toFixed(1)}M/thn.`
+      );
+    }
+  };
+
+  const handleInauguralSimToUserTurn = () => {
+    const session = state.inauguralDraftSession;
+    if (!session || !gamerClub) return;
+    const updated = simulateFantasyDraftUntilUserTurn({
+      session,
+      userClubId: gamerClub.id,
+    });
+    persistInauguralDraftSession(updated);
+    if (!updated.isActive) {
+      notify('success', 'Seluruh 19 putaran draft telah selesai!');
+    } else {
+      notify('success', 'Giliran klub Anda tiba di ruang draft.');
+    }
+  };
+
+  const handleInauguralAutoDraftRemaining = () => {
+    const session = state.inauguralDraftSession;
+    if (!session) return;
+    const updated = autoCompleteFantasyDraft(session);
+    persistInauguralDraftSession(updated);
+    notify(
+      'success',
+      'Pilih otomatis selesai! Seluruh 20 klub telah memiliki pelatih & 18 pemain utama.'
+    );
+  };
+
+  const handleInauguralFinalize = () => {
+    const session = state.inauguralDraftSession;
+    if (!session || !gamerClub) return;
+
+    const { readyClubs, initialFreeAgents } =
+      finalizeFantasyDraftToSeason(session);
+
+    const nextPlayers: Record<string, Player> = { ...state.players };
+    const nextCoaches: Record<string, Coach> = { ...state.coaches };
+    for (const fa of initialFreeAgents) {
+      if (nextPlayers[fa.id]) {
+        nextPlayers[fa.id] = {
+          ...nextPlayers[fa.id],
+          currentClubId: 'free_agent',
+        };
+      }
+    }
+    const nextClubs: Record<string, ClubState> = {};
+
+    for (const entity of readyClubs) {
+      const oldClub = state.clubs[entity.id];
+      if (!oldClub) continue;
+
+      if (entity.coach && nextCoaches[entity.coach.id]) {
+        nextCoaches[entity.coach.id] = {
+          ...nextCoaches[entity.coach.id],
+          contractYearsRemaining: entity.coach.contractYearsRemaining,
+          annualSalary: entity.coach.annualSalary,
+          traits:
+            entity.coach.traits ??
+            nextCoaches[entity.coach.id].traits ??
+            [],
+        };
+      }
+
+      const squadIds: string[] = [];
+      for (const dp of entity.roster) {
+        const sim = toSimPlayer(
+          { ...dp, position: dp.primaryPosition },
+          entity.id
+        );
+        nextPlayers[dp.id] = {
+          ...sim,
+          currentClubId: entity.id,
+          age: dp.age,
+          shirtNumber: dp.shirtNumber,
+          baseOvr: dp.overall,
+          overall: dp.overall,
+          potential: dp.potential,
+          pace: dp.attributes.pace,
+          shooting: dp.attributes.shooting,
+          passing: dp.attributes.passing,
+          dribbling: dp.attributes.dribbling,
+          defending: dp.attributes.defending,
+          physical: dp.attributes.physical,
+          vision: dp.attributes.vision,
+          heading: dp.attributes.heading,
+          goalkeeping: dp.attributes.goalkeeping,
+          stamina: 96,
+          injuryWeeks: 0,
+          injuredMatchesRemaining: 0,
+          injuryMatchesRemaining: 0,
+          yellowCards: 0,
+          yellowCardsAccumulated: 0,
+          suspendedWeeks: 0,
+          suspendedMatchesRemaining: 0,
+          seasonApps: 0,
+          seasonGoals: 0,
+          seasonAssists: 0,
+          seasonCleanSheets: 0,
+          seasonConceded: 0,
+          seasonSaves: 0,
+          seasonKeyDuelsWon: 0,
+          seasonMotmCount: 0,
+          seasonRedCards: 0,
+          seasonH2hDeltaSum: 0,
+          seasonRatingSum: 0,
+          contract: { ...dp.contract },
+          traits: dp.traits ?? sim.traits ?? [],
+        };
+        squadIds.push(dp.id);
+      }
+
+      const sortedPlayers = squadIds
+        .map((id) => nextPlayers[id])
+        .filter((p): p is Player => Boolean(p));
+      const gk =
+        sortedPlayers.find((p) => p.primaryPos === 'GK') ?? sortedPlayers[0];
+      const outfield = sortedPlayers
+        .filter((p) => p.id !== gk?.id)
+        .sort((a, b) => b.baseOvr - a.baseOvr);
+      const nextXI = gk
+        ? [gk.id, ...outfield.slice(0, 10).map((p) => p.id)]
+        : outfield.slice(0, 11).map((p) => p.id);
+      const xiSet = new Set(nextXI);
+      const nextBench = squadIds.filter((id) => !xiSet.has(id));
+      const caps = pickDefaultClubCaptains(squadIds, nextPlayers);
+
+      nextClubs[entity.id] = {
+        ...oldClub,
+        coachId: entity.coach?.id ?? oldClub.coachId,
+        presidentTraits: entity.presidentTraits ?? oldClub.presidentTraits,
+        startingXI: nextXI,
+        bench: nextBench,
+        reserveIds: [],
+        reserveAcademyRoster: entity.reserveAcademyRoster ?? [],
+        captainId: caps.captainId,
+        viceCaptainId: caps.viceCaptainId,
+        finances: ensureExtendedClubFinances(entity.finances),
+        atmosphere: ensureClubAtmosphereState(entity.atmosphere),
+        stats: {
+          played: 0,
+          won: 0,
+          drawn: 0,
+          lost: 0,
+          gf: 0,
+          ga: 0,
+          pts: 0,
+        },
+        consecutiveStrategyWeeks: 0,
+        lastStrategyId: oldClub.tacticId,
+      };
+    }
+
+    const userEntity = readyClubs.find((c) => c.id === gamerClub.id);
+    if (userEntity) {
+      const nextCbaEntry: ClubCbaState = {
+        clubId: userEntity.id,
+        seasonYear: 1,
+        roster: userEntity.roster.map((p) => ({
+          ...p,
+          position: p.primaryPosition,
+        })),
+        finances: ensureExtendedClubFinances(userEntity.finances),
+        freeAgentPool: initialFreeAgents,
+        draftedIds: [],
+        pendingFreeAgents: [],
+        pendingTeamOptions: [],
+        lastSeasonLog: [
+          `Drafting Sejak Awal selesai: ${userEntity.roster.length} pemain utama siap untuk Pekan 1.`,
+        ],
+        draftPickLogs: [],
+      };
+      setCbaStore((prevStore) => {
+        const nextStore = { ...prevStore, [userEntity.id]: nextCbaEntry };
+        offlineSaveStorage.save(CBA_STATE_STORAGE_KEY, nextStore);
+        return nextStore;
+      });
+    }
+
+    const fixtures = generate38WeekSchedule(Object.keys(nextClubs));
+    const nextState: GameState = {
+      ...state,
+      screen: 'DASHBOARD',
+      season: 1,
+      currentWeek: 1,
+      clubs: nextClubs,
+      players: nextPlayers,
+      coaches: nextCoaches,
+      fixtures,
+      lastWeekResults: [],
+      lastWeekMediaDigest: null,
+      committedMatchweekKeys: [],
+      inauguralDraftSession: null,
+      careerStartMode: 'INAUGURAL_DRAFT',
+      calendarState: createInitialSeasonCalendar(2026),
+    };
+
+    setState(nextState);
+    setActiveTab('HOME');
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
+    saveToSpecificSlot({
+      slotId: 'AUTOSAVE',
+      state: nextState,
+      userClubName: gamerClub.name,
+      gameModeLabel: 'Draft (Fantasy Game)',
+      seasonYear: 1,
+      currentWeek: 1,
+    });
+    setMultiSaveSlots(listAllCareerSaveSlots());
+    notify(
+      'success',
+      `${gamerClub.name} siap memulai Pra-Musim dengan 18 pemain utama & 18 pemain Tim Cadangan & Akademi hasil auto-draft!`
     );
   };
 
@@ -2355,6 +2902,146 @@ export function App() {
     );
   };
 
+  const handleConfigurePreseasonCamp = (
+    locationId: TrainingCampLocationId,
+    durationWeeks: number
+  ) => {
+    const res = configurePreseasonTrainingCamp({
+      calendarState: activeCalendarState,
+      locationId,
+      durationWeeks,
+    });
+    const nextState: GameState = {
+      ...state,
+      calendarState: res.updatedCalendar,
+    };
+    setState(nextState);
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
+    notify('success', res.message);
+  };
+
+  const handleAdvanceCalendarWeek = () => {
+    if (activeMatchdayBroadcast || !gamerClub || !activeCbaState) return;
+    if (activeCalendarInfo.hasLeagueMatch) return;
+
+    const coach =
+      state.coaches[gamerClub.coachId] ?? Object.values(state.coaches)[0];
+    const baseClubEntity = toClubEntity({
+      club: gamerClub,
+      coach,
+      players: state.players,
+      seasonYear: state.season,
+    });
+    const userClubEntity: ClubEntity = {
+      ...baseClubEntity,
+      finances: ensureExtendedClubFinances(activeCbaState.finances),
+      atmosphere: ensureClubAtmosphereState(clubAtmosphere),
+    };
+
+    const adv = advanceCalendarByOneWeek({
+      calendarState: activeCalendarState,
+      userClub: userClubEntity,
+    });
+
+    const nextAtmosphere = ensureClubAtmosphereState({
+      ...clubAtmosphere,
+      supporterMood: adv.updatedClub.atmosphere.supporterMood,
+    });
+    setClubAtmosphere(nextAtmosphere);
+    offlineSaveStorage.save(CLUB_ATMOSPHERE_STORAGE_KEY, nextAtmosphere);
+
+    const nextPlayers: Record<string, Player> = { ...state.players };
+    const updatedGamerIds = new Set<string>();
+    for (const dp of adv.updatedClub.roster) {
+      updatedGamerIds.add(dp.id);
+      const existing = nextPlayers[dp.id];
+      if (!existing) continue;
+      nextPlayers[dp.id] = {
+        ...existing,
+        stamina: dp.stamina,
+        baseOvr: dp.overall,
+        overall: dp.overall,
+        injuredMatchesRemaining: dp.injuryMatchesRemaining,
+        injuryWeeks: dp.injuryMatchesRemaining,
+        injuryMatchesRemaining: dp.injuryMatchesRemaining,
+      };
+    }
+
+    // Pemulihan kebugaran & cedera simetris untuk klub AI pada pekan non-laga
+    const isBreakOrHoliday =
+      activeCalendarInfo.phase === 'POST_SEASON_HOLIDAY' ||
+      activeCalendarInfo.phase === 'INTERNATIONAL_BREAK' ||
+      activeCalendarInfo.phase === 'MID_SEASON_BREAK' ||
+      activeCalendarInfo.phase === 'PRE_SEASON_CAMP';
+    if (isBreakOrHoliday) {
+      const aiStaminaGain =
+        activeCalendarInfo.phase === 'POST_SEASON_HOLIDAY' ? 18 : 10;
+      for (const [pid, p] of Object.entries(nextPlayers)) {
+        if (updatedGamerIds.has(pid) || p.originClubId === 'academy') continue;
+        const nextInj = Math.max(0, getPlayerInjuredRemaining(p) - 1);
+        nextPlayers[pid] = {
+          ...p,
+          stamina: Math.min(100, (p.stamina ?? 85) + aiStaminaGain),
+          injuredMatchesRemaining: nextInj,
+          injuryWeeks: nextInj,
+          injuryMatchesRemaining: nextInj,
+        };
+      }
+    }
+
+    const updatedGamerFinances = ensureExtendedClubFinances({
+      ...activeCbaState.finances,
+      treasuryCash: adv.updatedClub.finances.treasuryCash,
+    });
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      finances: updatedGamerFinances,
+      roster: prev.roster.map((dp) => {
+        const synced = adv.updatedClub.roster.find((r) => r.id === dp.id);
+        return synced
+          ? {
+              ...dp,
+              stamina: synced.stamina,
+              overall: synced.overall,
+              injuryMatchesRemaining: synced.injuryMatchesRemaining,
+            }
+          : dp;
+      }),
+    }));
+
+    const nextClubs: Record<string, ClubState> = {
+      ...state.clubs,
+      [gamerClub.id]: {
+        ...gamerClub,
+        finances: updatedGamerFinances,
+        atmosphere: nextAtmosphere,
+      },
+    };
+
+    const nextState: GameState = {
+      ...state,
+      clubs: nextClubs,
+      players: nextPlayers,
+      calendarState: adv.updatedCalendar,
+    };
+
+    if (
+      adv.shouldTriggerOffseasonWizard &&
+      dashboardHudMetrics.isSeasonFinished
+    ) {
+      if (launchOffseasonDynastyWizard(nextState, gamerClub.id, nextAtmosphere)) {
+        return;
+      }
+    }
+
+    setState(nextState);
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
+    notify('success', adv.weekEventBanner);
+  };
+
   // ============================================================================
   // DASHBOARD TAB 2: SIMULATE MATCHWEEK
   // ============================================================================
@@ -2362,6 +3049,13 @@ export function App() {
   const handleSimulateCurrentWeek = () => {
     stadiumAudioEngine.unlockAudioContext();
     if (activeMatchdayBroadcast) return;
+    if (!activeCalendarInfo.hasLeagueMatch) {
+      notify(
+        'error',
+        `${activeCalendarInfo.displayLabel} adalah ${activeCalendarInfo.phaseTitle} tanpa laga liga. Tekan Lanjut ke Pekan Berikutnya terlebih dahulu.`
+      );
+      return;
+    }
     const prev = state;
     const weekFixtures = prev.fixtures.filter(
       (f) => f.matchweek === prev.currentWeek && !f.played
@@ -2395,7 +3089,7 @@ export function App() {
           errorWarning?.message ??
             'Starting XI masih memiliki pemain yang terkena skors atau cedera. Ganti terlebih dahulu sebelum bertanding.'
         );
-        setActiveTab('LINEUP');
+        setActiveTab('HOME');
         return;
       }
 
@@ -2420,7 +3114,7 @@ export function App() {
       });
       if (!lineupReport.canKickOff) {
         notify('error', lineupReport.hardBlockers[0]);
-        setActiveTab('LINEUP');
+        setActiveTab('HOME');
         return;
       }
     }
@@ -2543,7 +3237,7 @@ export function App() {
           };
         }
       }
-      return buildClubSetupForMatch({
+      const setup = buildClubSetupForMatch({
         club,
         players: adjustedPlayers,
         coaches: prev.coaches,
@@ -2552,6 +3246,11 @@ export function App() {
         canPlayThisWeek,
         preserveClubTactics: false,
       });
+      return {
+        ...setup,
+        campTacticalBonus: activeCalendarState.activeCampTacticalBonus,
+        campInjuryReduction: activeCalendarState.activeCampInjuryReduction,
+      };
     };
 
     const weekResults: MatchSimulationResult[] = [];
@@ -2601,6 +3300,149 @@ export function App() {
       weekResults.push(res);
     }
 
+    const applyPeriodicMatchBlockTraitEvolution = (
+      baseState: GameState,
+      matchweek: number
+    ): GameState => {
+      if (matchweek <= 0 || matchweek >= 38 || matchweek % 10 !== 0) {
+        return baseState;
+      }
+      const nextClubs: Record<string, ClubState> = { ...baseState.clubs };
+      const nextCoaches: Record<string, Coach> = { ...baseState.coaches };
+      const nextPlayers: Record<string, Player> = { ...baseState.players };
+      let gamerEvents: TraitEvolutionEvent[] = [];
+
+      for (const club of Object.values(baseState.clubs)) {
+        const coach =
+          nextCoaches[club.coachId] ?? Object.values(nextCoaches)[0];
+        if (!coach) continue;
+        const clubEntity = toClubEntity({
+          club,
+          coach,
+          players: nextPlayers,
+          seasonYear: baseState.season,
+        });
+        const presTraits =
+          clubEntity.presidentTraits && clubEntity.presidentTraits.length > 0
+            ? clubEntity.presidentTraits
+            : deriveInitialPresidentTraits({
+                clubId: club.id,
+                presidentName: clubEntity.presidentName,
+                marketTier: club.marketTier,
+                fanaticism: club.supporterFanaticism,
+              });
+        const coachTraits =
+          coach.traits && coach.traits.length > 0
+            ? coach.traits
+            : deriveInitialCoachTraits({
+                coachId: coach.id,
+                name: coach.name,
+                tacticalRating: coach.rating,
+                preferredPhilosophy: coach.preferredPhilosophy,
+              });
+        const tracking = club.seasonTraitTracking ?? {
+          playerStats: {},
+          coachStats: {
+            winsVsEliteClubs: 0,
+            calmPressResponsesStreak: 0,
+            aggressivePressResponsesCount: 0,
+          },
+          presidentStats: {
+            consecutiveProfitableCompliantSeasons: 0,
+            seasonsAboveBoardTarget: 0,
+          },
+        };
+        const evo = evaluateDynamicTraitEvolution({
+          seasonYear: baseState.season,
+          club: clubEntity,
+          presidentTraits: presTraits,
+          coachTraits,
+          playerTrackingStats: tracking.playerStats,
+          coachTrackingStats: tracking.coachStats,
+          presidentTrackingStats: tracking.presidentStats,
+        });
+        nextClubs[club.id] = {
+          ...club,
+          presidentTraits: evo.updatedPresidentTraits,
+        };
+        if (nextCoaches[club.coachId]) {
+          nextCoaches[club.coachId] = {
+            ...nextCoaches[club.coachId],
+            traits: evo.updatedCoachTraits,
+          };
+        }
+        for (const [pid, updatedTraits] of Object.entries(
+          evo.updatedPlayerTraitsMap
+        )) {
+          if (nextPlayers[pid]) {
+            nextPlayers[pid] = {
+              ...nextPlayers[pid],
+              traits: updatedTraits,
+            };
+          }
+        }
+        if (club.isGamer && evo.evolutionEvents.length > 0) {
+          gamerEvents = evo.evolutionEvents;
+        }
+      }
+
+      if (gamerEvents.length > 0) {
+        const gamerClubEntity = Object.values(nextClubs).find((c) => c.isGamer);
+        if (gamerClubEntity) {
+          setCbaStore((prevStore) => {
+            const cbaClub = prevStore[gamerClubEntity.id];
+            if (!cbaClub) return prevStore;
+            const updatedRoster = cbaClub.roster.map((dp) => ({
+              ...dp,
+              traits: nextPlayers[dp.id]?.traits ?? dp.traits,
+            }));
+            return {
+              ...prevStore,
+              [gamerClubEntity.id]: {
+                ...cbaClub,
+                roster: updatedRoster,
+              },
+            };
+          });
+        }
+      }
+
+      const nextDigest =
+        gamerEvents.length > 0 && baseState.lastWeekMediaDigest
+          ? {
+              ...baseState.lastWeekMediaDigest,
+              newsArticles: [
+                ...gamerEvents.slice(0, 3).map((ev, idx) => ({
+                  id: `trait_evo_w${matchweek}_${idx}`,
+                  categoryBadge: 'DINAMIKA KLUB' as const,
+                  outletName: 'Radar Ruang Ganti',
+                  headline: `${
+                    ev.changeType === 'GAINED'
+                      ? 'Trait Baru Muncul'
+                      : 'Trait Hilang'
+                  }: ${ev.entityName} (${ev.trait.name})`,
+                  summary: ev.reasonText,
+                  relatedClubNames: [],
+                  isImportant: true,
+                })),
+                ...baseState.lastWeekMediaDigest.newsArticles,
+              ],
+            }
+          : baseState.lastWeekMediaDigest;
+
+      return {
+        ...baseState,
+        clubs: nextClubs,
+        coaches: nextCoaches,
+        players: nextPlayers,
+        lastWeekMediaDigest: nextDigest,
+        lastTraitEvolutionEvents:
+          gamerEvents.length > 0
+            ? gamerEvents
+            : baseState.lastTraitEvolutionEvents,
+      };
+    };
+
     const commitBundle = (
       bundle: ActiveMatchdayBroadcast,
       baseState: GameState
@@ -2632,8 +3474,23 @@ export function App() {
       );
 
       const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
+      const gClubForCal = Object.values(commitResult.clubs).find((c) => c.isGamer);
+      const advancedCalendar =
+        gClubForCal && baseState.calendarState
+          ? advanceCalendarByOneWeek({
+              calendarState: baseState.calendarState,
+              userClub: toClubEntity({
+                club: gClubForCal,
+                coach:
+                  commitResult.coaches[gClubForCal.coachId] ??
+                  Object.values(commitResult.coaches)[0],
+                players: commitResult.players,
+                seasonYear: bundle.season,
+              }),
+            }).updatedCalendar
+          : baseState.calendarState;
 
-      const nextState: GameState = {
+      const rawNextState: GameState = {
         ...baseState,
         currentWeek: nextWeek,
         clubs: commitResult.clubs,
@@ -2644,7 +3501,12 @@ export function App() {
         lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
         leagueHistory: commitResult.leagueHistory,
         committedMatchweekKeys: commitResult.committedMatchweekKeys,
+        calendarState: advancedCalendar,
       };
+      const nextState = applyPeriodicMatchBlockTraitEvolution(
+        rawNextState,
+        bundle.matchweek
+      );
 
       writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
       persistOfflineCareerSnapshot(nextState);
@@ -2686,8 +3548,8 @@ export function App() {
     }
   };
 
-  const commitActiveBroadcastAtomic = () => {
-    if (!activeMatchdayBroadcast || activeMatchdayBroadcast.committed) return;
+  const commitActiveBroadcastAtomic = (): GameState | null => {
+    if (!activeMatchdayBroadcast || activeMatchdayBroadcast.committed) return null;
     const bundle = activeMatchdayBroadcast;
 
     const preCommitWithLatestFinances: Record<string, ClubState> = {
@@ -2754,15 +3616,46 @@ export function App() {
 
     const syncedClubs = { ...commitResult.clubs };
     const targetGamerClub = syncedClubs[bundle.gamerClubId];
+    let resolvedGamerAtmosphere = { ...clubAtmosphere };
     if (targetGamerClub) {
+      const postCommitMorale = targetGamerClub.atmosphere?.squadMorale;
+      if (
+        typeof postCommitMorale === 'number' &&
+        postCommitMorale < resolvedGamerAtmosphere.squadMorale
+      ) {
+        resolvedGamerAtmosphere = ensureClubAtmosphereState({
+          ...resolvedGamerAtmosphere,
+          squadMorale: postCommitMorale,
+        });
+        setClubAtmosphere(resolvedGamerAtmosphere);
+        offlineSaveStorage.save(
+          CLUB_ATMOSPHERE_STORAGE_KEY,
+          resolvedGamerAtmosphere
+        );
+      }
       syncedClubs[bundle.gamerClubId] = {
         ...targetGamerClub,
-        atmosphere: { ...clubAtmosphere },
+        atmosphere: resolvedGamerAtmosphere,
       };
     }
 
     const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
-    const nextState: GameState = {
+    const calBaseClub = syncedClubs[bundle.gamerClubId];
+    const nextCalendarAfterMatch =
+      calBaseClub && state.calendarState
+        ? advanceCalendarByOneWeek({
+            calendarState: state.calendarState,
+            userClub: toClubEntity({
+              club: calBaseClub,
+              coach:
+                commitResult.coaches[calBaseClub.coachId] ??
+                Object.values(commitResult.coaches)[0],
+              players: syncedPlayers,
+              seasonYear: bundle.season,
+            }),
+          }).updatedCalendar
+        : state.calendarState;
+    const rawNextState: GameState = {
       ...state,
       currentWeek: nextWeek,
       clubs: syncedClubs,
@@ -2773,7 +3666,135 @@ export function App() {
       lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
       leagueHistory: commitResult.leagueHistory,
       committedMatchweekKeys: commitResult.committedMatchweekKeys,
+      calendarState: nextCalendarAfterMatch,
     };
+
+    // Evaluasi evolusi trait periodik di akhir blok 10 pekan (pekan 10, 20, 30)
+    let nextState = rawNextState;
+    if (bundle.matchweek > 0 && bundle.matchweek < 38 && bundle.matchweek % 10 === 0) {
+      const evoClubs: Record<string, ClubState> = { ...rawNextState.clubs };
+      const evoCoaches: Record<string, Coach> = { ...rawNextState.coaches };
+      const evoPlayers: Record<string, Player> = { ...rawNextState.players };
+      let gamerEvoEvents: TraitEvolutionEvent[] = [];
+
+      for (const club of Object.values(rawNextState.clubs)) {
+        const coach = evoCoaches[club.coachId] ?? Object.values(evoCoaches)[0];
+        if (!coach) continue;
+        const clubEntity = toClubEntity({
+          club,
+          coach,
+          players: evoPlayers,
+          seasonYear: rawNextState.season,
+        });
+        const presTraits =
+          clubEntity.presidentTraits && clubEntity.presidentTraits.length > 0
+            ? clubEntity.presidentTraits
+            : deriveInitialPresidentTraits({
+                clubId: club.id,
+                presidentName: clubEntity.presidentName,
+                marketTier: club.marketTier,
+                fanaticism: club.supporterFanaticism,
+              });
+        const coachTraits =
+          coach.traits && coach.traits.length > 0
+            ? coach.traits
+            : deriveInitialCoachTraits({
+                coachId: coach.id,
+                name: coach.name,
+                tacticalRating: coach.rating,
+                preferredPhilosophy: coach.preferredPhilosophy,
+              });
+        const tracking = club.seasonTraitTracking ?? {
+          playerStats: {},
+          coachStats: {
+            winsVsEliteClubs: 0,
+            calmPressResponsesStreak: 0,
+            aggressivePressResponsesCount: 0,
+          },
+          presidentStats: {
+            consecutiveProfitableCompliantSeasons: 0,
+            seasonsAboveBoardTarget: 0,
+          },
+        };
+        const evo = evaluateDynamicTraitEvolution({
+          seasonYear: rawNextState.season,
+          club: clubEntity,
+          presidentTraits: presTraits,
+          coachTraits,
+          playerTrackingStats: tracking.playerStats,
+          coachTrackingStats: tracking.coachStats,
+          presidentTrackingStats: tracking.presidentStats,
+        });
+        evoClubs[club.id] = {
+          ...club,
+          presidentTraits: evo.updatedPresidentTraits,
+        };
+        if (evoCoaches[club.coachId]) {
+          evoCoaches[club.coachId] = {
+            ...evoCoaches[club.coachId],
+            traits: evo.updatedCoachTraits,
+          };
+        }
+        for (const [pid, updatedTraits] of Object.entries(
+          evo.updatedPlayerTraitsMap
+        )) {
+          if (evoPlayers[pid]) {
+            evoPlayers[pid] = {
+              ...evoPlayers[pid],
+              traits: updatedTraits,
+            };
+          }
+        }
+        if (club.isGamer && evo.evolutionEvents.length > 0) {
+          gamerEvoEvents = evo.evolutionEvents;
+        }
+      }
+
+      if (gamerEvoEvents.length > 0) {
+        updateGamerCba((prev) => ({
+          ...prev,
+          roster: prev.roster.map((dp) => ({
+            ...dp,
+            traits: evoPlayers[dp.id]?.traits ?? dp.traits,
+          })),
+        }));
+      }
+
+      const nextDigest =
+        gamerEvoEvents.length > 0 && rawNextState.lastWeekMediaDigest
+          ? {
+              ...rawNextState.lastWeekMediaDigest,
+              newsArticles: [
+                ...gamerEvoEvents.slice(0, 3).map((ev, idx) => ({
+                  id: `trait_evo_w${bundle.matchweek}_${idx}`,
+                  categoryBadge: 'DINAMIKA KLUB' as const,
+                  outletName: 'Radar Ruang Ganti',
+                  headline: `${
+                    ev.changeType === 'GAINED'
+                      ? 'Trait Baru Muncul'
+                      : 'Trait Hilang'
+                  }: ${ev.entityName} (${ev.trait.name})`,
+                  summary: ev.reasonText,
+                  relatedClubNames: [],
+                  isImportant: true,
+                })),
+                ...rawNextState.lastWeekMediaDigest.newsArticles,
+              ],
+            }
+          : rawNextState.lastWeekMediaDigest;
+
+      nextState = {
+        ...rawNextState,
+        clubs: evoClubs,
+        coaches: evoCoaches,
+        players: evoPlayers,
+        lastWeekMediaDigest: nextDigest,
+        lastTraitEvolutionEvents:
+          gamerEvoEvents.length > 0
+            ? gamerEvoEvents
+            : rawNextState.lastTraitEvolutionEvents,
+      };
+    }
 
     setState(nextState);
     writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
@@ -2784,11 +3805,12 @@ export function App() {
         ? {
             ...curr,
             committed: true,
-            weeklyMediaDigest: commitResult.weeklyMediaDigest,
+            weeklyMediaDigest: nextState.lastWeekMediaDigest ?? commitResult.weeklyMediaDigest,
             triggeredQuantumEvents: commitResult.triggeredQuantumEvents,
           }
         : curr
     );
+    return nextState;
   };
 
   const handleEnterBroadcastPostMatch = () => {
@@ -2828,15 +3850,44 @@ export function App() {
     }
     const nextClubs = { ...state.clubs };
     if (gId && nextClubs[gId]) {
+      const prevTrack = nextClubs[gId].seasonTraitTracking ?? {
+        playerStats: {},
+        coachStats: {
+          winsVsEliteClubs: 0,
+          calmPressResponsesStreak: 0,
+          aggressivePressResponsesCount: 0,
+        },
+        presidentStats: {
+          consecutiveProfitableCompliantSeasons: 0,
+          seasonsAboveBoardTarget: 0,
+        },
+      };
+      const isAggressivePress = _selectedOption.id === 'TEGAS';
       nextClubs[gId] = {
         ...nextClubs[gId],
         atmosphere: { ...safeNext },
+        seasonTraitTracking: {
+          ...prevTrack,
+          coachStats: {
+            ...prevTrack.coachStats,
+            calmPressResponsesStreak: isAggressivePress
+              ? 0
+              : prevTrack.coachStats.calmPressResponsesStreak + 1,
+            aggressivePressResponsesCount:
+              prevTrack.coachStats.aggressivePressResponsesCount +
+              (isAggressivePress ? 1 : 0),
+          },
+        },
       };
     }
     const nextState: GameState = {
       ...state,
       clubs: nextClubs,
       players: nextPlayers,
+    };
+    latestPressCommitRef.current = {
+      state: nextState,
+      atmosphere: safeNext,
     };
     setState(nextState);
     writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
@@ -2847,17 +3898,102 @@ export function App() {
     }
   };
 
+  const launchOffseasonDynastyWizard = (
+    baseState: GameState,
+    targetClubId: string,
+    latestAtmosphere?: ClubAtmosphereState
+  ): boolean => {
+    const standings = computeLeagueStandings(
+      baseState.clubs,
+      baseState.fixtures
+    );
+    const orderedClubEntities: ClubEntity[] = standings
+      .map((row) => baseState.clubs[row.clubId])
+      .filter((c): c is ClubState => Boolean(c))
+      .map((club) => {
+        const coach =
+          baseState.coaches[club.coachId] ??
+          Object.values(baseState.coaches)[0];
+        const entity = toClubEntity({
+          club,
+          coach,
+          players: baseState.players,
+          seasonYear: baseState.season,
+        });
+        if (club.id === targetClubId) {
+          return {
+            ...entity,
+            finances: activeCbaState?.finances ?? entity.finances,
+            atmosphere: ensureClubAtmosphereState(
+              latestAtmosphere ?? clubAtmosphere
+            ),
+          };
+        }
+        return entity;
+      });
+
+    if (orderedClubEntities.length === 0) return false;
+
+    const { updatedClubs, wizardState } = startOffseasonSettlement({
+      completedSeasonYear: baseState.season,
+      clubsOrderedByFinalStandings: orderedClubEntities,
+      userClubId: targetClubId,
+    });
+    const nextState: GameState = {
+      ...baseState,
+      screen: 'OFFSEASON_DYNASTY_WIZARD',
+      offseasonDynastyWizard: wizardState,
+      offseasonDynastyClubs: updatedClubs,
+      offseasonLeagueExpiredFA: [],
+    };
+    setOffseasonAuditIssues([]);
+    setState(nextState);
+    writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
+    persistOfflineCareerSnapshot(nextState);
+    notify(
+      'success',
+      `Musim ${baseState.season} selesai! Selamat datang di Pergantian Musim ${baseState.season + 1}.`
+    );
+    return true;
+  };
+
   const handleCompleteMatchdayBroadcast = () => {
     if (!activeMatchdayBroadcast) return;
     const { matchweek, committed } = activeMatchdayBroadcast;
-    if (!committed) {
-      commitActiveBroadcastAtomic();
-    }
+    const committedState = !committed ? commitActiveBroadcastAtomic() : null;
+    const pressCommit = latestPressCommitRef.current;
+    latestPressCommitRef.current = null;
+    const baseState: GameState = committedState
+      ? {
+          ...committedState,
+          clubs: pressCommit
+            ? {
+                ...committedState.clubs,
+                ...(pressCommit.state.clubs[activeMatchdayBroadcast.gamerClubId]
+                  ? {
+                      [activeMatchdayBroadcast.gamerClubId]: {
+                        ...committedState.clubs[
+                          activeMatchdayBroadcast.gamerClubId
+                        ],
+                        atmosphere: pressCommit.atmosphere,
+                      },
+                    }
+                  : {}),
+              }
+            : committedState.clubs,
+          players: pressCommit
+            ? {
+                ...committedState.players,
+                ...pressCommit.state.players,
+              }
+            : committedState.players,
+        }
+      : pressCommit?.state ?? state;
     const ticketEarned = calculateMatchTicketRevenue({
       isHomeMatch:
         activeMatchdayBroadcast.gamerResult?.homeClubId ===
         activeMatchdayBroadcast.gamerClubId,
-      supporterMood: clubAtmosphere.supporterMood,
+      supporterMood: (pressCommit?.atmosphere ?? clubAtmosphere).supporterMood,
     });
     const isFinalWeek = matchweek >= 38;
     const gId = activeMatchdayBroadcast.gamerClubId;
@@ -2866,50 +4002,7 @@ export function App() {
     setLifecyclePhase('PERSIAPAN_LINEUP');
 
     if (isFinalWeek) {
-      const standings = computeLeagueStandings(state.clubs, state.fixtures);
-      const orderedClubEntities: ClubEntity[] = standings
-        .map((row) => state.clubs[row.clubId])
-        .filter((c): c is ClubState => Boolean(c))
-        .map((club) => {
-          const coach =
-            state.coaches[club.coachId] ?? Object.values(state.coaches)[0];
-          const entity = toClubEntity({
-            club,
-            coach,
-            players: state.players,
-            seasonYear: state.season,
-          });
-          if (club.id === gId) {
-            return {
-              ...entity,
-              finances: activeCbaState?.finances ?? entity.finances,
-              atmosphere: ensureClubAtmosphereState(clubAtmosphere),
-            };
-          }
-          return entity;
-        });
-
-      if (orderedClubEntities.length > 0) {
-        const { updatedClubs, wizardState } = startOffseasonSettlement({
-          completedSeasonYear: state.season,
-          clubsOrderedByFinalStandings: orderedClubEntities,
-          userClubId: gId,
-        });
-        const nextState: GameState = {
-          ...state,
-          screen: 'OFFSEASON_DYNASTY_WIZARD',
-          offseasonDynastyWizard: wizardState,
-          offseasonDynastyClubs: updatedClubs,
-          offseasonLeagueExpiredFA: [],
-        };
-        setOffseasonAuditIssues([]);
-        setState(nextState);
-        writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
-        persistOfflineCareerSnapshot(nextState);
-        notify(
-          'success',
-          `Musim ${state.season} selesai! Selamat datang di Pergantian Musim ${state.season + 1}.`
-        );
+      if (launchOffseasonDynastyWizard(baseState, gId, pressCommit?.atmosphere)) {
         return;
       }
     }
@@ -2929,6 +4022,63 @@ export function App() {
   // FRONT OFFICE (CBA SALARY CAP, KONTRAK, DRAFT POOL, FREE AGENCY, TRADE)
   // ============================================================================
 
+  const evaluatePresidentAction = (params: {
+    actionType:
+      | 'SIGN_STAR_PLAYER'
+      | 'SIGN_VETERAN_EXPENSIVE'
+      | 'SELL_KEY_PLAYER'
+      | 'PROMOTE_ACADEMY_U21'
+      | 'EXCEED_LUXURY_TAX';
+    actionTitle?: string;
+    playerAge?: number;
+    playerOverall?: number;
+    projectedPayrollAfter?: number;
+  }) => {
+    if (!gamerClub) {
+      return { approved: true, boardConfidenceDelta: 0, presidentMessage: '' };
+    }
+    const presName = gamerClub.presidentName ?? 'Dewan Direksi Klub';
+    const presTraits =
+      gamerClub.presidentTraits && gamerClub.presidentTraits.length > 0
+        ? gamerClub.presidentTraits
+        : deriveInitialPresidentTraits({
+            clubId: gamerClub.id,
+            presidentName: presName,
+            marketTier: gamerClub.marketTier,
+            fanaticism: gamerClub.supporterFanaticism,
+          });
+    const res = evaluatePresidentDecisionApproval({
+      presidentName: presName,
+      presidentTraits: presTraits,
+      actionType: params.actionType,
+      playerAge: params.playerAge,
+      playerOverall: params.playerOverall,
+      projectedPayrollAfter: params.projectedPayrollAfter,
+    });
+    if (res.boardConfidenceDelta !== 0) {
+      setClubAtmosphere((prev) => {
+        const nextAtm = ensureClubAtmosphereState({
+          ...prev,
+          boardConfidence: Math.max(
+            15,
+            Math.min(98, prev.boardConfidence + res.boardConfidenceDelta)
+          ),
+        });
+        offlineSaveStorage.save(CLUB_ATMOSPHERE_STORAGE_KEY, nextAtm);
+        return nextAtm;
+      });
+    }
+    if (!res.approved) {
+      setPresidentRejectionModal({
+        presidentName: presName,
+        actionTitle: params.actionTitle ?? 'Kebijakan Ditolak Presiden Klub',
+        message: res.presidentMessage,
+        traits: presTraits,
+      });
+    }
+    return res;
+  };
+
   const toSimPlayer = (dp: DynastyPlayer, clubId: string): Player => {
     const existing = state.players[dp.id];
     if (existing) {
@@ -2940,6 +4090,7 @@ export function App() {
         potential: dp.potential ?? existing.potential,
         age: dp.age,
         contract: { ...dp.contract },
+        traits: dp.traits ?? existing.traits,
       }) as Player;
     }
     const pos = dp.position as PositionCode;
@@ -2967,6 +4118,7 @@ export function App() {
       injuredMatchesRemaining: 0,
       injuryMatchesRemaining: 0,
       contract: { ...dp.contract },
+      traits: dp.traits,
       seasonApps: 0,
       seasonGoals: 0,
       seasonAssists: 0,
@@ -3030,6 +4182,28 @@ export function App() {
     const salaryDelta = player.contract.isTwoWay
       ? cleanSalary
       : cleanSalary - player.contract.annualSalary;
+    const capBefore = evaluateClubCapStatus(
+      activeCbaState.roster,
+      extendedFinances
+    );
+    const projectedPayrollAfter =
+      Math.round((capBefore.totalCapPayroll + salaryDelta) * 100) / 100;
+    const presCheck = evaluatePresidentAction({
+      actionType:
+        projectedPayrollAfter > CBA_CONSTANTS.LUXURY_TAX_LINE
+          ? 'EXCEED_LUXURY_TAX'
+          : player.age >= 31 && cleanSalary >= 5.0
+            ? 'SIGN_VETERAN_EXPENSIVE'
+            : 'SIGN_STAR_PLAYER',
+      actionTitle: `Perpanjangan Kontrak ${player.name}`,
+      playerAge: player.age,
+      playerOverall: player.overall,
+      projectedPayrollAfter,
+    });
+    if (!presCheck.approved) {
+      return { accepted: false, feedback: presCheck.presidentMessage };
+    }
+
     const solvencyCheck = checkFinancialSolvencyAndApron({
       roster: activeCbaState.roster,
       finances: result.updatedFinances,
@@ -3038,7 +4212,7 @@ export function App() {
     if (!solvencyCheck.allowed) {
       const msg =
         solvencyCheck.warning ||
-        'Kas klub tidak mencukupi untuk beban Luxury Tax.';
+        'Kas klub tidak mencukupi untuk beban Pajak Kemewahan Gaji.';
       notify('error', msg);
       return { accepted: false, feedback: msg };
     }
@@ -3080,6 +4254,18 @@ export function App() {
     useStretchProvision = false
   ) => {
     if (!activeCbaState || !gamerClub) return;
+    const targetToWaive = activeCbaState.roster.find((p) => p.id === playerId);
+    if (targetToWaive && targetToWaive.overall >= 82) {
+      const presCheck = evaluatePresidentAction({
+        actionType: 'SELL_KEY_PLAYER',
+        actionTitle: `Pelepasan Pemain Kunci (${targetToWaive.name})`,
+        playerAge: targetToWaive.age,
+        playerOverall: targetToWaive.overall,
+      });
+      if (!presCheck.approved) {
+        return;
+      }
+    }
     const extendedFinances = ensureExtendedClubFinances(activeCbaState.finances);
     const result = executeWaivePlayer({
       playerId,
@@ -3241,6 +4427,15 @@ export function App() {
     }
 
     const promoted = res.promotedPlayer;
+    const presPromoCheck = evaluatePresidentAction({
+      actionType: 'PROMOTE_ACADEMY_U21',
+      actionTitle: `Promosi Pemain Akademi (${promoted.name})`,
+      playerAge: promoted.age,
+      playerOverall: promoted.overall,
+    });
+    if (!presPromoCheck.approved) {
+      return;
+    }
     updateGamerCba((prev) => {
       const next = promoteTwoWayToMainRoster({
         roster: prev.roster,
@@ -3276,7 +4471,11 @@ export function App() {
 
     notify(
       'success',
-      `${promoted.name} dipromosikan dari Akademi Two-Way ke Skuad Utama (€${promoted.contract.annualSalary.toFixed(2)}M/thn)!`
+      `${promoted.name} dipromosikan dari Akademi U-21 ke Skuad Utama (€${promoted.contract.annualSalary.toFixed(2)}M/thn)!${
+        presPromoCheck.boardConfidenceDelta > 0
+          ? ` ${presPromoCheck.presidentMessage}`
+          : ''
+      }`
     );
   };
 
@@ -3377,6 +4576,282 @@ export function App() {
     notify(
       'success',
       `${playerName} dikembalikan ke slot Akademi Two-Way (di luar 18 pemain hari laga).`
+    );
+  };
+
+  const handleCallUpReserveToAcademy = (playerId: string) => {
+    if (!activeCbaState || !gamerClub) return;
+    const reservePool = gamerClub.reserveAcademyRoster ?? [];
+    const target = reservePool.find((r) => r.id === playerId);
+    if (!target) return;
+
+    if (target.age > 21) {
+      notify(
+        'error',
+        `${target.name} berusia ${target.age} tahun — slot Akademi U-21 hanya untuk pemain berusia maksimal 21 tahun. Gunakan Promosikan ke Utama.`
+      );
+      return;
+    }
+
+    const activeTwoWayCount = activeCbaState.roster.filter(
+      (p) => p.contract.isTwoWay
+    ).length;
+    if (activeTwoWayCount >= CBA_CONSTANTS.TWO_WAY_MAX) {
+      notify(
+        'error',
+        `Slot Akademi U-21 sudah penuh (${CBA_CONSTANTS.TWO_WAY_MAX}/${CBA_CONSTANTS.TWO_WAY_MAX}). Kembalikan salah satu pemain ke Tim Cadangan terlebih dahulu.`
+      );
+      return;
+    }
+
+    const dynastyEntry: DynastyPlayer = {
+      id: target.id,
+      name: target.name,
+      age: target.age,
+      position: target.primaryPosition,
+      overall: target.overall,
+      potential: target.potential,
+      stamina: target.stamina,
+      traits: target.traits,
+      contract: {
+        annualSalary: RATIONALIZED_CAP_RULES.ACADEMY_TWO_WAY_SALARY,
+        yearsRemaining: Math.max(1, target.contract.yearsRemaining),
+        contractType: 'TWO_WAY',
+        yearsWithClub: target.contract.yearsWithClub,
+        hasTeamOption: true,
+        isTwoWay: true,
+        twoWayCallUpsUsed: target.contract.twoWayCallUpsUsed ?? 0,
+      },
+    };
+
+    const simEntry: Player = {
+      ...toSimPlayer(dynastyEntry, gamerClub.id),
+      shirtNumber: target.shirtNumber,
+      pace: target.attributes.pace,
+      shooting: target.attributes.shooting,
+      passing: target.attributes.passing,
+      dribbling: target.attributes.dribbling,
+      defending: target.attributes.defending,
+      physical: target.attributes.physical,
+      vision: target.attributes.vision,
+      heading: target.attributes.heading,
+      goalkeeping: target.attributes.goalkeeping,
+    };
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      roster: [...prev.roster, dynastyEntry],
+    }));
+
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      return {
+        ...prev,
+        players: {
+          ...prev.players,
+          [target.id]: simEntry,
+        },
+        clubs: {
+          ...prev.clubs,
+          [gamerClub.id]: {
+            ...club,
+            reserveAcademyRoster: (club.reserveAcademyRoster ?? []).filter(
+              (r) => r.id !== playerId
+            ),
+          },
+        },
+      };
+    });
+
+    notify(
+      'success',
+      `${target.name} dipanggil ke slot Akademi U-21 (€0,35M/thn, maks. 12 laga di luar batas gaji).`
+    );
+  };
+
+  const handlePromoteReserveToMain = (playerId: string) => {
+    if (!activeCbaState || !gamerClub) return;
+    const reservePool = gamerClub.reserveAcademyRoster ?? [];
+    const target = reservePool.find((r) => r.id === playerId);
+    if (!target) return;
+
+    const offeredSalary = Math.max(
+      RATIONALIZED_CAP_RULES.LEAGUE_MINIMUM_SALARY,
+      target.contract.annualSalary
+    );
+    const check = validateContractSigning({
+      roster: activeCbaState.roster,
+      finances: activeCbaState.finances,
+      offeredSalary,
+      isBirdRightsExtension: false,
+      isTwoWaySigning: false,
+      candidateAge: target.age,
+    });
+    if (!check.allowed) {
+      notify('error', check.reason ?? 'Tidak dapat mempromosikan pemain ke skuad utama.');
+      return;
+    }
+
+    const presCheck = evaluatePresidentAction({
+      actionType: 'PROMOTE_ACADEMY_U21',
+      actionTitle: `Promosi ${target.name} dari Tim Cadangan`,
+      playerAge: target.age,
+      playerOverall: target.overall,
+    });
+    if (!presCheck.approved) {
+      return;
+    }
+
+    const promotedDynasty: DynastyPlayer = {
+      id: target.id,
+      name: target.name,
+      age: target.age,
+      position: target.primaryPosition,
+      overall: target.overall,
+      potential: target.potential,
+      stamina: target.stamina,
+      traits: target.traits,
+      contract: {
+        annualSalary: offeredSalary,
+        yearsRemaining: Math.max(2, target.contract.yearsRemaining),
+        contractType: target.age <= 21 ? 'ROOKIE_SCALE' : 'VETERAN_MIN',
+        yearsWithClub: target.contract.yearsWithClub,
+        hasTeamOption: target.age <= 21,
+        isTwoWay: false,
+      },
+    };
+
+    const simEntry: Player = {
+      ...toSimPlayer(promotedDynasty, gamerClub.id),
+      shirtNumber: target.shirtNumber,
+      pace: target.attributes.pace,
+      shooting: target.attributes.shooting,
+      passing: target.attributes.passing,
+      dribbling: target.attributes.dribbling,
+      defending: target.attributes.defending,
+      physical: target.attributes.physical,
+      vision: target.attributes.vision,
+      heading: target.attributes.heading,
+      goalkeeping: target.attributes.goalkeeping,
+    };
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      roster: [...prev.roster, promotedDynasty],
+    }));
+
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      const alreadyIn =
+        club.startingXI.includes(target.id) || club.bench.includes(target.id);
+      return {
+        ...prev,
+        players: {
+          ...prev.players,
+          [target.id]: simEntry,
+        },
+        clubs: {
+          ...prev.clubs,
+          [gamerClub.id]: {
+            ...club,
+            bench: alreadyIn ? club.bench : [...club.bench, target.id],
+            reserveAcademyRoster: (club.reserveAcademyRoster ?? []).filter(
+              (r) => r.id !== playerId
+            ),
+          },
+        },
+      };
+    });
+
+    notify(
+      'success',
+      `${target.name} resmi dipromosikan ke Skuad Utama (€${offeredSalary.toFixed(2)}M/thn)!`
+    );
+  };
+
+  const handleReturnTwoWayToReserve = (playerId: string) => {
+    if (!activeCbaState || !gamerClub) return;
+    const tw = activeCbaState.roster.find(
+      (p) => p.id === playerId && p.contract.isTwoWay
+    );
+    if (!tw) return;
+    if (gamerClub.startingXI.includes(playerId)) {
+      notify(
+        'error',
+        `Keluarkan ${tw.name} dari Starting XI terlebih dahulu sebelum mengembalikannya ke Tim Cadangan.`
+      );
+      return;
+    }
+
+    const sim = state.players[playerId];
+    const returnedEntity: DynastyPlayerEntity = {
+      id: tw.id,
+      name: tw.name,
+      age: tw.age,
+      shirtNumber: sim?.shirtNumber ?? 35,
+      primaryPosition: tw.position as TacticalPosition,
+      secondaryPositions: [],
+      attributes: {
+        pace: sim?.pace ?? tw.overall,
+        shooting: sim?.shooting ?? tw.overall,
+        passing: sim?.passing ?? tw.overall,
+        dribbling: sim?.dribbling ?? tw.overall,
+        defending: sim?.defending ?? tw.overall,
+        physical: sim?.physical ?? tw.overall,
+        vision: sim?.vision ?? tw.overall,
+        heading: sim?.heading ?? tw.overall,
+        goalkeeping:
+          sim?.goalkeeping ?? (tw.position === 'GK' ? tw.overall : 16),
+      },
+      overall: tw.overall,
+      potential: tw.potential,
+      stamina: sim?.stamina ?? tw.stamina ?? 95,
+      injuryMatchesRemaining: 0,
+      yellowCardsAccumulated: 0,
+      suspendedMatchesRemaining: 0,
+      seasonStats: {
+        appearances: sim?.seasonApps ?? 0,
+        goals: sim?.seasonGoals ?? 0,
+        assists: sim?.seasonAssists ?? 0,
+        cleanSheets: sim?.seasonCleanSheets ?? 0,
+        averageRating: sim?.seasonAvgRating ?? 6.5,
+      },
+      contract: { ...tw.contract },
+      traits: tw.traits,
+    };
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      roster: prev.roster.filter((p) => p.id !== playerId),
+    }));
+
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [gamerClub.id]: {
+            ...club,
+            bench: club.bench.filter((id) => id !== playerId),
+            reserveIds: (club.reserveIds ?? []).filter((id) => id !== playerId),
+            reserveAcademyRoster: [
+              returnedEntity,
+              ...(club.reserveAcademyRoster ?? []).filter(
+                (r) => r.id !== playerId
+              ),
+            ],
+          },
+        },
+      };
+    });
+
+    notify(
+      'success',
+      `${tw.name} dikembalikan ke Tim Cadangan & Akademi. Slot Akademi U-21 kembali tersedia.`
     );
   };
 
@@ -3637,6 +5112,28 @@ export function App() {
     }
 
     if (!asTwoWay) {
+      const capBefore = evaluateClubCapStatus(
+        activeCbaState.roster,
+        activeCbaState.finances
+      );
+      const projectedPayrollAfter =
+        Math.round((capBefore.totalCapPayroll + offeredSalary) * 100) / 100;
+      const presCheck = evaluatePresidentAction({
+        actionType:
+          projectedPayrollAfter > CBA_CONSTANTS.LUXURY_TAX_LINE
+            ? 'EXCEED_LUXURY_TAX'
+            : fa.age >= 31 && offeredSalary >= 5.0
+              ? 'SIGN_VETERAN_EXPENSIVE'
+              : 'SIGN_STAR_PLAYER',
+        actionTitle: `Perekrutan ${fa.name}`,
+        playerAge: fa.age,
+        playerOverall: fa.overall,
+        projectedPayrollAfter,
+      });
+      if (!presCheck.approved) {
+        return;
+      }
+
       const solvencyCheck = checkFinancialSolvencyAndApron({
         roster: activeCbaState.roster,
         finances: activeCbaState.finances,
@@ -3646,7 +5143,7 @@ export function App() {
         notify(
           'error',
           solvencyCheck.warning ||
-            'Kas klub terlalu tipis untuk menanggung beban Luxury Tax.'
+            'Kas klub terlalu tipis untuk menanggung Pajak Kemewahan Gaji.'
         );
         return;
       }
@@ -3723,6 +5220,40 @@ export function App() {
     if (!activeCbaState || !gamerClub) {
       return { accepted: false, feedback: 'Data CBA klub belum siap.' };
     }
+    const mainRosterCountNow = activeCbaState.roster.filter(
+      (p) => !p.contract.isTwoWay
+    ).length;
+    if (
+      state.screen === 'DASHBOARD' &&
+      !activeCalendarInfo.isTransferWindowOpen &&
+      mainRosterCountNow >= CBA_CONSTANTS.ROSTER_MIN
+    ) {
+      const msg = `Bursa transfer sedang tutup. ${getNextTransferWindowDescription(activeCalendarState.currentWeekOfYear)}`;
+      notify('error', msg);
+      return { accepted: false, feedback: msg };
+    }
+    const capBeforeOffer = evaluateClubCapStatus(
+      activeCbaState.roster,
+      activeCbaState.finances
+    );
+    const projectedOfferPayroll =
+      Math.round((capBeforeOffer.totalCapPayroll + offeredSalary) * 100) / 100;
+    const presOfferCheck = evaluatePresidentAction({
+      actionType:
+        projectedOfferPayroll > CBA_CONSTANTS.LUXURY_TAX_LINE
+          ? 'EXCEED_LUXURY_TAX'
+          : fa.age >= 31 && offeredSalary >= 5.0
+            ? 'SIGN_VETERAN_EXPENSIVE'
+            : 'SIGN_STAR_PLAYER',
+      actionTitle: `Tawaran Kontrak ${fa.name}`,
+      playerAge: fa.age,
+      playerOverall: fa.overall,
+      projectedPayrollAfter: projectedOfferPayroll,
+    });
+    if (!presOfferCheck.approved) {
+      return { accepted: false, feedback: presOfferCheck.presidentMessage };
+    }
+
     const result = signFreeAgentPlayer({
       freeAgent: fa,
       roster: activeCbaState.roster,
@@ -3841,6 +5372,14 @@ export function App() {
     if (!activeCbaState || !gamerClub) {
       return { accepted: false, reason: 'Data klub belum siap.' };
     }
+    if (
+      state.screen === 'DASHBOARD' &&
+      !activeCalendarInfo.isTransferWindowOpen
+    ) {
+      const msg = `Bursa transfer sedang tutup. ${getNextTransferWindowDescription(activeCalendarState.currentWeekOfYear)}`;
+      notify('error', msg);
+      return { accepted: false, reason: msg };
+    }
     const partnerStateClub = state.clubs[params.partnerClubId];
     if (!partnerStateClub) {
       return { accepted: false, reason: 'Klub partner tidak ditemukan.' };
@@ -3885,6 +5424,61 @@ export function App() {
       (params.incomingPickIds ?? []).includes(pk.id)
     );
 
+    const capBeforeTrade = evaluateClubCapStatus(
+      activeCbaState.roster,
+      userFinances
+    );
+    const outSalarySum = params.outgoingPlayers.reduce(
+      (s, p) => s + (p.contract.isTwoWay ? 0 : p.contract.annualSalary),
+      0
+    );
+    const inSalarySum = params.incomingPlayers.reduce(
+      (s, p) => s + (p.contract.isTwoWay ? 0 : p.contract.annualSalary),
+      0
+    );
+    const projectedTradePayroll =
+      Math.round((capBeforeTrade.totalCapPayroll - outSalarySum + inSalarySum) * 100) / 100;
+    const keyOutgoing = [...params.outgoingPlayers].sort(
+      (a, b) => b.overall - a.overall
+    )[0];
+    if (keyOutgoing && keyOutgoing.overall >= 82) {
+      const presOutCheck = evaluatePresidentAction({
+        actionType: 'SELL_KEY_PLAYER',
+        actionTitle: `Pertukaran Pemain Kunci (${keyOutgoing.name})`,
+        playerAge: keyOutgoing.age,
+        playerOverall: keyOutgoing.overall,
+        projectedPayrollAfter: projectedTradePayroll,
+      });
+      if (!presOutCheck.approved) {
+        return { accepted: false, reason: presOutCheck.presidentMessage };
+      }
+    }
+    const keyIncoming = [...params.incomingPlayers].sort(
+      (a, b) => b.overall - a.overall
+    )[0];
+    if (
+      keyIncoming &&
+      (projectedTradePayroll > CBA_CONSTANTS.LUXURY_TAX_LINE ||
+        keyIncoming.overall >= 84 ||
+        (keyIncoming.age >= 31 && keyIncoming.contract.annualSalary >= 5.0))
+    ) {
+      const presInCheck = evaluatePresidentAction({
+        actionType:
+          projectedTradePayroll > CBA_CONSTANTS.LUXURY_TAX_LINE
+            ? 'EXCEED_LUXURY_TAX'
+            : keyIncoming.age >= 31 && keyIncoming.contract.annualSalary >= 5.0
+              ? 'SIGN_VETERAN_EXPENSIVE'
+              : 'SIGN_STAR_PLAYER',
+        actionTitle: `Pertukaran Masuk (${keyIncoming.name})`,
+        playerAge: keyIncoming.age,
+        playerOverall: keyIncoming.overall,
+        projectedPayrollAfter: projectedTradePayroll,
+      });
+      if (!presInCheck.approved) {
+        return { accepted: false, reason: presInCheck.presidentMessage };
+      }
+    }
+
     const outcome = proposeAndExecuteTrade({
       userClub: userTradeEntity,
       partnerClub: partnerTradeEntity,
@@ -3893,7 +5487,9 @@ export function App() {
       partnerOutgoingPlayers: params.incomingPlayers,
       partnerOutgoingPicks,
       currentWeek: state.currentWeek,
-      isOffseason: state.screen === 'OFFSEASON',
+      isOffseason:
+        state.screen === 'OFFSEASON' ||
+        state.screen === 'OFFSEASON_DYNASTY_WIZARD',
     });
 
     if (
@@ -4063,7 +5659,7 @@ export function App() {
     }));
     notify(
       'success',
-      `${target.name} memperpanjang kontrak 2 musim (€${fair.toFixed(2)}M/thn${isBird ? ', Bird Rights' : ''}).`
+      `${target.name} memperpanjang kontrak 2 musim (€${fair.toFixed(2)}M/thn${isBird ? ', Hak Loyalitas Klub' : ''}).`
     );
   };
 
@@ -4092,6 +5688,10 @@ export function App() {
   // ============================================================================
 
   const handleEnterOffseason = () => {
+    if (gamerClub && launchOffseasonDynastyWizard(state, gamerClub.id)) {
+      return;
+    }
+
     const prep = prepareOffseasonTransition(
       state.season,
       state.players,
@@ -4348,7 +5948,7 @@ export function App() {
         lastAiTransferLogs: aiRes.transferLogs,
       };
     });
-    setActiveTab('LINEUP');
+    setActiveTab('HOME');
     setShowAiTransferSummary(true);
     notify('success', 'Musim baru dimulai! Jadwal 38 pekan telah dirilis.');
   };
@@ -4392,10 +5992,17 @@ export function App() {
     const wizard = state.offseasonDynastyWizard;
     const clubs = state.offseasonDynastyClubs;
     if (!wizard || !clubs || !gamerClub) return;
+    const seasonTraitTrackingByClubId: Record<string, ClubSeasonTraitTracking> = {};
+    for (const c of Object.values(state.clubs)) {
+      if (c.seasonTraitTracking) {
+        seasonTraitTrackingByClubId[c.id] = c.seasonTraitTracking;
+      }
+    }
     const res = runLeagueAgingAndDevelopmentStep({
       clubs,
       userClubId: gamerClub.id,
       wizardState: wizard,
+      seasonTraitTrackingByClubId,
     });
     persistDynastyWizardStep(res.updatedClubs, res.updatedWizard);
   };
@@ -4469,7 +6076,7 @@ export function App() {
     persistDynastyWizardStep(clubs, nextWizard);
     notify(
       'success',
-      `Opsi tahun ke-4 ${target.name} ditolak. Ia masuk daftar Bird Rights/Free Agent.`
+      `Opsi tahun ke-4 ${target.name} ditolak. Ia masuk daftar Hak Loyalitas / Bursa Pemain.`
     );
   };
 
@@ -4560,6 +6167,17 @@ export function App() {
         averageRating: 6.5,
       },
       contract: draftedPlayer.contract,
+      traits:
+        draftedPlayer.traits ??
+        deriveInitialPlayerTraits({
+          id: draftedPlayer.id,
+          name: draftedPlayer.name,
+          age: draftedPlayer.age,
+          overall: prospect.overall,
+          potential: prospect.potential,
+          primaryPosition: prospect.position,
+          yearsWithClub: 0,
+        }),
     };
 
     const nextClubs = [...clubs];
@@ -4652,7 +6270,7 @@ export function App() {
     persistDynastyWizardStep(nextClubs, nextWizard);
     notify(
       'success',
-      `${target.name} diperpanjang via Bird Rights (€${salary.toFixed(2)}M/musim, 2 tahun).`
+      `${target.name} diperpanjang via Hak Loyalitas Klub (€${salary.toFixed(2)}M/musim, 2 tahun).`
     );
   };
 
@@ -4875,7 +6493,7 @@ export function App() {
     });
     notify(
       'success',
-      `${vetEntity.name} direkrut dengan kontrak Veteran Minimum (€0,90M).`
+      `${vetEntity.name} direkrut dengan kontrak Minimum Liga (€${CBA_CONSTANTS.VETERAN_MINIMUM.toFixed(2).replace('.', ',')}M).`
     );
   };
 
@@ -4899,11 +6517,22 @@ export function App() {
     }
 
     const nextPlayers: Record<string, Player> = { ...state.players };
+    const nextCoaches: Record<string, Coach> = { ...state.coaches };
     const nextClubs: Record<string, ClubState> = {};
 
     for (const entity of audit.updatedClubs) {
       const oldClub = state.clubs[entity.id];
       if (!oldClub) continue;
+
+      if (entity.coach && nextCoaches[entity.coach.id]) {
+        nextCoaches[entity.coach.id] = {
+          ...nextCoaches[entity.coach.id],
+          traits:
+            entity.coach.traits ??
+            nextCoaches[entity.coach.id].traits ??
+            [],
+        };
+      }
 
       const squadIds: string[] = [];
       for (const dp of entity.roster) {
@@ -4918,6 +6547,15 @@ export function App() {
           baseOvr: dp.overall,
           overall: dp.overall,
           potential: dp.potential,
+          pace: dp.attributes.pace,
+          shooting: dp.attributes.shooting,
+          passing: dp.attributes.passing,
+          dribbling: dp.attributes.dribbling,
+          defending: dp.attributes.defending,
+          physical: dp.attributes.physical,
+          vision: dp.attributes.vision,
+          heading: dp.attributes.heading,
+          goalkeeping: dp.attributes.goalkeeping,
           stamina: 96,
           injuryWeeks: 0,
           injuredMatchesRemaining: 0,
@@ -4938,6 +6576,7 @@ export function App() {
           seasonH2hDeltaSum: 0,
           seasonRatingSum: 0,
           contract: { ...dp.contract },
+          traits: dp.traits ?? sim.traits ?? [],
         };
         squadIds.push(dp.id);
       }
@@ -4945,9 +6584,14 @@ export function App() {
       const sortedPlayers = squadIds
         .map((id) => nextPlayers[id])
         .filter((p): p is Player => Boolean(p));
+      const mainRosterPlayers = sortedPlayers.filter(
+        (p) => !p.contract?.isTwoWay
+      );
+      const selectionPool =
+        mainRosterPlayers.length >= 11 ? mainRosterPlayers : sortedPlayers;
       const gk =
-        sortedPlayers.find((p) => p.primaryPos === 'GK') ?? sortedPlayers[0];
-      const outfield = sortedPlayers
+        selectionPool.find((p) => p.primaryPos === 'GK') ?? selectionPool[0];
+      const outfield = selectionPool
         .filter((p) => p.id !== gk?.id)
         .sort((a, b) => b.baseOvr - a.baseOvr);
       const nextXI = gk
@@ -4957,14 +6601,43 @@ export function App() {
       const nextBench = squadIds.filter((id) => !xiSet.has(id));
       const caps = pickDefaultClubCaptains(squadIds, nextPlayers);
 
+      const oldPresStats = oldClub.seasonTraitTracking?.presidentStats;
+      const capSnap = evaluateClubCapStatus(
+        entity.roster.map((dp) => ({ ...dp, position: dp.primaryPosition })),
+        entity.finances
+      );
+      const wasCompliantSeason =
+        capSnap.totalCapPayroll <= CBA_CONSTANTS.LUXURY_TAX_LINE &&
+        entity.finances.treasuryCash >= 20;
+      const wasAboveBoardTarget = entity.atmosphere.boardConfidence >= 78;
+
       nextClubs[entity.id] = {
         ...oldClub,
+        presidentTraits: entity.presidentTraits ?? oldClub.presidentTraits,
         startingXI: nextXI,
         bench: nextBench,
+        reserveAcademyRoster:
+          entity.reserveAcademyRoster ?? oldClub.reserveAcademyRoster ?? [],
         captainId: caps.captainId,
         viceCaptainId: caps.viceCaptainId,
         finances: ensureExtendedClubFinances(entity.finances),
         atmosphere: ensureClubAtmosphereState(entity.atmosphere),
+        seasonTraitTracking: {
+          playerStats: {},
+          coachStats: {
+            winsVsEliteClubs: 0,
+            calmPressResponsesStreak: 0,
+            aggressivePressResponsesCount: 0,
+          },
+          presidentStats: {
+            consecutiveProfitableCompliantSeasons: wasCompliantSeason
+              ? (oldPresStats?.consecutiveProfitableCompliantSeasons ?? 0) + 1
+              : 0,
+            seasonsAboveBoardTarget: wasAboveBoardTarget
+              ? (oldPresStats?.seasonsAboveBoardTarget ?? 0) + 1
+              : 0,
+          },
+        },
         stats: {
           played: 0,
           won: 0,
@@ -5021,6 +6694,7 @@ export function App() {
       season: wizard.nextSeasonYear,
       currentWeek: 1,
       clubs: nextClubs,
+      coaches: nextCoaches,
       players: nextPlayers,
       fixtures: newFixtures,
       lastWeekResults: [],
@@ -5029,10 +6703,13 @@ export function App() {
       offseasonDynastyWizard: null,
       offseasonDynastyClubs: undefined,
       offseasonLeagueExpiredFA: undefined,
+      calendarState: createInitialSeasonCalendar(
+        2025 + Math.max(1, wizard.nextSeasonYear)
+      ),
     };
     setOffseasonAuditIssues([]);
     setState(nextState);
-    setActiveTab('LINEUP');
+    setActiveTab('HOME');
     writeSaveSlot(AUTOSAVE_KEY, 0, nextState);
     persistOfflineCareerSnapshot(nextState);
     notify(
@@ -5046,248 +6723,34 @@ export function App() {
   // ============================================================================
 
   return (
-    <div className="safe-bottom min-h-screen bg-slate-950 text-slate-100 flex flex-col">
-      {/* Unified Sticky Top Shell: TopHeader + Single Persistent Matchday Action Bar */}
-      <div className="sticky top-0 z-30">
-        <TopHeader
-          state={state}
-          autoSaveSummary={saveSummaries.autoSave}
-          manualSlotSummaries={saveSummaries.manualSlots}
-          gamerRank={dashboardHudMetrics.gamerRank}
-          avgMorale={dashboardHudMetrics.avgMorale}
-          avgStamina={dashboardHudMetrics.avgStamina}
-          capSpace={gamerCapReport?.availableCapSpace}
-          treasuryCash={activeCbaState?.finances.treasuryCash}
-          activeRosterCount={gamerCapReport?.activeRosterCount}
-          twoWayCount={gamerCapReport?.twoWayCount}
-          liveBroadcastWeek={
-            activeMatchdayBroadcast ? activeMatchdayBroadcast.matchweek : null
-          }
-          onOpenFyiModal={() => setFyiModalOpen(true)}
-          onSaveToManualSlot={handleSaveToManualSlot}
-          onLoadFromSlot={handleLoadFromSlot}
-          onDeleteManualSlot={handleDeleteManualSlot}
-          onExportSave={handleExportSave}
-          onImportSave={handleImportSave}
-          onResetGame={handleResetGame}
-        />
-
-        {state.screen === 'DASHBOARD' && gamerClub && (
-          <div className="border-b border-slate-800/90 bg-slate-900/95 backdrop-blur-md">
-            <div className="mx-auto flex max-w-[1200px] flex-col gap-2 px-4 py-2 sm:px-6">
-              <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                  {activeMatchdayBroadcast ? (
-                    <>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200">
-                        <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
-                        SIARAN LANGSUNG • PEKAN {activeMatchdayBroadcast.matchweek}
-                      </span>
-                      <span className="truncate font-semibold text-slate-300">
-                        Menyiarkan pertandingan secara langsung — skor &amp; klasemen diperbarui pada Fase 3
-                      </span>
-                    </>
-                  ) : (
-                    <>
-                      <span className="shrink-0 rounded-md border border-slate-700 bg-slate-950 px-2 py-0.5 font-mono text-[10px] font-bold text-slate-300 tabular-nums">
-                        Pekan {state.currentWeek} / 38
-                      </span>
-                      {dashboardHudMetrics.isSeasonFinished ? (
-                        <span className="truncate font-semibold text-amber-300">
-                          Seluruh 38 pekan musim reguler telah selesai
-                        </span>
-                      ) : nextMatchPreview ? (
-                        <>
-                          <span className="truncate font-bold text-slate-100">
-                            {nextMatchPreview.home.name} vs{' '}
-                            {nextMatchPreview.away.name}
-                          </span>
-                          {nextMatchPreview.rivalry.isRivalry && (
-                            <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold text-amber-300">
-                              <Swords className="h-3 w-3" />
-                              {nextMatchPreview.rivalry.rivalryName}
-                            </span>
-                          )}
-                          {gamerSquadEligibility &&
-                            gamerSquadEligibility.isEligible &&
-                            (() => {
-                              const lowCount =
-                                gamerSquadEligibility.lowStaminaStarterIds.length;
-                              const philTier =
-                                gamerSquadEligibility.philosophyEvaluation?.tier;
-                              const philLabel =
-                                philTier === 'BENTURAN_FILOSOFI'
-                                  ? 'Benturan Filosofi'
-                                  : philTier === 'KURANG_COCOK'
-                                    ? 'Filosofi Kompromi'
-                                    : null;
-                              if (lowCount === 0 && !philLabel) return null;
-                              const parts: string[] = [];
-                              if (lowCount > 0) {
-                                parts.push(`${lowCount} Starter Lelah (<65%)`);
-                              }
-                              if (philLabel) {
-                                parts.push(philLabel);
-                              }
-                              return (
-                                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-bold text-amber-200">
-                                  <AlertTriangle className="h-3 w-3 shrink-0 text-amber-300" />
-                                  <span>⚠️ {parts.join(' • ')}</span>
-                                </span>
-                              );
-                            })()}
-                        </>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-
-                <div className="shrink-0">
-                  {activeMatchdayBroadcast ? (
-                    <button
-                      type="button"
-                      disabled
-                      className="inline-flex min-h-[44px] w-full cursor-not-allowed items-center justify-center gap-2 rounded-xl border border-rose-500/40 bg-rose-950/40 px-4 text-xs font-extrabold text-rose-200 sm:w-auto"
-                    >
-                      <span className="h-2 w-2 animate-pulse rounded-full bg-rose-400" />
-                      <span>
-                        SIARAN LANGSUNG • PEKAN {activeMatchdayBroadcast.matchweek}
-                      </span>
-                    </button>
-                  ) : dashboardHudMetrics.isSeasonFinished ? (
-                    <button
-                      type="button"
-                      onClick={handleEnterOffseason}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 shadow-sm transition-colors hover:bg-amber-300 sm:w-auto"
-                    >
-                      <Trophy className="h-4 w-4 shrink-0" />
-                      <span>Akhir Musim — Masuk Evaluasi &amp; Bursa</span>
-                    </button>
-                  ) : nextMatchPreview ? (
-                    (() => {
-                      const opponent =
-                        nextMatchPreview.home.id === gamerClub.id
-                          ? nextMatchPreview.away
-                          : nextMatchPreview.home;
-                      const isBlocked = Boolean(
-                        (gamerSquadEligibility && !gamerSquadEligibility.isEligible) ||
-                          !lineupReadinessReport.canKickOff
-                      );
-                      return (
-                        <button
-                          type="button"
-                          disabled={isBlocked}
-                          onClick={handleSimulateCurrentWeek}
-                          title={
-                            isBlocked
-                              ? lineupReadinessReport.hardBlockers[0] ??
-                                'Ganti starter yang terkena skorsing atau cedera terlebih dahulu'
-                              : undefined
-                          }
-                          className={`inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold transition-colors sm:w-auto ${
-                            isBlocked
-                              ? 'cursor-not-allowed border border-rose-500/40 bg-slate-800 text-slate-400 opacity-70'
-                              : 'bg-emerald-500 text-slate-950 shadow-md shadow-emerald-950/50 hover:bg-emerald-400'
-                          }`}
-                        >
-                          <span className="truncate">
-                            ⚽ Mulai Pertandingan (Kick-off) — Pekan {state.currentWeek}:{' '}
-                            {gamerClub.shortName} vs {opponent.shortName}
-                          </span>
-                        </button>
-                      );
-                    })()
-                  ) : null}
-                </div>
-              </div>
-
-              {/* 3 Indikator Ringkas Atmosfer Klub & Siklus Musim */}
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/70 pt-1.5 text-[11px] font-mono tabular-nums">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-0.5 text-slate-300">
-                    Moral Skuad{' '}
-                    <strong className="text-emerald-300">
-                      {clubAtmosphere.squadMorale}
-                    </strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-0.5 text-slate-300">
-                    Kepercayaan Manajemen{' '}
-                    <strong className="text-sky-300">
-                      {clubAtmosphere.boardConfidence}
-                    </strong>
-                  </span>
-                  <span className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-950/80 px-2 py-0.5 text-slate-300">
-                    Dukungan Suporter{' '}
-                    <strong className="text-amber-300">
-                      {clubAtmosphere.supporterMood}
-                    </strong>
-                  </span>
-                </div>
-                <span className="rounded-md bg-slate-800/80 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide text-slate-300">
-                  Fase: {lifecyclePhase.replace(/_/g, ' ')}
-                </span>
-              </div>
-
-              {/* Peringatan Merah Pemblokir Kick-Off saat Starter Skorsing / Cedera */}
-              {!activeMatchdayBroadcast &&
-                !dashboardHudMetrics.isSeasonFinished &&
-                ((gamerSquadEligibility && !gamerSquadEligibility.isEligible) ||
-                  !lineupReadinessReport.canKickOff) && (
-                  <div className="flex flex-col gap-2 rounded-xl border border-rose-500/55 bg-rose-950/55 px-3 py-2 text-xs text-rose-100 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="flex min-w-0 items-start gap-2 sm:items-center">
-                      <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400 sm:mt-0" />
-                      <div className="min-w-0">
-                        <span className="font-bold text-rose-200">
-                          Kick-off diblokir:
-                        </span>{' '}
-                        <span className="text-rose-100">
-                          {lineupReadinessReport.hardBlockers.length > 0
-                            ? lineupReadinessReport.hardBlockers.join(' · ')
-                            : (gamerSquadEligibility?.ineligibleStarterIds ?? [])
-                                .map((pid) => {
-                                  const p = state.players[pid];
-                                  if (!p) return pid;
-                                  const susp = getPlayerSuspendedRemaining(p);
-                                  const inj = getPlayerInjuredRemaining(p);
-                                  const tags: string[] = [];
-                                  if (susp > 0) {
-                                    tags.push(
-                                      `SKORSING (${susp} Laga)${p.activeSuspensionReason ? ` • ${p.activeSuspensionReason}` : ''}`
-                                    );
-                                  }
-                                  if (inj > 0) {
-                                    tags.push(
-                                      `CEDERA (${inj} Laga)${p.activeInjuryDiagnosis ? ` • ${p.activeInjuryDiagnosis}` : ''}`
-                                    );
-                                  }
-                                  return `${p.name} (${tags.join(', ')})`;
-                                })
-                                .join(' · ')}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 flex-wrap items-center gap-2">
-                      <button
-                        type="button"
-                        onClick={handleAutoReplaceUnavailableStarters}
-                        className="inline-flex min-h-[44px] items-center justify-center rounded-lg bg-rose-500 px-3.5 text-[11px] font-extrabold text-white transition-colors hover:bg-rose-400"
-                      >
-                        Perbaiki Lineup Otomatis
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleSelectTab('LINEUP')}
-                        className="inline-flex min-h-[44px] items-center justify-center rounded-lg border border-rose-400/50 bg-slate-950/80 px-3.5 text-[11px] font-bold text-rose-200 transition-colors hover:bg-slate-900"
-                      >
-                        Buka Lineup
-                      </button>
-                    </div>
-                  </div>
-                )}
-            </div>
-          </div>
-        )}
-      </div>
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-slate-950 text-slate-100">
+      {/* Unified Sticky Top Shell: sembunyikan di menu pembuka agar tetap ringkas dengan 3 tombol */}
+      {!(state.screen === 'SETUP' && setupStep !== 'SELECT_CLUB') && (
+        <div className="shrink-0 z-30">
+          <TopHeader
+            state={state}
+            autoSaveSummary={saveSummaries.autoSave}
+            manualSlotSummaries={saveSummaries.manualSlots}
+            gamerRank={dashboardHudMetrics.gamerRank}
+            avgMorale={dashboardHudMetrics.avgMorale}
+            avgStamina={dashboardHudMetrics.avgStamina}
+            capSpace={gamerCapReport?.availableCapSpace}
+            treasuryCash={activeCbaState?.finances.treasuryCash}
+            activeRosterCount={gamerCapReport?.activeRosterCount}
+            twoWayCount={gamerCapReport?.twoWayCount}
+            liveBroadcastWeek={
+              activeMatchdayBroadcast ? activeMatchdayBroadcast.matchweek : null
+            }
+            onOpenFyiModal={() => setFyiModalOpen(true)}
+            onSaveToManualSlot={handleSaveToManualSlot}
+            onLoadFromSlot={handleLoadFromSlot}
+            onDeleteManualSlot={handleDeleteManualSlot}
+            onExportSave={handleExportSave}
+            onImportSave={handleImportSave}
+            onResetGame={handleResetGame}
+          />
+        </div>
+      )}
 
       {/* Flash News Auto-Tips Bar (Normal document flow, non-intrusive) */}
       {state.screen === 'DASHBOARD' && !activeMatchdayBroadcast && (
@@ -5315,28 +6778,75 @@ export function App() {
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="rounded p-1 hover:bg-white/10"
+              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
               aria-label="Tutup notifikasi"
             >
-              <X className="h-3.5 w-3.5" />
+              <X className="h-4 w-4" />
             </button>
           </div>
         </div>
       )}
 
-      <main className="flex-1">
-        {state.screen === 'SETUP' && (
+      <main className="flex-1 overflow-y-auto overscroll-contain pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+        {state.screen === 'SETUP' && setupStep !== 'SELECT_CLUB' && (
+          <LandingMenuScreen
+            step={setupStep}
+            saveSlots={multiSaveSlots}
+            continueSlot={
+              multiSaveSlots.find((s) => s.slotId === 'AUTOSAVE') ?? null
+            }
+            fallbackContinueSummary={
+              continueSaveSummary
+                ? {
+                    clubName: continueSaveSummary.clubName,
+                    season: continueSaveSummary.season,
+                    currentWeek: continueSaveSummary.currentWeek,
+                  }
+                : null
+            }
+            onOpenModeSelect={() => setSetupStep('SELECT_MODE')}
+            onContinueGame={handleContinueCareer}
+            onOpenLoadSlots={() => {
+              setMultiSaveSlots(listAllCareerSaveSlots());
+              setSetupStep('LOAD_SLOTS');
+            }}
+            onLoadSlot={handleLoadFromMultiSlot}
+            onImportBackupFile={handleImportSave}
+            onChooseStartMode={(mode) => {
+              setSelectedStartMode(mode);
+              setSetupStep('SELECT_CLUB');
+            }}
+            onBackToMenu={() => setSetupStep('MENU')}
+          />
+        )}
+
+        {state.screen === 'SETUP' && setupStep === 'SELECT_CLUB' && (
           <ClubSelectionScreen
             clubs={state.clubs}
             players={state.players}
             coaches={state.coaches}
             formations={state.formations}
             strategies={state.strategies}
+            forcedStartMode={selectedStartMode}
             continueSaveSummary={continueSaveSummary}
             onContinueCareer={handleContinueCareer}
+            onBackToModeSelect={() => setSetupStep('SELECT_MODE')}
             onSelectClub={handleSelectClub}
           />
         )}
+
+        {state.screen === 'INAUGURAL_DRAFT_ROOM' &&
+          gamerClub &&
+          state.inauguralDraftSession && (
+            <InauguralDraftRoom
+              session={state.inauguralDraftSession}
+              userClubId={gamerClub.id}
+              onPickCandidate={handleInauguralPickCandidate}
+              onSimToUserTurn={handleInauguralSimToUserTurn}
+              onAutoDraftRemaining={handleInauguralAutoDraftRemaining}
+              onFinalizeDraft={handleInauguralFinalize}
+            />
+          )}
 
         {state.screen === 'INITIAL_DRAFT' && gamerClub && state.draftState && (
           <InitialDraftScreen
@@ -5362,477 +6872,499 @@ export function App() {
           />
         )}
 
-        {state.screen === 'DASHBOARD' && gamerClub && (
-          <div className="mx-auto max-w-[1200px] px-4 py-5 sm:px-6 sm:py-6 space-y-5">
-            {/* Offseason Inter-Club Transfer Summary Banner */}
-            {showAiTransferSummary && state.lastAiTransferLogs.length > 0 && (
-              <div className="rounded-2xl border border-amber-500/40 bg-slate-900/95 p-4">
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2 text-xs font-bold text-amber-300">
-                    <ArrowLeftRight className="h-4 w-4" />
-                    <span>
-                      Ringkasan Transfer Liga Pra-Musim {state.season} (
-                      {state.lastAiTransferLogs.length} Transaksi)
-                    </span>
+        {state.screen === 'DASHBOARD' && gamerClub && (() => {
+          const isKickoffReady =
+            Boolean(
+              (!gamerSquadEligibility || gamerSquadEligibility.isEligible) &&
+                lineupReadinessReport.canKickOff
+            );
+          const officeMappedSubTab: FrontOfficeSubTab =
+            officeSubTab === 'CONTRACTS'
+              ? 'SKUAD_KONTRAK'
+              : officeSubTab === 'MARKET'
+                ? 'FREE_AGENT'
+                : officeSubTab === 'TRADE'
+                  ? 'TRADE'
+                  : 'NERACA_KAS';
+
+          const homeMatchCard = nextMatchPreview
+            ? {
+                home: nextMatchPreview.home,
+                away: nextMatchPreview.away,
+                isRivalry: nextMatchPreview.rivalry.isRivalry,
+                rivalryName: nextMatchPreview.rivalry.rivalryName,
+                stadiumName:
+                  nextMatchPreview.supporterImpact.homeProfile.stadiumName,
+                effectiveAtmosphere:
+                  nextMatchPreview.supporterImpact.effectiveMatchdayAtmosphere,
+              }
+            : null;
+
+          const diag = getOfflineStorageDiagnostics();
+          const backupDataPanel = (
+            <section
+              data-diag={storageDiagTick}
+              className="space-y-4 rounded-2xl border border-slate-800 bg-slate-900/95 p-4"
+            >
+              <div className="space-y-1">
+                <h3 className="font-display text-base font-extrabold text-white">
+                  Cadangan Berkas Karier
+                </h3>
+                <p className="text-xs leading-relaxed text-slate-400">
+                  Seluruh progres karier tersimpan otomatis di memori perangkat
+                  Anda. Simpan atau muat cadangan berkas kapan saja tanpa
+                  internet.
+                </p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-center">
+                  <div className="text-[10px] font-semibold text-slate-400">
+                    Ruang Terpakai
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setShowAiTransferSummary(false)}
-                    className="inline-flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 py-1 text-[11px] text-slate-300 hover:bg-slate-700"
-                  >
-                    <X className="h-3 w-3" />
-                    <span>Tutup</span>
-                  </button>
+                  <div className="mt-0.5 font-mono text-xs font-extrabold text-emerald-300 tabular-nums">
+                    {diag.usedKilobytes.toFixed(1)} KB
+                  </div>
                 </div>
-                <div className="grid max-h-44 grid-cols-1 gap-2 overflow-y-auto text-xs sm:grid-cols-2 lg:grid-cols-3">
-                  {state.lastAiTransferLogs.map((log, idx) => (
-                    <div
-                      key={`${log.clubAId}-${log.clubBId}-${idx}`}
-                      className="rounded-lg border border-slate-800 bg-slate-950/75 px-3 py-2"
-                    >
-                      <span className="mr-1.5 font-mono text-[10px] font-semibold text-emerald-300">
-                        {log.position}
-                      </span>
-                      <span className="font-medium text-slate-200">
-                        {log.playerFromA}
-                      </span>{' '}
-                      <span className="text-slate-500">({log.clubAName})</span>{' '}
-                      <span className="text-amber-300">↔</span>{' '}
-                      <span className="font-medium text-slate-200">
-                        {log.playerFromB}
-                      </span>{' '}
-                      <span className="text-slate-500">({log.clubBName})</span>
-                    </div>
-                  ))}
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-center">
+                  <div className="text-[10px] font-semibold text-slate-400">
+                    Data Utama
+                  </div>
+                  <div className="mt-0.5 text-xs font-bold text-slate-100">
+                    {diag.hasPrimarySave ? 'Tersimpan' : 'Kosong'}
+                  </div>
+                </div>
+                <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-center">
+                  <div className="text-[10px] font-semibold text-slate-400">
+                    Cadangan
+                  </div>
+                  <div className="mt-0.5 text-xs font-bold text-slate-100">
+                    {diag.hasBackupSave ? 'Siap' : 'Belum Ada'}
+                  </div>
                 </div>
               </div>
-            )}
 
-            {/* Compact Club Philosophy DNA Status Bar */}
-            {gamerPhilosophyProfile && gamerPhilosophyEval && (() => {
-              const pStyle = getPhilosophyTierStyle(gamerPhilosophyEval.tier);
-              const fmtSigned = (n: number) =>
-                `${n > 0 ? '+' : ''}${Number.isInteger(n) ? n : n.toFixed(1)}`;
-              return (
+              <div className="flex flex-col gap-2 sm:flex-row">
                 <button
                   type="button"
-                  onClick={() => handleSelectTab('TACTICS')}
-                  className={`flex w-full flex-col gap-2 rounded-2xl border px-4 py-2.5 text-left transition-colors hover:brightness-110 sm:flex-row sm:items-center sm:justify-between ${pStyle.cardBorderCls}`}
+                  onClick={handleExportOfflineJson}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
                 >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                    <Compass className="h-4 w-4 shrink-0 text-amber-400" />
-                    <span className="truncate font-bold text-slate-100">
-                      {gamerPhilosophyProfile.philosophyName}
-                    </span>
-                    <span
-                      className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-bold ${pStyle.badgeCls}`}
-                    >
-                      {gamerPhilosophyEval.tier === 'BENTURAN_FILOSOFI' && (
-                        <AlertTriangle className="h-3 w-3" />
-                      )}
-                      {gamerPhilosophyEval.tierLabel}
-                    </span>
-                    {gamerPhilosophyEval.clashWarnings.length > 0 && (
-                      <span className="text-[11px] font-medium text-amber-300">
-                        · {gamerPhilosophyEval.clashWarnings.length} peringatan
-                        ketidakselarasan
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 items-center gap-3 text-xs">
-                    <span className="font-mono text-[11px] text-slate-300 tabular-nums">
-                      OVR {fmtSigned(gamerPhilosophyEval.ovrMod)} · Harmoni{' '}
-                      {fmtSigned(gamerPhilosophyEval.harmonyMod)}
-                    </span>
-                    <span
-                      className={`font-mono text-sm font-extrabold tabular-nums ${pStyle.scoreCls}`}
-                    >
-                      {gamerPhilosophyEval.alignmentScore}%
-                    </span>
-                  </div>
+                  Simpan Cadangan ke Perangkat
                 </button>
-              );
-            })()}
-
-            {/* Compact Pre-Match Rivalry & Stadium Atmosphere Teaser */}
-            {nextMatchPreview &&
-              activeTab !== 'SCHEDULE' &&
-              activeTab !== 'REPORTS' && (
                 <button
                   type="button"
-                  onClick={() => handleSelectTab('SCHEDULE')}
-                  className={`flex w-full flex-col gap-2 rounded-2xl border px-4 py-2.5 text-left transition-colors hover:brightness-110 sm:flex-row sm:items-center sm:justify-between ${
-                    nextMatchPreview.rivalry.isRivalry
-                      ? nextMatchPreview.rivalry.intensity === 'HISTORIC_DERBY'
-                        ? 'border-amber-500/50 bg-gradient-to-r from-rose-950/45 via-slate-900/95 to-amber-950/35'
-                        : 'border-orange-500/40 bg-gradient-to-r from-orange-950/35 via-slate-900/95 to-slate-900/95'
-                      : 'border-slate-800 bg-slate-900/80'
-                  }`}
+                  onClick={() => offlineImportFileRef.current?.click()}
+                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
                 >
-                  <div className="flex min-w-0 flex-wrap items-center gap-2 text-xs">
-                    {nextMatchPreview.rivalry.isRivalry ? (
-                      <Swords className="h-4 w-4 shrink-0 text-amber-400" />
-                    ) : (
-                      <Flame className="h-4 w-4 shrink-0 text-orange-400" />
-                    )}
-                    <span className="font-mono text-[10px] font-bold uppercase tracking-wide text-slate-400">
-                      Pekan {state.currentWeek}
-                    </span>
-                    <span className="truncate font-bold text-slate-100">
-                      {nextMatchPreview.home.shortName} vs{' '}
-                      {nextMatchPreview.away.shortName}
-                    </span>
-                    {nextMatchPreview.rivalry.isRivalry && (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-extrabold uppercase tracking-wide text-amber-300">
-                        🔥 {nextMatchPreview.rivalry.rivalryName}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex shrink-0 flex-wrap items-center gap-2 text-[11px] text-slate-300">
-                    <span className="inline-flex items-center gap-1 truncate">
-                      <Flame className="h-3.5 w-3.5 shrink-0 text-orange-400" />
-                      {nextMatchPreview.supporterImpact.homeProfile.stadiumName}
-                    </span>
-                    <span className="rounded bg-orange-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-orange-200 tabular-nums">
-                      Atmosfer{' '}
-                      {nextMatchPreview.supporterImpact.effectiveMatchdayAtmosphere}
-                    </span>
-                    <span className="hidden font-semibold text-emerald-300 sm:inline">
-                      Lihat Pra-Laga →
-                    </span>
-                  </div>
+                  Muat Berkas Cadangan
                 </button>
+                <input
+                  ref={offlineImportFileRef}
+                  type="file"
+                  accept=".json,application/json"
+                  className="hidden"
+                  onChange={(e) => {
+                    void handleOfflineJsonFileSelected(e);
+                  }}
+                />
+              </div>
+
+              <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
+                <label
+                  htmlFor="career-backup-text"
+                  className="block text-xs font-bold text-slate-200"
+                >
+                  Atau Tempel Teks Cadangan Data Karier
+                </label>
+                <textarea
+                  id="career-backup-text"
+                  rows={3}
+                  value={jsonImportText}
+                  onChange={(e) => setJsonImportText(e.target.value)}
+                  placeholder="Tempel teks cadangan berkas karier di sini..."
+                  className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={() => handleApplyOfflineJsonImport(jsonImportText)}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25 sm:w-auto"
+                >
+                  Pulihkan Data Karier
+                </button>
+              </div>
+
+              <div className="border-t border-slate-800 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setNewCareerConfirmOpen(true)}
+                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-rose-500/50 bg-rose-950/50 px-4 text-xs font-extrabold text-rose-200 transition-colors hover:bg-rose-900/60 sm:w-auto"
+                >
+                  Mulai Karier Baru
+                </button>
+              </div>
+            </section>
+          );
+
+          return (
+            <div className="mx-auto max-w-[1200px] space-y-4 px-3 py-4 pb-6 sm:px-6 sm:py-5">
+              {/* TAB 1: BERANDA (Tanpa Sub-Tab — 3 Elemen Utama) */}
+              {activeTab === 'HOME' && (
+                <HomeDashboardTab
+                  currentWeek={state.currentWeek}
+                  season={state.season}
+                  isSeasonFinished={dashboardHudMetrics.isSeasonFinished}
+                  gamerClub={gamerClub}
+                  nextMatch={homeMatchCard}
+                  atmosphere={clubAtmosphere}
+                  latestDigest={state.lastWeekMediaDigest ?? null}
+                  traitEvolutionEvents={state.lastTraitEvolutionEvents}
+                  calendarState={activeCalendarState}
+                  onConfigureCamp={handleConfigurePreseasonCamp}
+                  onAdvanceCalendarWeek={handleAdvanceCalendarWeek}
+                  onGoToMatchPrep={() => {
+                    setActiveTab('SQUAD');
+                    setSquadSubTab('LINEUP');
+                  }}
+                  onEnterOffseason={handleEnterOffseason}
+                />
               )}
 
-            {/* 10 Focused Dashboard Navigation Tabs */}
-            <nav
-              aria-label="Navigasi Dasbor"
-              className="flex gap-2 overflow-x-auto rounded-2xl border border-slate-800 bg-slate-900/90 p-2 pb-[calc(0.5rem+env(safe-area-inset-bottom))] lg:grid lg:grid-cols-10"
-            >
-              {(
-                [
-                  { id: 'LINEUP', label: '⚽ Lapangan & Lineup' },
-                  { id: 'TACTICS', label: '🧠 Taktik & Pelatih' },
-                  { id: 'SQUAD', label: '👥 Skuad 23 Pemain' },
-                  { id: 'MANAJEMEN_SKUAD', label: '💼 Front Office' },
-                  { id: 'STADIUM', label: '🏟️ Stadion & Suporter' },
-                  { id: 'SCHEDULE', label: '📅 Jadwal & Laga' },
-                  { id: 'STANDINGS', label: '🏆 Klasemen Liga' },
-                  { id: 'REPORTS', label: '📋 Laporan & Linimasa' },
-                  { id: 'AWARDS', label: '🥇 Statistik & Award' },
-                  { id: 'SETTINGS', label: '⚙️ Pengaturan' },
-                ] as Array<{ id: DashboardTab; label: string }>
-              ).map((tab) => {
-                const isActive = activeTab === tab.id;
-                const isGold = tab.id === 'AWARDS';
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => handleSelectTab(tab.id)}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center justify-center whitespace-nowrap rounded-xl px-3.5 text-[11px] font-bold transition-colors lg:whitespace-normal lg:px-2 lg:text-center lg:leading-tight ${
-                      isActive
-                        ? isGold
-                          ? 'bg-amber-400 text-slate-950'
-                          : 'bg-emerald-500 text-slate-950'
-                        : isGold
-                          ? 'text-slate-300 hover:bg-slate-800 hover:text-amber-300'
-                          : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                    }`}
-                  >
-                    {tab.label}
-                  </button>
-                );
-              })}
-            </nav>
+              {/* TAB 2: SKUAD (3 Sub-Tab) */}
+              {activeTab === 'SQUAD' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
+                    {(
+                      [
+                        { id: 'LINEUP', label: 'Susunan Laga' },
+                        { id: 'TACTICS', label: 'Taktik' },
+                        { id: 'ALL_PLAYERS', label: 'Semua Pemain' },
+                      ] as const
+                    ).map((st) => {
+                      const active = squadSubTab === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setSquadSubTab(st.id)}
+                          className={`min-h-[44px] rounded-xl px-2 text-xs font-bold transition-colors ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
+                  </div>
 
-            {activeTab === 'LINEUP' && (
-              <TacticsSquadTab
-                mode="LINEUP"
-                gamerClub={gamerClub}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                quantumMatrix={state.quantumMatrix}
-                unlockedFormationIds={state.unlockedFormationIds}
-                unlockedStrategyIds={state.unlockedStrategyIds}
-                lastWeekResults={state.lastWeekResults}
-                onChangeFormation={handleChangeFormation}
-                onChangeStrategy={handleChangeStrategy}
-                onSetCaptain={handleSetCaptain}
-                onSetViceCaptain={handleSetViceCaptain}
-                onSwapPlayers={handleSwapPlayers}
-                onBlockedSwapWarning={(msg) => notify('error', msg)}
-                onAutoArrangeBestXI={handleAutoArrangeBestXI}
-                onOpenAllFyiModal={() => setFyiModalOpen(true)}
-                suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
-                twoWayPlayers={gamerTwoWayPlayers}
-                squadCompliance={lineupReadinessReport.squadCompliance}
-                lineupReadiness={lineupReadinessReport}
-                onAutoRepairLineup={handleAutoReplaceUnavailableStarters}
-                onPromoteTwoWay={handlePromoteTwoWay}
-                onCallUpTwoWayToMatchday={handleCallUpTwoWayToMatchday}
-                onRecallTwoWayFromMatchday={handleRecallTwoWayFromMatchday}
-              />
-            )}
+                  {squadSubTab === 'LINEUP' && (
+                    <div className="space-y-4">
+                      {!dashboardHudMetrics.isSeasonFinished &&
+                        (!activeCalendarInfo.hasLeagueMatch ? (
+                          <div className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3 sm:flex-row sm:items-center sm:justify-between">
+                            <span className="text-xs font-semibold text-slate-300">
+                              {activeCalendarInfo.displayLabel} ·{' '}
+                              {activeCalendarInfo.phaseTitle} (Tanpa laga liga)
+                            </span>
+                            <button
+                              type="button"
+                              onClick={handleAdvanceCalendarWeek}
+                              className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+                            >
+                              <span>Lanjut ke Pekan Berikutnya</span>
+                            </button>
+                          </div>
+                        ) : (
+                          nextMatchPreview && (
+                            <div className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3 sm:flex-row sm:items-center sm:justify-between">
+                              <span className="text-xs font-semibold text-slate-300">
+                                {isKickoffReady
+                                  ? `Siap bertanding — Laga ${state.currentWeek}: ${nextMatchPreview.home.shortName} vs ${nextMatchPreview.away.shortName}`
+                                  : lineupReadinessReport.hardBlockers[0] ??
+                                    'Ganti pemain inti yang cedera atau terkena skorsing.'}
+                              </span>
+                              <button
+                                type="button"
+                                disabled={
+                                  !isKickoffReady ||
+                                  Boolean(activeMatchdayBroadcast)
+                                }
+                                onClick={handleSimulateCurrentWeek}
+                                className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-2 rounded-xl px-4 text-xs font-extrabold transition-colors ${
+                                  !isKickoffReady ||
+                                  Boolean(activeMatchdayBroadcast)
+                                    ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                                    : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                                }`}
+                              >
+                                <Play className="h-3.5 w-3.5 fill-current" />
+                                <span>Mulai Pertandingan</span>
+                              </button>
+                            </div>
+                          )
+                        ))}
 
-            {activeTab === 'TACTICS' && (
-              <TacticsSquadTab
-                mode="TACTICS"
-                gamerClub={gamerClub}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                quantumMatrix={state.quantumMatrix}
-                unlockedFormationIds={state.unlockedFormationIds}
-                unlockedStrategyIds={state.unlockedStrategyIds}
-                lastWeekResults={state.lastWeekResults}
-                onChangeFormation={handleChangeFormation}
-                onChangeStrategy={handleChangeStrategy}
-                onToggleSelectedFormation={handleToggleSelectedFormation}
-                onToggleSelectedStrategy={handleToggleSelectedStrategy}
-                onSetCaptain={handleSetCaptain}
-                onSetViceCaptain={handleSetViceCaptain}
-                onSwapPlayers={handleSwapPlayers}
-                onAutoArrangeBestXI={handleAutoArrangeBestXI}
-                onOpenAllFyiModal={() => setFyiModalOpen(true)}
-                suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
-              />
-            )}
+                      <TacticsSquadTab
+                        mode="LINEUP"
+                        gamerClub={gamerClub}
+                        players={state.players}
+                        coaches={state.coaches}
+                        formations={state.formations}
+                        strategies={state.strategies}
+                        quantumMatrix={state.quantumMatrix}
+                        unlockedFormationIds={state.unlockedFormationIds}
+                        unlockedStrategyIds={state.unlockedStrategyIds}
+                        lastWeekResults={state.lastWeekResults}
+                        onChangeFormation={handleChangeFormation}
+                        onChangeStrategy={handleChangeStrategy}
+                        onSetCaptain={handleSetCaptain}
+                        onSetViceCaptain={handleSetViceCaptain}
+                        onSwapPlayers={handleSwapPlayers}
+                        onBlockedSwapWarning={(msg) => notify('error', msg)}
+                        onAutoArrangeBestXI={handleAutoArrangeBestXI}
+                        onOpenAllFyiModal={() => setFyiModalOpen(true)}
+                        suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
+                        twoWayPlayers={gamerTwoWayPlayers}
+                        squadCompliance={lineupReadinessReport.squadCompliance}
+                        lineupReadiness={lineupReadinessReport}
+                        onAutoRepairLineup={handleAutoReplaceUnavailableStarters}
+                        onPromoteTwoWay={handlePromoteTwoWay}
+                        onCallUpTwoWayToMatchday={handleCallUpTwoWayToMatchday}
+                        onRecallTwoWayFromMatchday={handleRecallTwoWayFromMatchday}
+                      />
+                    </div>
+                  )}
 
-            {activeTab === 'SQUAD' && (
-              <SquadRotationTab
-                gamerClub={gamerClub}
-                players={state.players}
-                formations={state.formations}
-                onSetCaptain={handleSetCaptain}
-                onSetViceCaptain={handleSetViceCaptain}
-                onSwapPlayers={handleSwapPlayers}
-                onAutoArrangeBestXI={handleAutoArrangeBestXI}
-                suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
-              />
-            )}
+                  {squadSubTab === 'TACTICS' && (
+                    <TacticsSquadTab
+                      mode="TACTICS"
+                      gamerClub={gamerClub}
+                      players={state.players}
+                      coaches={state.coaches}
+                      formations={state.formations}
+                      strategies={state.strategies}
+                      quantumMatrix={state.quantumMatrix}
+                      unlockedFormationIds={state.unlockedFormationIds}
+                      unlockedStrategyIds={state.unlockedStrategyIds}
+                      lastWeekResults={state.lastWeekResults}
+                      onChangeFormation={handleChangeFormation}
+                      onChangeStrategy={handleChangeStrategy}
+                      onToggleSelectedFormation={handleToggleSelectedFormation}
+                      onToggleSelectedStrategy={handleToggleSelectedStrategy}
+                      onSetCaptain={handleSetCaptain}
+                      onSetViceCaptain={handleSetViceCaptain}
+                      onSwapPlayers={handleSwapPlayers}
+                      onAutoArrangeBestXI={handleAutoArrangeBestXI}
+                      onOpenAllFyiModal={() => setFyiModalOpen(true)}
+                      suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
+                    />
+                  )}
 
-            {activeTab === 'MANAJEMEN_SKUAD' && activeCbaState && (
-              <CbaFinanceTab
-                gamerClub={gamerClub}
-                clubs={state.clubs}
-                players={state.players}
-                season={state.season}
-                currentWeek={state.currentWeek}
-                isOffseason={false}
-                cbaState={activeCbaState}
-                squadMorale={clubAtmosphere.squadMorale}
-                onExtendContract={handleExtendContract}
-                onWaivePlayer={handleWaivePlayer}
-                onExerciseTeamOption={handleExerciseRookieTeamOption}
-                onPromoteTwoWay={handlePromoteTwoWay}
-                onDraftProspect={handleDraftProspect}
-                onSimulateDraftUntilUserTurn={handleSimulateDraftUntilUserTurn}
-                onSignProspectTwoWay={handleSignProspectTwoWay}
-                onSignFreeAgent={handleSignFreeAgent}
-                onOfferFreeAgent={handleOfferFreeAgent}
-                onAdvanceFreeAgencyWave={handleAdvanceFreeAgencyWave}
-                onExecuteTrade={handleExecuteCbaTrade}
-                onResolveTeamOption={handleResolveTeamOption}
-                onResignExpiredFa={handleResignExpiredFa}
-                onDismissExpiredFa={handleDismissExpiredFa}
-                onResetCbaFromSquad={handleResetCbaFromSquad}
-              />
-            )}
+                  {squadSubTab === 'ALL_PLAYERS' && (
+                    <AllPlayersSubTab
+                      gamerClub={gamerClub}
+                      players={state.players}
+                      cbaRoster={activeCbaState?.roster ?? []}
+                      twoWayPlayers={gamerTwoWayPlayers}
+                      reserveAcademyRoster={gamerClub.reserveAcademyRoster ?? []}
+                      suspendedPlayerIds={clubAtmosphere.suspendedPlayerIds}
+                      onAutoArrangeBestXI={handleAutoArrangeBestXI}
+                      onPromoteTwoWay={handlePromoteTwoWay}
+                      onCallUpReserveToAcademy={handleCallUpReserveToAcademy}
+                      onPromoteReserveToMain={handlePromoteReserveToMain}
+                      onReturnTwoWayToReserve={handleReturnTwoWayToReserve}
+                    />
+                  )}
+                </div>
+              )}
 
-            {activeTab === 'STADIUM' && (
-              <StadiumSupporterTab
-                gamerClub={gamerClub}
-                clubs={state.clubs}
-                fixtures={state.fixtures}
-                currentWeek={state.currentWeek}
-              />
-            )}
-
-            {activeTab === 'SCHEDULE' && (
-              <ScheduleSimulationTab
-                currentWeek={state.currentWeek}
-                gamerClubId={gamerClub.id}
-                clubs={state.clubs}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                quantumMatrix={state.quantumMatrix}
-                fixtures={state.fixtures}
-                lastWeekResults={state.lastWeekResults}
-                viewMode="SCHEDULE"
-              />
-            )}
-
-            {activeTab === 'STANDINGS' && (
-              <StandingsStatsTab
-                clubs={state.clubs}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                fixtures={state.fixtures}
-                currentWeek={state.currentWeek}
-                gamerClubId={gamerClub.id}
-                showStandings
-                showLeaders={false}
-              />
-            )}
-
-            {activeTab === 'REPORTS' && (
-              <ScheduleSimulationTab
-                currentWeek={state.currentWeek}
-                gamerClubId={gamerClub.id}
-                clubs={state.clubs}
-                players={state.players}
-                coaches={state.coaches}
-                formations={state.formations}
-                strategies={state.strategies}
-                quantumMatrix={state.quantumMatrix}
-                fixtures={state.fixtures}
-                lastWeekResults={state.lastWeekResults}
-                lastWeekMediaDigest={state.lastWeekMediaDigest ?? null}
-                viewMode="REPORTS"
-              />
-            )}
-
-            {activeTab === 'AWARDS' && (
-              <div className="space-y-6">
-                <StandingsStatsTab
-                  clubs={state.clubs}
-                  players={state.players}
-                  coaches={state.coaches}
-                  formations={state.formations}
-                  strategies={state.strategies}
-                  fixtures={state.fixtures}
+              {/* TAB 3: LAGA */}
+              {activeTab === 'MATCH' && (
+                <MatchPrepTab
                   currentWeek={state.currentWeek}
-                  gamerClubId={gamerClub.id}
-                  showStandings={false}
-                  showLeaders
+                  season={state.season}
+                  isSeasonFinished={dashboardHudMetrics.isSeasonFinished}
+                  isLiveBroadcastActive={Boolean(activeMatchdayBroadcast)}
+                  isReadyToKickoff={isKickoffReady}
+                  blockReason={lineupReadinessReport.hardBlockers[0] ?? null}
+                  lowStaminaCount={
+                    gamerSquadEligibility?.lowStaminaStarterIds.length ?? 0
+                  }
+                  nextMatch={homeMatchCard}
+                  calendarInfo={activeCalendarInfo}
+                  onAdvanceCalendarWeek={handleAdvanceCalendarWeek}
+                  onStartMatch={handleSimulateCurrentWeek}
+                  onAutoRepairLineup={handleAutoReplaceUnavailableStarters}
+                  onOpenLineup={() => {
+                    setActiveTab('SQUAD');
+                    setSquadSubTab('LINEUP');
+                  }}
+                  onOpenTactics={() => {
+                    setActiveTab('SQUAD');
+                    setSquadSubTab('TACTICS');
+                  }}
+                  onEnterOffseason={handleEnterOffseason}
                 />
-                <HallOfFameTab
-                  currentSeason={state.season}
-                  gamerClubId={gamerClub.id}
-                  clubs={state.clubs}
-                  leagueHistory={state.leagueHistory}
-                />
-              </div>
-            )}
+              )}
 
-            {activeTab === 'SETTINGS' && (() => {
-              const diag = getOfflineStorageDiagnostics();
-              return (
-                <section
-                  data-diag={storageDiagTick}
-                  className="mx-auto max-w-3xl space-y-4 rounded-2xl border border-slate-800 bg-slate-900/95 p-4 sm:p-6"
-                >
-                  <div className="space-y-1">
-                    <h2 className="font-display text-lg font-extrabold text-white">
-                      Penyimpanan Offline &amp; Cadangan JSON
-                    </h2>
-                    <p className="text-xs leading-relaxed text-slate-400">
-                      Seluruh progres karier disimpan 100% di memori perangkat
-                      dengan salinan cadangan otomatis sebelum setiap penulisan
-                      baru.
-                    </p>
+              {/* TAB 4: KLASEMEN (3 Sub-Tab) */}
+              {activeTab === 'STANDINGS' && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
+                    {(
+                      [
+                        { id: 'TABLE', label: 'Klasemen' },
+                        { id: 'SCHEDULE', label: 'Jadwal & Hasil' },
+                        { id: 'STATS', label: 'Statistik Pemain' },
+                      ] as const
+                    ).map((st) => {
+                      const active = standingsSubTab === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setStandingsSubTab(st.id)}
+                          className={`min-h-[44px] rounded-xl px-1.5 text-[11px] font-bold transition-colors sm:text-xs ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] font-semibold text-slate-400">
-                        Memori Terpakai
-                      </div>
-                      <div className="mt-0.5 font-mono text-base font-extrabold text-emerald-300 tabular-nums">
-                        {diag.usedKilobytes.toFixed(1)} KB
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] font-semibold text-slate-400">
-                        Slot Utama
-                      </div>
-                      <div className="mt-0.5 text-sm font-bold text-slate-100">
-                        {diag.hasPrimarySave ? 'Tersimpan' : 'Kosong'}
-                      </div>
-                    </div>
-                    <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3">
-                      <div className="text-[11px] font-semibold text-slate-400">
-                        Cadangan Otomatis
-                      </div>
-                      <div className="mt-0.5 text-sm font-bold text-slate-100">
-                        {diag.hasBackupSave ? 'Siap Pulihkan' : 'Belum Ada'}
-                      </div>
-                    </div>
-                  </div>
-
-                  <div className="flex flex-col gap-2 sm:flex-row">
-                    <button
-                      type="button"
-                      onClick={handleExportOfflineJson}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
-                    >
-                      Ekspor Cadangan JSON
-                    </button>
-
-                    <button
-                      type="button"
-                      onClick={() => offlineImportFileRef.current?.click()}
-                      className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
-                    >
-                      Pilih Berkas JSON untuk Impor
-                    </button>
-                    <input
-                      ref={offlineImportFileRef}
-                      type="file"
-                      accept=".json,application/json"
-                      className="hidden"
-                      onChange={(e) => {
-                        void handleOfflineJsonFileSelected(e);
-                      }}
+                  {standingsSubTab === 'TABLE' && (
+                    <StandingsStatsTab
+                      clubs={state.clubs}
+                      players={state.players}
+                      coaches={state.coaches}
+                      formations={state.formations}
+                      strategies={state.strategies}
+                      fixtures={state.fixtures}
+                      currentWeek={state.currentWeek}
+                      gamerClubId={gamerClub.id}
+                      showStandings
+                      showLeaders={false}
                     />
-                  </div>
+                  )}
 
-                  <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-950/60 p-3">
-                    <label
-                      htmlFor="offline-json-import-text"
-                      className="block text-xs font-bold text-slate-200"
-                    >
-                      Atau Tempel Teks Cadangan JSON
-                    </label>
-                    <textarea
-                      id="offline-json-import-text"
-                      rows={4}
-                      value={jsonImportText}
-                      onChange={(e) => setJsonImportText(e.target.value)}
-                      placeholder='{"schemaVersion": 1, "summary": {...}, "payload": {...}}'
-                      className="w-full rounded-xl border border-slate-700 bg-slate-900 p-3 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-emerald-400 focus:outline-none"
+                  {standingsSubTab === 'SCHEDULE' && (
+                    <ScheduleSimulationTab
+                      currentWeek={state.currentWeek}
+                      gamerClubId={gamerClub.id}
+                      clubs={state.clubs}
+                      players={state.players}
+                      coaches={state.coaches}
+                      formations={state.formations}
+                      strategies={state.strategies}
+                      quantumMatrix={state.quantumMatrix}
+                      fixtures={state.fixtures}
+                      lastWeekResults={state.lastWeekResults}
+                      viewMode="SCHEDULE"
                     />
-                    <button
-                      type="button"
-                      onClick={() => handleApplyOfflineJsonImport(jsonImportText)}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25 sm:w-auto"
-                    >
-                      Impor Cadangan JSON
-                    </button>
+                  )}
+
+                  {standingsSubTab === 'STATS' && (
+                    <div className="space-y-6">
+                      <StandingsStatsTab
+                        clubs={state.clubs}
+                        players={state.players}
+                        coaches={state.coaches}
+                        formations={state.formations}
+                        strategies={state.strategies}
+                        fixtures={state.fixtures}
+                        currentWeek={state.currentWeek}
+                        gamerClubId={gamerClub.id}
+                        showStandings={false}
+                        showLeaders
+                      />
+                      <HallOfFameTab
+                        currentSeason={state.season}
+                        gamerClubId={gamerClub.id}
+                        clubs={state.clubs}
+                        leagueHistory={state.leagueHistory}
+                      />
+                    </div>
+                  )}
+                </div>
+              )}
+
+              {/* TAB 5: KANTOR KLUB (4 Sub-Tab) */}
+              {activeTab === 'OFFICE' && activeCbaState && (
+                <div className="space-y-4">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5 sm:grid-cols-4">
+                    {(
+                      [
+                        { id: 'CONTRACTS', label: 'Kontrak' },
+                        { id: 'MARKET', label: 'Bursa Pemain' },
+                        { id: 'TRADE', label: 'Tukar Pemain' },
+                        { id: 'FINANCE_DATA', label: 'Keuangan & Data' },
+                      ] as const
+                    ).map((st) => {
+                      const active = officeSubTab === st.id;
+                      return (
+                        <button
+                          key={st.id}
+                          type="button"
+                          onClick={() => setOfficeSubTab(st.id)}
+                          className={`min-h-[44px] rounded-xl px-2 text-xs font-bold transition-colors ${
+                            active
+                              ? 'bg-emerald-500 text-slate-950'
+                              : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                          }`}
+                        >
+                          {st.label}
+                        </button>
+                      );
+                    })}
                   </div>
 
-                  <div className="border-t border-slate-800 pt-4">
-                    <button
-                      type="button"
-                      onClick={() => setNewCareerConfirmOpen(true)}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-rose-500/50 bg-rose-950/50 px-4 text-xs font-extrabold text-rose-200 transition-colors hover:bg-rose-900/60 sm:w-auto"
-                    >
-                      Mulai Karier Baru
-                    </button>
-                  </div>
-                </section>
-              );
-            })()}
-          </div>
-        )}
+                  <CbaFinanceTab
+                    gamerClub={gamerClub}
+                    clubs={state.clubs}
+                    players={state.players}
+                    coach={state.coaches[gamerClub.coachId]}
+                    season={state.season}
+                    currentWeek={state.currentWeek}
+                    isOffseason={false}
+                    calendarInfo={activeCalendarInfo}
+                    cbaState={activeCbaState}
+                    squadMorale={clubAtmosphere.squadMorale}
+                    controlledSubTab={officeMappedSubTab}
+                    hideInternalSubNav
+                    extraFinanceFooter={
+                      officeSubTab === 'FINANCE_DATA'
+                        ? backupDataPanel
+                        : undefined
+                    }
+                    onExtendContract={handleExtendContract}
+                    onWaivePlayer={handleWaivePlayer}
+                    onExerciseTeamOption={handleExerciseRookieTeamOption}
+                    onPromoteTwoWay={handlePromoteTwoWay}
+                    onDraftProspect={handleDraftProspect}
+                    onSimulateDraftUntilUserTurn={
+                      handleSimulateDraftUntilUserTurn
+                    }
+                    onSignProspectTwoWay={handleSignProspectTwoWay}
+                    onSignFreeAgent={handleSignFreeAgent}
+                    onOfferFreeAgent={handleOfferFreeAgent}
+                    onAdvanceFreeAgencyWave={handleAdvanceFreeAgencyWave}
+                    onExecuteTrade={handleExecuteCbaTrade}
+                    onResolveTeamOption={handleResolveTeamOption}
+                    onResignExpiredFa={handleResignExpiredFa}
+                    onDismissExpiredFa={handleDismissExpiredFa}
+                    onResetCbaFromSquad={handleResetCbaFromSquad}
+                  />
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {state.screen === 'OFFSEASON' &&
           gamerClub &&
@@ -5892,6 +7424,52 @@ export function App() {
             );
           })()}
       </main>
+
+      {/* Fixed 5-Tab Mobile Bottom Navigation */}
+      {state.screen === 'DASHBOARD' && gamerClub && !activeMatchdayBroadcast && (
+        <nav
+          aria-label="Navigasi Utama"
+          className="shrink-0 z-30 border-t border-slate-800 bg-slate-950/95 pb-[max(0.35rem,env(safe-area-inset-bottom))] backdrop-blur-md"
+        >
+          <div className="mx-auto grid max-w-[1200px] grid-cols-5">
+            {(
+              [
+                { id: 'HOME', label: 'Beranda', icon: Home },
+                { id: 'SQUAD', label: 'Skuad', icon: Users },
+                { id: 'MATCH', label: 'Laga', icon: Play },
+                { id: 'STANDINGS', label: 'Klasemen', icon: Trophy },
+                { id: 'OFFICE', label: 'Kantor Klub', icon: Briefcase },
+              ] as Array<{
+                id: DashboardTab;
+                label: string;
+                icon: React.ComponentType<{ className?: string }>;
+              }>
+            ).map((item) => {
+              const Icon = item.icon;
+              const active = activeTab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => handleSelectTab(item.id)}
+                  className={`flex min-h-[52px] flex-col items-center justify-center gap-0.5 px-1 text-[10px] font-bold transition-colors ${
+                    active
+                      ? 'text-emerald-400'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Icon
+                    className={`h-4 w-4 ${
+                      active ? 'text-emerald-400' : 'text-slate-400'
+                    }`}
+                  />
+                  <span className="truncate">{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
+        </nav>
+      )}
 
       {/* Siaran & Berita Hari Pertandingan 4 Fase */}
       {activeMatchdayBroadcast && (
@@ -6010,8 +7588,8 @@ export function App() {
                 Mulai Karier Baru?
               </h2>
               <p className="text-sm leading-relaxed text-slate-300">
-                Data simpanan lokal utama dan cadangan otomatis di perangkat ini
-                akan dihapus. Pastikan Anda sudah mengekspor cadangan JSON jika
+                Data karier utama dan cadangan otomatis di perangkat ini akan
+                dihapus. Pastikan Anda sudah menyimpan cadangan data karier jika
                 masih ingin menyimpannya.
               </p>
             </div>
@@ -6031,6 +7609,56 @@ export function App() {
                 Hapus &amp; Mulai Baru
               </button>
             </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal Penolakan Kebijakan oleh Presiden Klub */}
+      {presidentRejectionModal && (
+        <div
+          className="fixed inset-0 z-[80] flex items-center justify-center bg-black/80 p-4 backdrop-blur-sm"
+          onClick={() => setPresidentRejectionModal(null)}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Keputusan Presiden Klub"
+            className="safe-bottom w-full max-w-md space-y-4 rounded-2xl border border-rose-500/45 bg-slate-900 p-5 shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-start gap-3">
+              <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-rose-500/40 bg-rose-500/15 text-rose-300">
+                <AlertTriangle className="h-5 w-5" />
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-[11px] font-bold uppercase tracking-wide text-rose-300">
+                  Ditolak Presiden Klub
+                </div>
+                <h2 className="mt-0.5 font-display text-base font-extrabold text-white">
+                  {presidentRejectionModal.actionTitle}
+                </h2>
+                <div className="mt-1 text-xs font-semibold text-slate-300">
+                  Presiden {presidentRejectionModal.presidentName}
+                </div>
+              </div>
+            </div>
+
+            <TraitBadgeList
+              traits={presidentRejectionModal.traits}
+              variant="compact"
+            />
+
+            <p className="rounded-xl border border-slate-800 bg-slate-950/75 p-3 text-xs leading-relaxed text-slate-200">
+              {presidentRejectionModal.message}
+            </p>
+
+            <button
+              type="button"
+              onClick={() => setPresidentRejectionModal(null)}
+              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+            >
+              Mengerti
+            </button>
           </div>
         </div>
       )}

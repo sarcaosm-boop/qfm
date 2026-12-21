@@ -9,6 +9,11 @@ import {
 } from '../types/dynasty';
 export type { TacticalPosition };
 import type { LineupSlotAssignment } from './narrativeAdapter';
+import {
+  computeCoachTraitModifiers,
+  computePlayerTraitModifiers,
+  type DynamicTrait,
+} from './dynamicTraitsAndSalaryEngine';
 
 export type PositionCode =
   | 'GK'
@@ -2516,6 +2521,7 @@ export interface Player {
   careerCleanSheets?: number;
   careerMotm?: number;
   careerAwards: CareerAwards;
+  traits?: DynamicTrait[];
 }
 
 export interface Coach {
@@ -2536,6 +2542,7 @@ export interface Coach {
   tacticMastery?: Record<string, number>;
   formationUsageCount?: Record<string, number>;
   tacticUsageCount?: Record<string, number>;
+  traits?: DynamicTrait[];
 }
 
 export interface FormationSlot {
@@ -2609,6 +2616,8 @@ export interface ClubSetup {
   isTopTableDuel?: boolean;
   nextMatchHarmonyBonus?: number;
   nextMatchOvrTempBonus?: number;
+  campTacticalBonus?: number;
+  campInjuryReduction?: number;
 }
 
 // Validasi pemilihan langsung 3 formasi & 2 taktik klub
@@ -5010,11 +5019,30 @@ export function evaluateStartingXI(
           : 0
       : 0;
 
-    const effectiveOvr =
+    const hasNaturalLeaderTeammate = normalizedXI.some((p) =>
+      p.traits?.some((t) => t.id === 'NATURAL_LEADER')
+    );
+    const leaderMoralStabilizer =
+      player.traits?.some((t) => t.id === 'NATURAL_LEADER')
+        ? 0.65
+        : hasNaturalLeaderTeammate && moraleScore < 68
+          ? 0.35
+          : 0;
+    const pTraitMods = computePlayerTraitModifiers({
+      playerTraits: player.traits ?? [],
+      currentStamina: player.stamina,
+      isBigMatchOrDerby: isObserverHighPressure,
+      matchSeed:
+        Math.round(player.stamina * 7 + player.age * 13 + idx * 5) +
+        (player.seasonApps ?? 0),
+    });
+
+    const baseEffectiveOvr =
       player.baseOvr * positionMultiplier * staminaMultiplier +
       synergyBonus * 0.5 +
       formBonus +
       leadershipOvrBoost +
+      leaderMoralStabilizer +
       harmonyOvrMod +
       moraleOvrMod +
       supporterOvrMod +
@@ -5022,6 +5050,7 @@ export function evaluateStartingXI(
       quantumEntanglementBonus +
       observerOvrMod +
       (quantumContext?.nextMatchOvrTempBonus ?? 0);
+    const effectiveOvr = baseEffectiveOvr * pTraitMods.performanceMult;
 
     return {
       player,
@@ -5059,7 +5088,9 @@ export function evaluateTacticalTriangle(
   quantumMatrix: QuantumMatrix,
   philosophyEval?: ClubPhilosophyEvaluation,
   pitchAndWeather?: MatchPitchAndWeather,
-  startingXI?: Player[]
+  startingXI?: Player[],
+  isBigMatchOrDerby = false,
+  isHomeMatch = false
 ): {
   effectiveCoachRating: number;
   coachMultiplier: number;
@@ -5072,7 +5103,18 @@ export function evaluateTacticalTriangle(
   const tMastery = getCoachTacticMastery(coach, strategy.id);
   const avgMastery = (fMastery + tMastery) / 2;
 
-  const coachMultiplier = clamp(0.68 + (avgMastery / 100) * 0.36, 0.75, 1.04);
+  const coachTraitMods = computeCoachTraitModifiers({
+    coachTraits: coach.traits ?? [],
+    isBigMatchOrDerby,
+    isLeadingAtHalfTime: false,
+    isHomeMatch,
+  });
+
+  const coachMultiplier = clamp(
+    (0.68 + (avgMastery / 100) * 0.36) * coachTraitMods.tacticalEffectivenessMult,
+    0.75,
+    1.12
+  );
 
   const masteryNormalized = clamp((avgMastery - 45) / 45, 0, 1);
   const coachPhaseShift =
@@ -6452,6 +6494,7 @@ function toDynastyPlayerEntityFromEnginePlayer(p: Player): DynastyPlayerEntity {
       isTwoWay: false,
       twoWayCallUpsUsed: 0,
     },
+    traits: p.traits ? p.traits.map((t) => ({ ...t })) : [],
   };
 }
 
@@ -7812,7 +7855,19 @@ export function selectQuantumGoalScorer(
           ? 0.85
           : 1.0
       : 1.0;
-    return fermiOccupancy * roleMult * observerWeightMult;
+    const traitMods = computePlayerTraitModifiers({
+      playerTraits: slot.player.traits ?? [],
+      currentStamina: slot.player.stamina,
+      isBigMatchOrDerby: isObserverPressureMoment,
+      matchSeed: minute + i,
+    });
+    return (
+      fermiOccupancy *
+      roleMult *
+      observerWeightMult *
+      traitMods.shotConversionMult *
+      traitMods.performanceMult
+    );
   });
 
   const totalWeight = weights.reduce((acc, w) => acc + w, 0);
@@ -9187,15 +9242,23 @@ export function evaluateQuantumDisciplineAndInjuries(
     secondYellowChanceBonus?: number;
   },
   pitchAndWeather?: MatchPitchAndWeather,
-  isDerbyOrRivalry?: boolean
+  isDerbyOrRivalry?: boolean,
+  coachTraits: DynamicTrait[] = [],
+  campInjuryReduction = 0
 ): DisciplineInjuryEvent[] {
   const events: DisciplineInjuryEvent[] = [];
   const temp = strategy.quantumParams.fermiTemp;
   const leaderDisciplineDamping = 1 - leadership.leadershipLevel * 0.16;
+  const coachTraitMods = computeCoachTraitModifiers({
+    coachTraits,
+    isBigMatchOrDerby: Boolean(isDerbyOrRivalry),
+    isLeadingAtHalfTime: false,
+    isHomeMatch: false,
+  });
 
   const oppAggroExcess = (opponentAggression.overallAggression - 55) / 45;
   const ownAggroFactor = ownAggression.overallAggression / 55;
-  const yellowMult = rivalryMod?.yellowCardMultiplier ?? 1.0;
+  const yellowMult = (rivalryMod?.yellowCardMultiplier ?? 1.0) * coachTraitMods.cardRiskMult;
   const isWarzone = Boolean(rivalryMod?.isHighCardWarzone);
   const secondYellowBonus = rivalryMod?.secondYellowChanceBonus ?? 0;
   const weather = pitchAndWeather?.weather;
@@ -9211,6 +9274,12 @@ export function evaluateQuantumDisciplineAndInjuries(
   for (const slot of evaluatedXI) {
     const p = slot.player;
     if (p.originClubId === 'academy') continue;
+
+    const pTraitMods = computePlayerTraitModifiers({
+      playerTraits: p.traits ?? [],
+      currentStamina: p.stamina,
+      isBigMatchOrDerby: Boolean(isDerbyOrRivalry),
+    });
 
     const fatigue = 100 - clamp(p.stamina, 0, 100);
     const duelPressure = slot.h2hDelta < -2 ? Math.abs(slot.h2hDelta) * 0.7 : 0;
@@ -9231,9 +9300,11 @@ export function evaluateQuantumDisciplineAndInjuries(
       weatherNonContactMult;
 
     const totalInjuryProb = clamp(
-      tackleContactRisk + muscleFatigueRisk,
+      (tackleContactRisk + muscleFatigueRisk) *
+        pTraitMods.injuryRiskMult *
+        (1 - clamp(campInjuryReduction, 0, 0.15)),
       0.01,
-      0.15
+      0.24
     );
 
     if (Math.random() < totalInjuryProb) {
@@ -9277,15 +9348,16 @@ export function evaluateQuantumDisciplineAndInjuries(
         : 0.72;
     const warzoneBaseCardBonus = isWarzone && isExposedOutfield ? 0.17 * slot.aggressionFactor * roleCardWeight : 0;
     const cardTriggerProb = clamp(
-      cardOccupancy *
+      (cardOccupancy *
         0.2 *
         slot.aggressionFactor *
         roleCardWeight *
         Math.pow(ownAggroFactor, 0.65) *
         yellowMult +
-        warzoneBaseCardBonus,
+        warzoneBaseCardBonus) *
+        pTraitMods.cardRiskMult,
       0,
-      0.55
+      0.58
     );
 
     if (Math.random() < cardTriggerProb) {
@@ -9388,7 +9460,8 @@ function computeRealisticSeasonStaminaBalance(
   strategy: Strategy,
   lossMap: Record<string, number>,
   recoveryMap: Record<string, number>,
-  pitchAndWeather?: MatchPitchAndWeather
+  pitchAndWeather?: MatchPitchAndWeather,
+  coachTraits: DynamicTrait[] = []
 ): void {
   const posExertionMod: Record<PositionCode, number> = {
     GK: 0.42,
@@ -9405,10 +9478,22 @@ function computeRealisticSeasonStaminaBalance(
   };
 
   const isHumidWarm = pitchAndWeather?.weather === 'HUMID_WARM';
+  const coachStaminaMult = computeCoachTraitModifiers({
+    coachTraits,
+    isBigMatchOrDerby: false,
+    isLeadingAtHalfTime: false,
+    isHomeMatch: false,
+  }).staminaDrainMult;
 
   for (const slot of participants) {
     const p = slot.player;
     if (p.originClubId === 'academy') continue;
+
+    const pStaminaMult = computePlayerTraitModifiers({
+      playerTraits: p.traits ?? [],
+      currentStamina: p.stamina,
+      isBigMatchOrDerby: false,
+    }).staminaDrainMult;
 
     const minutesPlayed = Math.max(1, slot.exitedMinute - slot.enteredMinute);
     const minuteFraction = clamp(minutesPlayed / 90, 0.1, 1.0);
@@ -9428,7 +9513,9 @@ function computeRealisticSeasonStaminaBalance(
     const rawExertion =
       (baseMatchExertion * roleLoad * ageFatigueFactor + duelExtraDrain) *
         minuteFraction *
-        weatherExertionMult +
+        weatherExertionMult *
+        coachStaminaMult *
+        pStaminaMult +
       sampleGaussian(0.75);
 
     const pureExertion = Math.round(
@@ -16405,24 +16492,44 @@ export function simulateQuantumMatch(
     }
   }
 
-  const homeTacticEval = evaluateTacticalTriangle(
+  const rawHomeTacticEval = evaluateTacticalTriangle(
     home.coach,
     home.formation,
     home.strategy,
     quantumMatrix,
     homePhilosophy,
     pitchAndWeather,
-    home.startingXI
+    home.startingXI,
+    isHighPressureObserverMatch,
+    true
   );
-  const awayTacticEval = evaluateTacticalTriangle(
+  const homeTacticEval = {
+    ...rawHomeTacticEval,
+    coachMultiplier: clamp(
+      rawHomeTacticEval.coachMultiplier + clamp(home.campTacticalBonus ?? 0, 0, 0.04),
+      0.75,
+      1.16
+    ),
+  };
+  const rawAwayTacticEval = evaluateTacticalTriangle(
     away.coach,
     away.formation,
     away.strategy,
     quantumMatrix,
     awayPhilosophy,
     pitchAndWeather,
-    away.startingXI
+    away.startingXI,
+    isHighPressureObserverMatch,
+    false
   );
+  const awayTacticEval = {
+    ...rawAwayTacticEval,
+    coachMultiplier: clamp(
+      rawAwayTacticEval.coachMultiplier + clamp(away.campTacticalBonus ?? 0, 0, 0.04),
+      0.75,
+      1.16
+    ),
+  };
 
   const baseHomeAggression = computeClubAggressionProfile(
     home.coach,
@@ -16530,7 +16637,9 @@ export function simulateQuantumMatch(
       secondYellowChanceBonus: rivalryImpact.secondYellowChanceBonus,
     },
     pitchAndWeather,
-    rivalry.isRivalry
+    rivalry.isRivalry,
+    home.coach.traits ?? [],
+    home.campInjuryReduction ?? 0
   );
   const awayEvents = evaluateQuantumDisciplineAndInjuries(
     awayEvaluatedXI,
@@ -16546,7 +16655,9 @@ export function simulateQuantumMatch(
       secondYellowChanceBonus: rivalryImpact.secondYellowChanceBonus,
     },
     pitchAndWeather,
-    rivalry.isRivalry
+    rivalry.isRivalry,
+    away.coach.traits ?? [],
+    away.campInjuryReduction ?? 0
   );
   const events: DisciplineInjuryEvent[] = [...homeEvents, ...awayEvents].sort(
     (a, b) => a.minute - b.minute
@@ -17173,23 +17284,44 @@ export function simulateQuantumMatch(
     i2Events.push(shiftEv);
   }
 
-  const pHomeI2 = computeIntervalShotProb(
-    true,
-    currentHomeFormation,
-    currentAwayFormation,
-    currentHomeStrategyId,
-    currentAwayStrategyId,
-    homeExecMult,
-    countTeamRedsUpTo(home.id, 70)
+  const homeI2CoachMods = computeCoachTraitModifiers({
+    coachTraits: home.coach.traits ?? [],
+    isBigMatchOrDerby: isHighPressureObserverMatch,
+    isLeadingAtHalfTime: homeGoalsI1 > awayGoalsI1,
+    isHomeMatch: true,
+  });
+  const awayI2CoachMods = computeCoachTraitModifiers({
+    coachTraits: away.coach.traits ?? [],
+    isBigMatchOrDerby: isHighPressureObserverMatch,
+    isLeadingAtHalfTime: awayGoalsI1 > homeGoalsI1,
+    isHomeMatch: false,
+  });
+
+  const pHomeI2 = clamp(
+    computeIntervalShotProb(
+      true,
+      currentHomeFormation,
+      currentAwayFormation,
+      currentHomeStrategyId,
+      currentAwayStrategyId,
+      homeExecMult,
+      countTeamRedsUpTo(home.id, 70)
+    ) / awayI2CoachMods.defensiveHoldMult,
+    0.07,
+    0.48
   );
-  const pAwayI2 = computeIntervalShotProb(
-    false,
-    currentAwayFormation,
-    currentHomeFormation,
-    currentAwayStrategyId,
-    currentHomeStrategyId,
-    awayExecMult,
-    countTeamRedsUpTo(away.id, 70)
+  const pAwayI2 = clamp(
+    computeIntervalShotProb(
+      false,
+      currentAwayFormation,
+      currentHomeFormation,
+      currentAwayStrategyId,
+      currentHomeStrategyId,
+      awayExecMult,
+      countTeamRedsUpTo(away.id, 70)
+    ) / homeI2CoachMods.defensiveHoldMult,
+    0.07,
+    0.48
   );
   let homeGoalsI2 = 0;
   for (let i = 0; i < homeSotI2; i++) {
@@ -17316,23 +17448,48 @@ export function simulateQuantumMatch(
     i3Events.push(shiftEv);
   }
 
-  const pHomeI3 = computeIntervalShotProb(
-    true,
-    currentHomeFormation,
-    currentAwayFormation,
-    currentHomeStrategyId,
-    currentAwayStrategyId,
-    homeExecMult,
-    countTeamRedsUpTo(home.id, 95)
+  const homeI3CoachMods = computeCoachTraitModifiers({
+    coachTraits: home.coach.traits ?? [],
+    isBigMatchOrDerby: isHighPressureObserverMatch,
+    isLeadingAtHalfTime: homeGoalsAfter70 > awayGoalsAfter70,
+    isHomeMatch: true,
+  });
+  const awayI3CoachMods = computeCoachTraitModifiers({
+    coachTraits: away.coach.traits ?? [],
+    isBigMatchOrDerby: isHighPressureObserverMatch,
+    isLeadingAtHalfTime: awayGoalsAfter70 > homeGoalsAfter70,
+    isHomeMatch: false,
+  });
+
+  const pHomeI3 = clamp(
+    (computeIntervalShotProb(
+      true,
+      currentHomeFormation,
+      currentAwayFormation,
+      currentHomeStrategyId,
+      currentAwayStrategyId,
+      homeExecMult,
+      countTeamRedsUpTo(home.id, 95)
+    ) *
+      homeI3CoachMods.lateGameBoostMult) /
+      awayI3CoachMods.defensiveHoldMult,
+    0.07,
+    0.48
   );
-  const pAwayI3 = computeIntervalShotProb(
-    false,
-    currentAwayFormation,
-    currentHomeFormation,
-    currentAwayStrategyId,
-    currentHomeStrategyId,
-    awayExecMult,
-    countTeamRedsUpTo(away.id, 95)
+  const pAwayI3 = clamp(
+    (computeIntervalShotProb(
+      false,
+      currentAwayFormation,
+      currentHomeFormation,
+      currentAwayStrategyId,
+      currentHomeStrategyId,
+      awayExecMult,
+      countTeamRedsUpTo(away.id, 95)
+    ) *
+      awayI3CoachMods.lateGameBoostMult) /
+      homeI3CoachMods.defensiveHoldMult,
+    0.07,
+    0.48
   );
   let homeGoalsI3 = 0;
   for (let i = 0; i < homeSotI3; i++) {
@@ -18796,14 +18953,16 @@ export function simulateQuantumMatch(
     home.strategy,
     playerStaminaLoss,
     playerStaminaRecovery,
-    pitchAndWeather
+    pitchAndWeather,
+    home.coach.traits ?? []
   );
   computeRealisticSeasonStaminaBalance(
     awaySubFlow.allParticipants,
     away.strategy,
     playerStaminaLoss,
     playerStaminaRecovery,
-    pitchAndWeather
+    pitchAndWeather,
+    away.coach.traits ?? []
   );
 
   // Sync team defensive counts directly with ledger entries (100% consistency)

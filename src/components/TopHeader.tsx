@@ -18,6 +18,7 @@ import {
   Scale,
 } from 'lucide-react';
 import { GameState, SaveSlotSummary } from '../types/game';
+import { getCalendarWeekInfo } from '../engine/footballCalendarEngine';
 import { ClubBadge } from './ClubBadge';
 
 interface TopHeaderProps {
@@ -91,21 +92,34 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   };
 
   const isLiveBroadcastActive = typeof liveBroadcastWeek === 'number';
+  const calendarInfo = state.calendarState
+    ? getCalendarWeekInfo(state.calendarState.currentWeekOfYear)
+    : null;
 
   const stageShort = isLiveBroadcastActive
-    ? `Siaran Langsung · Pekan ${liveBroadcastWeek} / 38`
+    ? `Siaran Langsung · Laga ${liveBroadcastWeek} / 38`
     : state.screen === 'INITIAL_DRAFT'
       ? 'Persiapan'
-      : state.screen === 'OFFSEASON'
-        ? 'Akhir Musim'
-        : `Matchweek ${state.currentWeek} / 38`;
+      : state.screen === 'INAUGURAL_DRAFT_ROOM'
+        ? 'Draft Awal'
+        : state.screen === 'OFFSEASON_DYNASTY_WIZARD'
+          ? 'Pergantian Musim'
+          : state.screen === 'OFFSEASON'
+            ? 'Akhir Musim'
+            : calendarInfo
+              ? `${calendarInfo.displayLabel} • ${state.calendarState?.seasonYear ?? ''}${
+                  calendarInfo.hasLeagueMatch
+                    ? ` · Laga ${calendarInfo.leagueMatchdayNumber ?? state.currentWeek}/38`
+                    : ''
+                }`
+              : `Pekan Laga ${state.currentWeek} / 38`;
 
   const showDashboardHud =
     state.screen === 'DASHBOARD' && Boolean(gamerClub) && !isLiveBroadcastActive;
 
   return (
     <>
-      <header className="safe-top border-b border-slate-800/90 bg-slate-950/95 backdrop-blur-md">
+      <header className="border-b border-slate-800/90 bg-slate-950/95 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-md">
         <div className="mx-auto flex min-h-[56px] max-w-[1200px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
           {/* Left: Club Identity & Compact HUD Metrics */}
           <div className="flex min-w-0 items-center gap-2.5">
@@ -142,9 +156,19 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               </div>
               {gamerClub && (
                 <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400">
-                  <span className="font-mono font-semibold text-slate-300 tabular-nums">
-                    M{state.season} · {stageShort}
+                  <span className="font-mono font-semibold text-slate-200 tabular-nums">
+                    {stageShort}
                   </span>
+                  {showDashboardHud && calendarInfo && (
+                    <span className="rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
+                      {calendarInfo.phaseTitle}
+                    </span>
+                  )}
+                  {showDashboardHud && calendarInfo?.isTransferWindowOpen && (
+                    <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
+                      Bursa Transfer Dibuka
+                    </span>
+                  )}
                   {showDashboardHud && typeof avgMorale === 'number' && (
                     <span
                       title="Rata-rata Moral Skuad"
@@ -165,13 +189,13 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   )}
                   {typeof capSpace === 'number' && (
                     <span
-                      title="Sisa Ruang Gaji di bawah Soft Cap €110,0M"
+                      title="Sisa Ruang Gaji di bawah Batas Gaji Liga (€85M)"
                       className={`inline-flex items-center gap-1 font-mono font-bold tabular-nums ${
                         capSpace > 0 ? 'text-emerald-300' : 'text-amber-300'
                       }`}
                     >
                       <Scale className="h-3 w-3" />
-                      Cap Space: €{capSpace.toFixed(1)}M
+                      Sisa Gaji: €{capSpace.toFixed(1)}M
                     </span>
                   )}
                   {typeof treasuryCash === 'number' && (
@@ -185,7 +209,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   )}
                   {typeof activeRosterCount === 'number' && (
                     <span
-                      title="Slot Skuad Utama / 23 + Slot Akademi Two-Way / 2"
+                      title="Slot Skuad Utama / 23 + Slot Pemain Akademi U-21 / 2"
                       className="inline-flex items-center gap-1 font-mono font-semibold text-slate-200 tabular-nums"
                     >
                       <Users className="h-3 w-3 text-sky-400" />
@@ -254,7 +278,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   Save / Load Karier
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Auto-Save aktif otomatis · 3 Slot Save Manual &amp; Backup JSON
+                  Simpan Otomatis aktif · 3 Slot Simpan &amp; Cadangan Data Karier
                 </p>
               </div>
               <button
@@ -408,7 +432,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
               >
                 <Download className="h-4 w-4 shrink-0 text-emerald-400" />
-                <span>Export Save (.json)</span>
+                <span>Simpan Berkas Karier</span>
               </button>
 
               <button
@@ -417,7 +441,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-amber-500/50 hover:bg-slate-800"
               >
                 <Upload className="h-4 w-4 shrink-0 text-amber-400" />
-                <span>Import Save (.json)</span>
+                <span>Muat Berkas Karier</span>
               </button>
             </div>
 
@@ -426,7 +450,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 {confirmReset ? (
                   <div className="rounded-xl border border-rose-500/40 bg-rose-950/40 p-4 space-y-3">
                     <p className="text-xs text-rose-200">
-                      Yakin ingin memulai karier baru? (Slot save manual tetap tersimpan aman).
+                      Yakin ingin memulai karier baru? (Slot cadangan manual tetap tersimpan aman).
                     </p>
                     <div className="flex gap-2">
                       <button
@@ -456,7 +480,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-950/30"
                   >
                     <RotateCcw className="h-4 w-4 shrink-0" />
-                    <span>Mulai Karier Baru (Reset)</span>
+                    <span>Mulai Karier Baru</span>
                   </button>
                 )}
               </div>

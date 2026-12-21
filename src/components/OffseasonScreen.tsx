@@ -154,13 +154,13 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
           </div>
           <div className="flex flex-wrap gap-2 text-xs font-mono">
             <span className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-1.5 font-bold text-emerald-300">
-              Cap Space {formatEuroM(capReport.availableCapSpace)}
+              Sisa Ruang Gaji {formatEuroM(capReport.availableCapSpace)}
             </span>
             <span className="rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 py-1.5 font-bold text-amber-200">
               Kas {formatEuroM(cbaState.finances.treasuryCash)}
             </span>
             <span className="rounded-lg border border-sky-500/40 bg-sky-500/15 px-3 py-1.5 font-bold text-sky-200">
-              Skuad {capReport.activeRosterCount}/23 (+{capReport.twoWayCount}/2 2W)
+              Skuad {capReport.activeRosterCount}/23 (+{capReport.twoWayCount}/2 U-21)
             </span>
           </div>
         </div>
@@ -270,7 +270,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       <strong className="text-white">{p.name}</strong> (
                       {p.position}, OVR {p.overall}, Usia {p.age}) — Kontrak
                       Habis (Nilai pasar {formatEuroM(fair)}
-                      {p.contract.yearsWithClub >= 2 ? ', Bird Rights' : ''})
+                      {p.contract.yearsWithClub >= 2 ? ', Hak Loyalitas Klub' : ''})
                     </div>
                     <div className="flex gap-2">
                       <button
@@ -555,10 +555,10 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h2 className="text-base font-extrabold text-white">
-                ✍️ Bursa Free Agent Pra-Musim #{offseasonState.newSeasonNumber}
+                Bursa Pemain Bebas Kontrak Pra-Musim #{offseasonState.newSeasonNumber}
               </h2>
               <p className="text-xs text-slate-400">
-                Rekrut menggunakan Cap Space ({formatEuroM(capReport.availableCapSpace)}), MLE ({capReport.canUseTaxpayerMLE ? formatEuroM(cbaState.finances.mleRemaining) : 'Terkunci'}), atau Veteran Min (€0,90M).
+                Rekrut menggunakan Sisa Ruang Gaji ({formatEuroM(capReport.availableCapSpace)}), Slot Pengecualian Gaji ({capReport.canUseTaxpayerMLE ? formatEuroM(cbaState.finances.mleRemaining) : 'Terkunci'}), atau Gaji Minimum Liga (€0,65M).
               </p>
             </div>
             <button
@@ -597,7 +597,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       • POT{' '}
                       <strong className="text-emerald-300">{fa.potential}</strong>{' '}
                       • {formatEuroM(fa.contract.annualSalary)}
-                      {fa.contract.isTwoWay ? ' (Two-Way)' : ''}
+                      {fa.contract.isTwoWay ? ' (Akademi U-21)' : ''}
                     </div>
                   </div>
                   <button

@@ -1716,6 +1716,26 @@ export const MatchdayBroadcastOverlay: React.FC<
       isUserHome ? matchResult.awayEvaluatedXI : matchResult.homeEvaluatedXI
     );
 
+    const userCoachTraits =
+      (userClubObj?.coachId ? coaches?.[userClubObj.coachId]?.traits : undefined) ??
+      [];
+    const userPresidentTraits = userClubObj?.presidentTraits ?? [];
+    const htHomeGoals = liveEntries.filter(
+      (e) =>
+        e.minute <= 45 &&
+        e.eventType === 'GOAL' &&
+        e.teamSide === 'HOME'
+    ).length;
+    const htAwayGoals = liveEntries.filter(
+      (e) =>
+        e.minute <= 45 &&
+        e.eventType === 'GOAL' &&
+        e.teamSide === 'AWAY'
+    ).length;
+    const isLeadingAtHalfTime = isUserHome
+      ? htHomeGoals > htAwayGoals
+      : htAwayGoals > htHomeGoals;
+
     return buildPostMatchMediaPackage({
       userClubName: userClubObj?.name ?? (isUserHome ? homeName : awayName),
       opponentClubName: oppClubObj?.name ?? (isUserHome ? awayName : homeName),
@@ -1735,6 +1755,9 @@ export const MatchdayBroadcastOverlay: React.FC<
       timelineEvents,
       motmName: matchResult.motmPlayerName,
       motmRating: matchResult.motmRating,
+      coachTraits: userCoachTraits,
+      presidentTraits: userPresidentTraits,
+      isLeadingAtHalfTime,
     });
   }, [
     liveEntries,
@@ -1744,6 +1767,9 @@ export const MatchdayBroadcastOverlay: React.FC<
     safeAtmosphere.lastMediaHeadline,
     isUserHome,
     userClubObj?.name,
+    userClubObj?.coachId,
+    userClubObj?.presidentTraits,
+    coaches,
     oppClubObj?.name,
     homeName,
     awayName,

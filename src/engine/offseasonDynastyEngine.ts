@@ -26,6 +26,16 @@ import {
   settleLeagueWideLuxuryTaxPool,
   validateSquadSizeCompliance,
 } from './cbaCapAndDraftEngine';
+import {
+  computeCoachTraitModifiers,
+  computePlayerTraitModifiers,
+  deriveInitialPlayerTraits,
+  deriveInitialPresidentTraits,
+  evaluateDynamicTraitEvolution,
+  type DynamicTrait,
+  type TraitEvolutionEvent,
+} from './dynamicTraitsAndSalaryEngine';
+import type { ClubSeasonTraitTracking } from './seasonEngine';
 
 export type OffseasonPhaseStep =
   | 'FINANCE_AND_AWARDS'
@@ -74,6 +84,7 @@ export interface OffseasonWizardState {
     payrollDeducted: number;
     luxuryTaxPaid: number;
     floorShortfallPaid: number;
+    deadCapCleared?: number;
     closingTreasuryCash: number;
     secondApronPickFrozen: boolean;
   };
@@ -94,10 +105,20 @@ export interface OffseasonWizardState {
   }>;
   freeAgencyWave: 1 | 2 | 3;
   openFreeAgentPool: FreeAgentListing[];
+  traitEvolutionEvents?: TraitEvolutionEvent[];
 }
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function getSectorGroup(pos: TacticalPosition): 'GK' | 'DEF' | 'MID' | 'FWD' {
+  if (pos === 'GK') return 'GK';
+  if (pos === 'CB' || pos === 'LB' || pos === 'RB' || pos === 'LWB' || pos === 'RWB') {
+    return 'DEF';
+  }
+  if (pos === 'CDM' || pos === 'CM' || pos === 'CAM') return 'MID';
+  return 'FWD';
 }
 
 function toLegacyDynastyPlayer(player: DynastyPlayerEntity): DynastyPlayer {
@@ -110,6 +131,7 @@ function toLegacyDynastyPlayer(player: DynastyPlayerEntity): DynastyPlayer {
     potential: player.potential,
     stamina: player.stamina,
     contract: player.contract,
+    traits: player.traits,
   };
 }
 
@@ -213,6 +235,7 @@ export function startOffseasonSettlement(params: {
     payrollDeducted: 0,
     luxuryTaxPaid: 0,
     floorShortfallPaid: 0,
+    deadCapCleared: 0,
     closingTreasuryCash: 0,
     secondApronPickFrozen: false,
   };
@@ -289,6 +312,7 @@ export function startOffseasonSettlement(params: {
         payrollDeducted: cap.totalCapPayroll,
         luxuryTaxPaid: settlement.taxPaid,
         floorShortfallPaid: cap.floorShortfall,
+        deadCapCleared: round2(club.finances.deadCapPenalty ?? 0),
         closingTreasuryCash: closingCash,
         secondApronPickFrozen: isSecondApronFrozen,
       };
@@ -368,26 +392,118 @@ export function startOffseasonSettlement(params: {
       draftHistoryLog: [],
       freeAgencyWave: 1,
       openFreeAgentPool: [],
+      traitEvolutionEvents: [],
     },
   };
 }
 
 /**
- * 2. TAHAP AGING +1 TAHUN, PERKEMBANGAN OVR/POT, KELULUSAN TWO-WAY, & PENSIUN
+ * 2. TAHAP AGING +1 TAHUN, PERKEMBANGAN OVR/POT, KELULUSAN AKADEMI U-21, EVOLUSI SIFAT & PENSIUN
  */
 export function runLeagueAgingAndDevelopmentStep(params: {
   clubs: ClubEntity[];
   userClubId: string;
   wizardState: OffseasonWizardState;
+  seasonTraitTrackingByClubId?: Record<string, ClubSeasonTraitTracking>;
 }): {
   updatedClubs: ClubEntity[];
   updatedWizard: OffseasonWizardState;
 } {
-  const { clubs, userClubId, wizardState } = params;
+  const { clubs, userClubId, wizardState, seasonTraitTrackingByClubId = {} } =
+    params;
   const userLogs: PlayerProgressionReportItem[] = [];
+  let userEvolutionEvents: TraitEvolutionEvent[] = [];
 
-  const updatedClubs = clubs.map((club) => {
-    const devBoost = club.coach.playerDevelopment >= 82 ? 1 : 0;
+  const updatedClubs = clubs.map((club, clubIdx) => {
+    const devBoost = (club.coach?.playerDevelopment ?? 75) >= 82 ? 1 : 0;
+    const coachTraits: DynamicTrait[] = club.coach?.traits ?? [];
+    const coachMod = computeCoachTraitModifiers({
+      coachTraits,
+      isBigMatchOrDerby: false,
+      isLeadingAtHalfTime: false,
+      isHomeMatch: true,
+    });
+    const mentorSectors = new Set(
+      club.roster
+        .filter((p) => (p.traits ?? []).some((t) => t.id === 'SENIOR_MENTOR'))
+        .map((p) => getSectorGroup(p.primaryPosition))
+    );
+
+    const tracking = seasonTraitTrackingByClubId[club.id];
+    const presTraits: DynamicTrait[] =
+      club.presidentTraits && club.presidentTraits.length > 0
+        ? club.presidentTraits
+        : deriveInitialPresidentTraits({
+            clubId: club.id,
+            presidentName: club.presidentName,
+            marketTier: club.marketTier,
+            fanaticism: club.supporterFanaticism,
+          });
+
+    const playerTrackingStats: Record<
+      string,
+      {
+        bigMatchGoals: number;
+        seasonRedCards: number;
+        seasonYellowCards: number;
+        seasonInjuries: number;
+        cleanCardStreakMatches: number;
+        injuryFreeStreakMatches: number;
+        consecutiveStartsWithHighMorale: number;
+      }
+    > = {};
+
+    for (const p of club.roster) {
+      const tracked = tracking?.playerStats?.[p.id];
+      const apps = p.seasonStats?.appearances ?? 0;
+      const goals = p.seasonStats?.goals ?? 0;
+      playerTrackingStats[p.id] = {
+        bigMatchGoals:
+          tracked?.bigMatchGoals ?? (goals >= 14 ? 3 : goals >= 8 ? 2 : 0),
+        seasonRedCards: tracked?.seasonRedCards ?? 0,
+        seasonYellowCards: tracked?.seasonYellowCards ?? p.yellowCardsAccumulated,
+        seasonInjuries: tracked?.seasonInjuries ?? 0,
+        cleanCardStreakMatches:
+          tracked?.cleanCardStreakMatches ??
+          (apps >= 15 && p.yellowCardsAccumulated <= 1 ? 15 : Math.min(10, apps)),
+        injuryFreeStreakMatches:
+          tracked?.injuryFreeStreakMatches ??
+          (apps >= 20 && p.injuryMatchesRemaining === 0 ? 20 : Math.min(15, apps)),
+        consecutiveStartsWithHighMorale:
+          tracked?.consecutiveStartsWithHighMorale ??
+          (apps >= 18 && club.atmosphere.squadMorale >= 70 ? 10 : 0),
+      };
+    }
+
+    const capSnap = evaluateClubCapStatus(
+      toLegacyRoster(club.roster),
+      club.finances
+    );
+    const evolutionRes = evaluateDynamicTraitEvolution({
+      seasonYear: wizardState.completedSeasonYear,
+      club,
+      presidentTraits: presTraits,
+      coachTraits,
+      playerTrackingStats,
+      coachTrackingStats: tracking?.coachStats ?? {
+        winsVsEliteClubs: clubIdx < 5 ? 3 : 1,
+        calmPressResponsesStreak: club.atmosphere.boardConfidence >= 72 ? 5 : 2,
+        aggressivePressResponsesCount: 0,
+      },
+      presidentTrackingStats: tracking?.presidentStats ?? {
+        consecutiveProfitableCompliantSeasons:
+          capSnap.totalCapPayroll <= CBA_CONSTANTS.LUXURY_TAX_LINE &&
+          club.finances.treasuryCash >= 20
+            ? 2
+            : 0,
+        seasonsAboveBoardTarget: club.atmosphere.boardConfidence >= 78 ? 2 : 0,
+      },
+    });
+
+    if (club.id === userClubId) {
+      userEvolutionEvents = evolutionRes.evolutionEvents;
+    }
+
     const nextRoster: DynastyPlayerEntity[] = [];
 
     for (const player of club.roster) {
@@ -411,15 +527,39 @@ export function runLeagueAgingAndDevelopmentStep(params: {
         continue;
       }
 
+      const evolvedTraits =
+        evolutionRes.updatedPlayerTraitsMap[player.id] ?? player.traits ?? [];
+      const playerTraitMod = computePlayerTraitModifiers({
+        playerTraits: evolvedTraits,
+        currentStamina: player.stamina,
+        isBigMatchOrDerby: false,
+      });
+      const mentorBonus =
+        player.age <= 21 &&
+        mentorSectors.has(getSectorGroup(player.primaryPosition))
+          ? 1.15
+          : 1.0;
+
       let ovrDelta = 0;
       let statusTag: PlayerProgressionReportItem['statusTag'] = 'STABIL';
 
       if (nextAge <= 23 && oldOvr < player.potential) {
         const gap = player.potential - oldOvr;
-        ovrDelta = Math.min(gap, Math.max(1, Math.ceil(gap * 0.26) + devBoost));
+        const youthCoachFactor = nextAge <= 21 ? coachMod.youthGrowthMult : 1.0;
+        const growthRate =
+          0.26 *
+          youthCoachFactor *
+          playerTraitMod.trainingGrowthMult *
+          mentorBonus;
+        ovrDelta = Math.min(
+          gap,
+          Math.max(1, Math.ceil(gap * growthRate) + devBoost)
+        );
         statusTag = ovrDelta >= 3 ? 'NAIK_PESAT' : 'BERKEMBANG';
       } else if (nextAge <= 25 && oldOvr < player.potential) {
-        ovrDelta = 1;
+        const gap = player.potential - oldOvr;
+        ovrDelta =
+          playerTraitMod.trainingGrowthMult > 1.1 && gap >= 2 ? 2 : 1;
         statusTag = 'BERKEMBANG';
       } else if (nextAge >= 31) {
         ovrDelta = nextAge >= 34 ? -2 : -1;
@@ -479,7 +619,7 @@ export function runLeagueAgingAndDevelopmentStep(params: {
         Math.min(98, Math.max(oldOvr + ovrDelta, recomputedOvr))
       );
 
-      // Pemain Akademi Two-Way yang berusia >= 22 otomatis lulus menjadi kontrak standar habis masa berlaku
+      // Pemain Akademi U-21 yang berusia >= 22 otomatis lulus menjadi kontrak standar habis masa berlaku
       const graduatedFromTwoWay = player.contract.isTwoWay && nextAge >= 22;
       if (graduatedFromTwoWay) {
         statusTag = 'LULUS_ACADEMY';
@@ -507,6 +647,7 @@ export function runLeagueAgingAndDevelopmentStep(params: {
         injuryMatchesRemaining: 0,
         yellowCardsAccumulated: 0,
         suspendedMatchesRemaining: 0,
+        traits: evolvedTraits,
         seasonStats: {
           appearances: 0,
           goals: 0,
@@ -526,9 +667,64 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       });
     }
 
+    const nextReserveRoster = (club.reserveAcademyRoster ?? []).map(
+      (resPlayer, idx) => {
+        const nextResAge = resPlayer.age + 1;
+        if (nextResAge > 24) {
+          // Lulus usia cadangan -> ganti prospek akademi U-17 baru agar kedalaman tetap 18 pemain
+          const freshPot = Math.max(76, Math.min(88, resPlayer.potential));
+          const freshOvr = Math.max(60, Math.min(66, resPlayer.overall - 4));
+          return {
+            ...resPlayer,
+            name: `Akademi ${club.shortName} #${idx + 1}`,
+            age: 17,
+            overall: freshOvr,
+            potential: freshPot,
+            stamina: 96,
+            contract: {
+              ...resPlayer.contract,
+              annualSalary: 0.35,
+              yearsRemaining: 3,
+              contractType: 'TWO_WAY' as const,
+              yearsWithClub: 1,
+              hasTeamOption: true,
+              isTwoWay: true,
+            },
+          };
+        }
+        const canGrow = resPlayer.overall < resPlayer.potential;
+        const delta = canGrow
+          ? Math.min(
+              resPlayer.potential - resPlayer.overall,
+              1 + devBoost + (resPlayer.potential - resPlayer.overall >= 12 ? 1 : 0)
+            )
+          : 0;
+        return {
+          ...resPlayer,
+          age: nextResAge,
+          overall: Math.min(resPlayer.potential, resPlayer.overall + delta),
+          stamina: 96,
+          contract: {
+            ...resPlayer.contract,
+            yearsWithClub: resPlayer.contract.yearsWithClub + 1,
+            isTwoWay: nextResAge <= 21,
+          },
+        };
+      }
+    );
+
     return {
       ...club,
+      presidentTraits: evolutionRes.updatedPresidentTraits,
+      coach: club.coach
+        ? {
+            ...club.coach,
+            traits: evolutionRes.updatedCoachTraits,
+          }
+        : null,
       roster: nextRoster,
+      reserveAcademyRoster:
+        nextReserveRoster.length > 0 ? nextReserveRoster : club.reserveAcademyRoster,
     };
   });
 
@@ -538,6 +734,7 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       ...wizardState,
       currentStep: 'AGING_AND_DEVELOPMENT',
       userProgressionLogs: userLogs,
+      traitEvolutionEvents: userEvolutionEvents,
     },
   };
 }
@@ -750,6 +947,17 @@ export function advanceDraftUntilUserPick(params: {
               averageRating: 6.5,
             },
             contract: draftedPlayer.contract,
+            traits:
+              draftedPlayer.traits ??
+              deriveInitialPlayerTraits({
+                id: draftedPlayer.id,
+                name: draftedPlayer.name,
+                age: draftedPlayer.age,
+                overall: chosen.overall,
+                potential: chosen.potential,
+                primaryPosition: chosen.position,
+                yearsWithClub: 0,
+              }),
           };
 
           clubsCopy[aiClubIndex] = {
@@ -876,6 +1084,17 @@ export function finalizePreseasonAuditForNewSeason(params: {
           hasTeamOption: false,
           isTwoWay: false,
         },
+        traits:
+          picked.traits ??
+          deriveInitialPlayerTraits({
+            id: picked.id,
+            name: picked.name,
+            age: picked.age,
+            overall: picked.overall,
+            potential: picked.potential,
+            primaryPosition: 'GK',
+            yearsWithClub: 0,
+          }),
       });
     }
 
@@ -921,6 +1140,17 @@ export function finalizePreseasonAuditForNewSeason(params: {
           hasTeamOption: false,
           isTwoWay: false,
         },
+        traits:
+          picked.traits ??
+          deriveInitialPlayerTraits({
+            id: picked.id,
+            name: picked.name,
+            age: picked.age,
+            overall: picked.overall,
+            potential: picked.potential,
+            primaryPosition: picked.position,
+            yearsWithClub: 0,
+          }),
       });
     }
 

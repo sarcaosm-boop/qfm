@@ -16,7 +16,9 @@ import {
   enrichCoachBaselineFields,
   enrichPlayerBaselineFields,
   initializeLeagueRosterContracts,
+  resolveClubIdentityProfile,
 } from '../engine/cbaCapAndDraftEngine';
+import { deriveInitialPresidentTraits } from '../engine/dynamicTraitsAndSalaryEngine';
 
 import clubsPart1Raw from './clubsPart1.json';
 import clubsPart2Raw from './clubsPart2.json';
@@ -269,6 +271,7 @@ function normalizePlayer(
         0
     ),
     contract: raw.contract ? { ...raw.contract } : undefined,
+    traits: Array.isArray(raw.traits) ? raw.traits.map((t: any) => ({ ...t })) : undefined,
     seasonApps: Number(raw.seasonApps ?? 0),
     seasonAppearances: Number(raw.seasonAppearances ?? raw.seasonApps ?? 0),
     seasonMinutes: Number(raw.seasonMinutes ?? 0),
@@ -357,6 +360,7 @@ function normalizeCoach(raw: any): Coach {
       raw.tacticUsageCount && typeof raw.tacticUsageCount === 'object'
         ? { ...raw.tacticUsageCount }
         : undefined,
+    traits: Array.isArray(raw.traits) ? raw.traits.map((t: any) => ({ ...t })) : undefined,
   };
   return enrichCoachBaselineFields(baseCoach);
 }
@@ -472,6 +476,14 @@ export function createInitialGameDatabase(): GameDatabase {
       players
     );
 
+    const identity = resolveClubIdentityProfile(clubId, clubName);
+    const philosophy = getClubPhilosophyProfile(clubId, clubName);
+    const preferredFormations =
+      Array.isArray(philosophy.preferredFormations) &&
+      philosophy.preferredFormations.length > 0
+        ? philosophy.preferredFormations.slice(0, 3)
+        : identity.preferredFormations;
+
     clubs[clubId] = {
       id: clubId,
       name: clubName,
@@ -493,7 +505,11 @@ export function createInitialGameDatabase(): GameDatabase {
       bench,
       stats: { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0 },
       trophyCabinet: [],
-      clubDNA: getClubPhilosophyProfile(clubId, clubName),
+      presidentName: identity.presidentName,
+      stadiumName: identity.stadiumName,
+      stadiumCapacity: identity.stadiumCapacity,
+      preferredFormations,
+      clubDNA: philosophy,
       supporterFanaticism: getClubSupporterProfile(clubId, clubName).fanaticismIndex,
       atmosphere: ensureClubAtmosphereState(undefined),
     };
@@ -506,8 +522,26 @@ export function createInitialGameDatabase(): GameDatabase {
     seasonYear: 1,
   });
 
+  // Lengkapi sifat dinamis awal Presiden Klub setelah marketTier terhitung
+  const clubsWithTraits: Record<string, ClubState> = {};
+  for (const [cid, c] of Object.entries(initializedLeague.clubs)) {
+    const presName = c.presidentName ?? 'Presiden Klub';
+    clubsWithTraits[cid] = {
+      ...c,
+      presidentTraits:
+        Array.isArray(c.presidentTraits) && c.presidentTraits.length > 0
+          ? c.presidentTraits
+          : deriveInitialPresidentTraits({
+              clubId: c.id,
+              presidentName: presName,
+              marketTier: c.marketTier ?? 'MID_TABLE',
+              fanaticism: c.supporterFanaticism ?? 75,
+            }),
+    };
+  }
+
   return {
-    clubs: initializedLeague.clubs,
+    clubs: clubsWithTraits,
     players: initializedLeague.players,
     coaches,
     formations,

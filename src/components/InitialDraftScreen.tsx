@@ -879,7 +879,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                   </h2>
                   <p className="mx-auto mt-2 max-w-md text-sm text-slate-400 leading-relaxed">
                     Seluruh persiapan pra-musim selesai. Anda memulai Musim 1 dengan
-                    sistem <strong className="text-emerald-300">Salary Cap (€110M)</strong> dan kas awal klub.
+                    sistem <strong className="text-emerald-300">Batas Gaji Liga (€85M)</strong> dan kas awal klub.
                   </p>
                   <div className="mt-7 hidden justify-center sm:flex">
                     <PrimaryCtaButton

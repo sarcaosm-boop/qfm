@@ -25,6 +25,12 @@ import type {
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
 import type { ClubEntity, DynastyPlayerEntity } from './dynasty';
 import type { OffseasonWizardState } from '../engine/offseasonDynastyEngine';
+import type {
+  CareerStartMode,
+  InauguralDraftSession,
+} from '../engine/inauguralDraftEngine';
+import type { TraitEvolutionEvent } from '../engine/dynamicTraitsAndSalaryEngine';
+import type { SeasonCalendarState } from '../engine/footballCalendarEngine';
 
 export type {
   TacticalPosition,
@@ -58,20 +64,16 @@ export interface PlayerEntity extends Player {
 export type GameScreen =
   | 'SETUP'
   | 'INITIAL_DRAFT'
+  | 'INAUGURAL_DRAFT_ROOM'
   | 'DASHBOARD'
   | 'OFFSEASON'
   | 'OFFSEASON_DYNASTY_WIZARD';
 export type DashboardTab =
-  | 'LINEUP'
-  | 'TACTICS'
+  | 'HOME'
   | 'SQUAD'
-  | 'MANAJEMEN_SKUAD'
-  | 'STADIUM'
-  | 'SCHEDULE'
+  | 'MATCH'
   | 'STANDINGS'
-  | 'REPORTS'
-  | 'AWARDS'
-  | 'SETTINGS';
+  | 'OFFICE';
 export type OffseasonStage = 'AWARDS_REPORT' | 'REGEN_DRAFT' | 'TRANSFER_MARKET';
 
 export type PreSeasonStage = 1 | 2 | 3 | 4 | 5;
@@ -181,4 +183,8 @@ export interface GameState {
   offseasonDynastyWizard?: OffseasonWizardState | null;
   offseasonDynastyClubs?: ClubEntity[];
   offseasonLeagueExpiredFA?: DynastyPlayerEntity[];
+  careerStartMode?: CareerStartMode;
+  inauguralDraftSession?: InauguralDraftSession | null;
+  lastTraitEvolutionEvents?: TraitEvolutionEvent[];
+  calendarState?: SeasonCalendarState;
 }

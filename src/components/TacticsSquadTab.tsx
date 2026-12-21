@@ -45,6 +45,8 @@ import { getPositionFitMultiplier } from '../types/dynasty';
 import { getPositionGroupColor } from '../utils/clubVisuals';
 import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
+import { TraitBadgeList } from './TraitBadgeList';
+import { deriveInitialCoachTraits } from '../engine/dynamicTraitsAndSalaryEngine';
 
 interface TacticsSquadTabProps {
   gamerClub: ClubState;
@@ -403,7 +405,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           if (!twCheck.eligible) {
             const msg =
               twCheck.reason ??
-              `${playerEnteringXI.name} tidak memenuhi syarat panggilan Two-Way.`;
+              `${playerEnteringXI.name} tidak memenuhi syarat panggilan Pemain Akademi U-21.`;
             setBlockedSwapNotice(msg);
             onBlockedSwapWarning?.(msg);
             setSwapSource(null);
@@ -440,7 +442,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           if (!twCheck.eligible) {
             const msg =
               twCheck.reason ??
-              `${playerEnteringMatchdayBench.name} tidak memenuhi syarat panggilan Two-Way.`;
+              `${playerEnteringMatchdayBench.name} tidak memenuhi syarat panggilan Pemain Akademi U-21.`;
             setBlockedSwapNotice(msg);
             onBlockedSwapWarning?.(msg);
             setSwapSource(null);
@@ -822,22 +824,37 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       {showTacticsPanel && (
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex flex-wrap items-center gap-2.5">
-            <span className="text-xs text-slate-400">Pelatih:</span>
-            <span className="font-display text-sm font-bold text-slate-100">
-              {coach.name}
-            </span>
-            <span
-              className={`rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${coachHarmony.cls}`}
-            >
-              {coachHarmony.label}
-            </span>
-            {unavailableStartersCount > 0 && (
-              <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-300">
-                <AlertTriangle className="h-3.5 w-3.5" />
-                {unavailableStartersCount} Starter Absen
+          <div className="space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <span className="text-xs text-slate-400">Pelatih:</span>
+              <span className="font-display text-sm font-bold text-slate-100">
+                {coach.name}
               </span>
-            )}
+              <span
+                className={`rounded-md border px-2.5 py-0.5 text-[11px] font-semibold ${coachHarmony.cls}`}
+              >
+                {coachHarmony.label}
+              </span>
+              {unavailableStartersCount > 0 && (
+                <span className="inline-flex items-center gap-1 text-xs font-medium text-rose-300">
+                  <AlertTriangle className="h-3.5 w-3.5" />
+                  {unavailableStartersCount} Starter Absen
+                </span>
+              )}
+            </div>
+            <TraitBadgeList
+              traits={
+                coach.traits && coach.traits.length > 0
+                  ? coach.traits
+                  : deriveInitialCoachTraits({
+                      coachId: coach.id,
+                      name: coach.name,
+                      tacticalRating: coach.rating,
+                      preferredPhilosophy: coach.preferredPhilosophy,
+                    })
+              }
+              variant="compact"
+            />
           </div>
 
           <button
@@ -1673,7 +1690,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               Kiper Murni (GK): {squadCompliance.pureGkCount}/{CBA_CONSTANTS.MIN_PURE_GK} min
             </span>
             <span className="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-200">
-              Akademi Two-Way U-21: {squadCompliance.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX}
+              Pemain Akademi U-21 (Maks. 12 Laga): {squadCompliance.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX}
             </span>
           </div>
           {!squadCompliance.isCompliant && squadCompliance.errors[0] && (
@@ -2653,7 +2670,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-100">
-                  3. Pemain Rotasi &amp; Akademi ({reserveBenchPlayers.length + reserveIdPlayers.length} Reserves · {twoWayPlayers.length}/{CBA_CONSTANTS.TWO_WAY_MAX} Two-Way)
+                  3. Pemain Cadangan &amp; Akademi ({reserveBenchPlayers.length + reserveIdPlayers.length} Skuad · {twoWayPlayers.length}/{CBA_CONSTANTS.TWO_WAY_MAX} Akademi U-21)
                 </h2>
                 <p className="text-[11px] text-slate-400">
                   Pemain di luar 18 pemain hari laga mendapat bonus pemulihan stamina ekstra.
@@ -2868,17 +2885,17 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <div className="space-y-2 border-t border-slate-800/80 pt-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                  Akademi Two-Way U-21 ({twoWayPlayers.length}/
+                  Pemain Akademi U-21 (Maks. 12 Laga) ({twoWayPlayers.length}/
                   {CBA_CONSTANTS.TWO_WAY_MAX})
                 </span>
                 <span className="text-[10px] text-slate-400">
-                  €0,45M (Bebas Cap) · Maks 12 laga/musim
+                  €0,35M · Maks. 12 laga/musim
                 </span>
               </div>
 
               {twoWayPlayers.length === 0 ? (
                 <p className="rounded-xl border border-slate-800/70 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-500">
-                  Tidak ada pemain kontrak Two-Way U-21 aktif. Rekrut talenta muda di tab Manajemen Skuad.
+                  Belum ada Pemain Akademi U-21 aktif. Rekrut talenta muda di tab Kantor Klub → Bursa Pemain.
                 </p>
               ) : (
                 <div className="space-y-2">

@@ -17,6 +17,10 @@ import {
   type SquadCompliancePlayerInput,
   type SquadSizeComplianceReport,
 } from './cbaCapAndDraftEngine';
+import {
+  computeCoachTraitModifiers,
+  type DynamicTrait,
+} from './dynamicTraitsAndSalaryEngine';
 
 export type GameLifecyclePhase =
   | 'PERSIAPAN_LINEUP'
@@ -120,8 +124,8 @@ export function ensureClubAtmosphereState(
  *  - Kepatuhan skuad CBA (18–23 utama, maks 2 Two-Way, min 2 GK murni)
  *  - Kelengkapan 11 pemain inti + maks 7 cadangan hari laga tanpa duplikasi
  *  - Larangan pemain cedera/skorsing & non-GK di slot GK jika kiper tersedia
- *  - Batas 12 panggilan liga untuk pemain Two-Way U-21
- *  - Batas Hard-Cap First Apron (€148.0M) jika aktif
+ *  - Batas 12 panggilan liga untuk pemain Akademi U-21
+ *  - Batas keras pengeluaran pertama (€112.0M) jika aktif
  * 4 Tactical Advisories:
  *  - Stamina kritis (< 42%)
  *  - Luar posisi (kecocokan posisi < 0.90)
@@ -190,7 +194,7 @@ export function validateLineupReadiness(params: {
     capStatus.totalCapPayroll > CBA_CONSTANTS.FIRST_APRON
   ) {
     hardBlockers.push(
-      `Total gaji klub (€${capStatus.totalCapPayroll}M) melewati batas keras First Apron (€148,0M). Sesuaikan skuad di Front Office sebelum bertanding.`
+      `Total gaji klub (€${capStatus.totalCapPayroll}M) melewati batas keras pengeluaran pertama (€${CBA_CONSTANTS.FIRST_APRON.toFixed(1)}M). Sesuaikan skuad di Manajemen Klub sebelum bertanding.`
     );
   }
 
@@ -267,7 +271,7 @@ export function validateLineupReadiness(params: {
       const usedCallUps = player.contract.twoWayCallUpsUsed ?? 0;
       if (usedCallUps >= TWO_WAY_RULES.MAX_MATCHDAY_CALLUPS_PER_SEASON) {
         hardBlockers.push(
-          `${player.name} (Two-Way U-21) telah menghabiskan kuota 12 laga musim ini. Promosikan ke Skuad Utama untuk memainkannya lagi.`
+          `${player.name} (Akademi U-21) telah menghabiskan kuota 12 laga musim ini. Promosikan ke Skuad Utama untuk memainkannya lagi.`
         );
       }
     }
@@ -347,7 +351,7 @@ export function validateLineupReadiness(params: {
       const usedCallUps = benchPlayer.contract.twoWayCallUpsUsed ?? 0;
       if (usedCallUps >= TWO_WAY_RULES.MAX_MATCHDAY_CALLUPS_PER_SEASON) {
         hardBlockers.push(
-          `Pemain cadangan ${benchPlayer.name} (Two-Way) sudah mencapai batas 12 panggilan laga musim ini.`
+          `Pemain cadangan ${benchPlayer.name} (Akademi U-21) sudah mencapai batas 12 panggilan laga musim ini.`
         );
       }
     }
@@ -559,6 +563,9 @@ export function buildPostMatchMediaPackage(params: {
   }>;
   motmName?: string;
   motmRating?: number;
+  coachTraits?: DynamicTrait[];
+  presidentTraits?: DynamicTrait[];
+  isLeadingAtHalfTime?: boolean;
 }): PostMatchMediaPackage {
   const {
     userClubName,
@@ -575,6 +582,9 @@ export function buildPostMatchMediaPackage(params: {
     timelineEvents,
     motmName = 'Pemain Terbaik Laga',
     motmRating = 8.1,
+    coachTraits = [],
+    presidentTraits = [],
+    isLeadingAtHalfTime = false,
   } = params;
 
   const userSide = isUserHome ? 'HOME' : 'AWAY';
@@ -583,15 +593,37 @@ export function buildPostMatchMediaPackage(params: {
   const goalDiff = userGoals - opponentGoals;
   const motmBadgeText = `Pemain Terbaik: ${motmName} (${motmRating.toFixed(1)})`;
 
-  // Tekanan finansial direksi apabila beban gaji melewati €135M namun tim gagal menang
+  const coachTraitMod = computeCoachTraitModifiers({
+    coachTraits,
+    isBigMatchOrDerby: Boolean(isDerby || isGiantKilling),
+    isLeadingAtHalfTime,
+    isHomeMatch: isUserHome,
+  });
+  const impatientOwnerPenalty =
+    !isWin && presidentTraits.some((t) => t.id === 'IMPATIENT_OWNER') ? -2 : 0;
+
+  // Tekanan finansial direksi apabila beban gaji melewati ambang pajak gaji (€100M) namun tim gagal menang
   const luxuryTaxBoardPenalty =
-    !isWin && typeof totalCapPayroll === 'number' && totalCapPayroll > 135
+    !isWin &&
+    typeof totalCapPayroll === 'number' &&
+    totalCapPayroll > CBA_CONSTANTS.LUXURY_TAX_LINE
       ? -2
       : 0;
+  const traitBoardDelta =
+    coachTraitMod.postMatchBoardExtraDelta + impatientOwnerPenalty;
+  const traitSupporterDelta = coachTraitMod.postMatchSupporterExtraDelta;
+  const coachPressNote =
+    coachTraitMod.mediaPressToneHint === 'VOLATILE_CONTROVERSY'
+      ? ' Sikap meledak-ledak pelatih di tepi lapangan ikut menjadi sorotan media.'
+      : coachTraitMod.mediaPressToneHint === 'TACTICAL_PRAISE'
+        ? ' Kecerdikan taktik pelatih pada laga besar menuai pujian analis.'
+        : coachTraitMod.mediaPressToneHint === 'CALM_SHIELD' && !isWin
+          ? ' Pelatih tampak tenang melindungi ruang ganti dari tekanan publik.'
+          : '';
   const budgetNote =
-    luxuryTaxBoardPenalty < 0
+    (luxuryTaxBoardPenalty < 0
       ? ` Beban gaji skuad yang tinggi (€${totalCapPayroll!.toFixed(1)}M) ikut memicu sorotan direksi.`
-      : '';
+      : '') + coachPressNote;
 
   // Cari kejadian krusial dari timeline resmi
   const userRedCards = timelineEvents.filter(
@@ -618,8 +650,8 @@ export function buildPostMatchMediaPackage(params: {
       motmSummary: `${motmName} tampil gemilang dengan rating ${motmRating.toFixed(1)}.`,
       journalistQuestion: `Banyak pengamat memprediksi ${opponentClubName} akan menang mudah hari ini. Apa kunci keberhasilan tim Anda mematahkan prediksi tersebut?`,
       baseMoraleDelta: 9,
-      baseBoardDelta: 8 + luxuryTaxBoardPenalty,
-      baseSupporterDelta: 8,
+      baseBoardDelta: 8 + luxuryTaxBoardPenalty + traitBoardDelta,
+      baseSupporterDelta: 8 + traitSupporterDelta,
       options: [
         makePressOption({
           id: 'TEGAS',
@@ -671,8 +703,8 @@ export function buildPostMatchMediaPackage(params: {
       motmSummary: `${motmName} menjadi sorotan utama laga derbi (Rating ${motmRating.toFixed(1)}).`,
       journalistQuestion: `Laga derbi selalu menguras emosi suporter dan pemain. Bagaimana Anda menilai mentalitas skuad Anda hari ini?`,
       baseMoraleDelta: isWin ? 8 : isDraw ? 1 : -7,
-      baseBoardDelta: (isWin ? 7 : isDraw ? 0 : -6) + luxuryTaxBoardPenalty,
-      baseSupporterDelta: isWin ? 9 : isDraw ? 1 : -7,
+      baseBoardDelta: (isWin ? 7 : isDraw ? 0 : -6) + luxuryTaxBoardPenalty + traitBoardDelta,
+      baseSupporterDelta: (isWin ? 9 : isDraw ? 1 : -7) + traitSupporterDelta,
       options: [
         makePressOption({
           id: 'TEGAS',
@@ -727,8 +759,8 @@ export function buildPostMatchMediaPackage(params: {
       motmSummary: `${motmName} mencatat rating ${motmRating.toFixed(1)} di tengah laga penuh tensi.`,
       journalistQuestion: `Kartu merah yang diterima ${offenderName} pada menit ${redMinute}' menjadi titik balik pertandingan. Bagaimana sikap Anda terhadap insiden tersebut?`,
       baseMoraleDelta: isWin ? 6 : -6,
-      baseBoardDelta: (isWin ? 4 : -5) + luxuryTaxBoardPenalty,
-      baseSupporterDelta: isWin ? 6 : -4,
+      baseBoardDelta: (isWin ? 4 : -5) + luxuryTaxBoardPenalty + traitBoardDelta,
+      baseSupporterDelta: (isWin ? 6 : -4) + traitSupporterDelta,
       options: [
         makePressOption({
           id: 'TEGAS',
@@ -781,8 +813,8 @@ export function buildPostMatchMediaPackage(params: {
       motmSummary: `${motmName} memimpin performa tim dengan rating ${motmRating.toFixed(1)}.`,
       journalistQuestion: `Gol krusial ${heroName} pada menit ${lateMinute}' menegaskan determinasi tinggi tim Anda. Apakah ini bagian dari skema kebugaran dan taktik Anda?`,
       baseMoraleDelta: isWin ? 7 : 3,
-      baseBoardDelta: (isWin ? 5 : 2) + luxuryTaxBoardPenalty,
-      baseSupporterDelta: isWin ? 7 : 4,
+      baseBoardDelta: (isWin ? 5 : 2) + luxuryTaxBoardPenalty + traitBoardDelta,
+      baseSupporterDelta: (isWin ? 7 : 4) + traitSupporterDelta,
       options: [
         makePressOption({
           id: 'TEGAS',
@@ -824,14 +856,14 @@ export function buildPostMatchMediaPackage(params: {
   if (isWin && goalDiff >= 3) {
     return {
       headline: `Pesta Gol ${userClubName}! ${motmName} Bersinar Saat Bantai ${opponentClubName} ${userGoals}-${opponentGoals}`,
-      subheadline: `Dominasi penuh ${userClubName} dengan pendekatan ${userPhilosophy} tidak memberi ruang bernapas bagi lawan.`,
+      subheadline: `Dominasi penuh ${userClubName} dengan pendekatan ${userPhilosophy} tidak memberi ruang bernapas bagi lawan.${coachPressNote}`,
       category: 'SOROTAN_BINTANG',
       motmBadgeText,
       motmSummary: `${motmName} tampil luar biasa dan meraih rating ${motmRating.toFixed(1)}.`,
       journalistQuestion: `${motmName} tampil sangat dominan dalam kemenangan telak hari ini. Seberapa besar perannya dalam skema ${userPhilosophy} Anda?`,
       baseMoraleDelta: 7,
-      baseBoardDelta: 6,
-      baseSupporterDelta: 7,
+      baseBoardDelta: 6 + traitBoardDelta,
+      baseSupporterDelta: 7 + traitSupporterDelta,
       options: [
         makePressOption({
           id: 'TEGAS',
@@ -906,8 +938,8 @@ export function buildPostMatchMediaPackage(params: {
     motmSummary: `${motmName} meraih predikat Pemain Terbaik dengan rating ${motmRating.toFixed(1)}.`,
     journalistQuestion: `Bagaimana evaluasi Anda terhadap penerapan taktik ${userPhilosophy} dalam pertandingan melawan ${opponentClubName} tadi?`,
     baseMoraleDelta: isWin ? 5 : isDraw ? 0 : -4,
-    baseBoardDelta: (isWin ? 4 : isDraw ? 0 : -3) + luxuryTaxBoardPenalty,
-    baseSupporterDelta: isWin ? 5 : isDraw ? 0 : -3,
+    baseBoardDelta: (isWin ? 4 : isDraw ? 0 : -3) + luxuryTaxBoardPenalty + traitBoardDelta,
+    baseSupporterDelta: (isWin ? 5 : isDraw ? 0 : -3) + traitSupporterDelta,
     options: [
       makePressOption({
         id: 'TEGAS',

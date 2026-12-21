@@ -10,13 +10,31 @@ import {
   createDefaultDraftPicks,
   enrichCoachBaselineFields,
   enrichPlayerBaselineFields,
+  estimateFairMarketSalary,
+  resolveClubIdentityProfile,
   resolveClubMarketTier,
 } from '../engine/cbaCapAndDraftEngine';
 import {
   ensureClubAtmosphereState,
   type ClubAtmosphereState,
 } from '../engine/narrativeAdapter';
+import {
+  loadCareerStateOffline,
+  saveCareerStateOffline,
+} from '../engine/offlineSaveStorage';
+import {
+  computePositionAwareOverall,
+  type ClubEntity,
+  type DynastyPlayerEntity,
+  type TacticalPosition,
+} from '../types/dynasty';
 import type { Player } from '../engine/quantumEngine';
+import {
+  deriveInitialCoachTraits,
+  deriveInitialPlayerTraits,
+  deriveInitialPresidentTraits,
+  type DynamicTrait,
+} from '../engine/dynamicTraitsAndSalaryEngine';
 
 interface CapacitorGlobal {
   isNativePlatform?: () => boolean;
@@ -922,6 +940,24 @@ export function normalizeDynastyClubData<T>(
   ) {
     clubCopy.supporterFanaticism = 78;
   }
+  if (!Array.isArray(clubCopy.presidentTraits)) {
+    const presIdentity = resolveClubIdentityProfile(clubId, clubName);
+    const presName =
+      typeof clubCopy.presidentName === 'string' && clubCopy.presidentName
+        ? clubCopy.presidentName
+        : presIdentity.presidentName;
+    clubCopy.presidentName = presName;
+    clubCopy.presidentTraits = deriveInitialPresidentTraits({
+      clubId,
+      presidentName: presName,
+      marketTier: clubCopy.marketTier as
+        | 'ELITE'
+        | 'CONTENDER'
+        | 'MID_TABLE'
+        | 'CHALLENGER',
+      fanaticism: Number(clubCopy.supporterFanaticism ?? 78),
+    });
+  }
 
   // Normalisasi coach tertanam bila ada (model ClubEntity)
   if (isPlainRecord(clubCopy.coach)) {
@@ -1293,3 +1329,491 @@ export const offlineSaveStorage = {
     }
   },
 };
+
+// ============================================================================
+// LEGACY SAVE MIGRATOR & UNIFIED ANDROID/WEB LIFECYCLE GUARD
+// ============================================================================
+
+const LEGACY_STORAGE_KEYS = [
+  'qfm_save_v1',
+  'qfm_career_save',
+  'quantum_football_manager_save',
+  'football_manager_offline_save',
+];
+
+const ALL_TACTICAL_POSITIONS: TacticalPosition[] = [
+  'GK',
+  'CB',
+  'LB',
+  'RB',
+  'LWB',
+  'RWB',
+  'CDM',
+  'CM',
+  'CAM',
+  'LW',
+  'RW',
+  'CF',
+  'ST',
+];
+
+/**
+ * 1. SANITASI & MIGRASI OBJEK PEMAIN LAMA KE SKEMA DYNASTY CBA
+ */
+function migrateLegacyPlayer(
+  raw: Record<string, unknown>,
+  fallbackIndex: number
+): DynastyPlayerEntity {
+  const rawPos = String(
+    raw.primaryPosition || raw.primaryPos || raw.position || 'CM'
+  ).toUpperCase();
+  const primaryPosition: TacticalPosition = ALL_TACTICAL_POSITIONS.includes(
+    rawPos as TacticalPosition
+  )
+    ? (rawPos as TacticalPosition)
+    : 'CM';
+
+  const baseOvr = Math.max(
+    52,
+    Math.min(95, Number(raw.overall ?? raw.ovr ?? raw.baseOvr ?? 70) || 70)
+  );
+  const age = Math.max(17, Math.min(39, Number(raw.age ?? 24) || 24));
+
+  const rawAttrs = (raw.attributes as Record<string, number> | undefined) ?? {};
+  const attributes = {
+    pace: Number(rawAttrs.pace ?? raw.pace ?? baseOvr),
+    shooting: Number(rawAttrs.shooting ?? raw.shooting ?? baseOvr),
+    passing: Number(rawAttrs.passing ?? raw.passing ?? baseOvr),
+    dribbling: Number(rawAttrs.dribbling ?? raw.dribbling ?? baseOvr),
+    defending: Number(rawAttrs.defending ?? raw.defending ?? baseOvr),
+    physical: Number(rawAttrs.physical ?? raw.physical ?? baseOvr),
+    vision: Number(rawAttrs.vision ?? raw.vision ?? baseOvr),
+    heading: Number(rawAttrs.heading ?? raw.heading ?? baseOvr),
+    goalkeeping:
+      primaryPosition === 'GK'
+        ? Number(rawAttrs.goalkeeping ?? raw.goalkeeping ?? baseOvr)
+        : Number(rawAttrs.goalkeeping ?? raw.goalkeeping ?? 18),
+  };
+
+  const overall = computePositionAwareOverall(primaryPosition, attributes);
+  const defaultPot =
+    age <= 21
+      ? Math.min(96, overall + 11)
+      : age <= 25
+        ? Math.min(94, overall + 5)
+        : overall;
+  const potential = Math.max(
+    overall,
+    Math.min(99, Number(raw.potential ?? defaultPot) || defaultPot)
+  );
+
+  const rawContract = raw.contract as Record<string, unknown> | undefined;
+  const fairSalary = estimateFairMarketSalary({
+    overall,
+    age,
+    yearsWithClub: Number(rawContract?.yearsWithClub ?? 1),
+  });
+
+  const rawStats = raw.seasonStats as Record<string, number> | undefined;
+
+  return {
+    id: String(raw.id || `migrated_p_${fallbackIndex}_${Date.now()}`),
+    name: String(raw.name || `Pemain Akademi #${fallbackIndex + 1}`),
+    age,
+    shirtNumber:
+      Number(raw.shirtNumber ?? fallbackIndex + 1) || fallbackIndex + 1,
+    primaryPosition,
+    secondaryPositions: Array.isArray(raw.secondaryPositions)
+      ? (raw.secondaryPositions as TacticalPosition[])
+      : [],
+    attributes,
+    overall,
+    potential,
+    stamina: Math.max(30, Math.min(100, Number(raw.stamina ?? 92) || 92)),
+    injuryMatchesRemaining: Number(raw.injuryMatchesRemaining ?? 0) || 0,
+    yellowCardsAccumulated: Number(raw.yellowCardsAccumulated ?? 0) || 0,
+    suspendedMatchesRemaining: Number(raw.suspendedMatchesRemaining ?? 0) || 0,
+    seasonStats: {
+      appearances: Number(rawStats?.appearances ?? 0),
+      goals: Number(rawStats?.goals ?? 0),
+      assists: Number(rawStats?.assists ?? 0),
+      cleanSheets: Number(rawStats?.cleanSheets ?? 0),
+      averageRating: Number(rawStats?.averageRating ?? 6.5),
+    },
+    contract: {
+      annualSalary:
+        typeof rawContract?.annualSalary === 'number' &&
+        rawContract.annualSalary > 0
+          ? rawContract.annualSalary
+          : fairSalary,
+      yearsRemaining:
+        typeof rawContract?.yearsRemaining === 'number' &&
+        rawContract.yearsRemaining >= 1
+          ? rawContract.yearsRemaining
+          : 2,
+      contractType:
+        (rawContract?.contractType as DynastyPlayerEntity['contract']['contractType']) ||
+        'STANDARD',
+      yearsWithClub: Number(rawContract?.yearsWithClub ?? 1) || 1,
+      hasTeamOption: Boolean(rawContract?.hasTeamOption ?? false),
+      isTwoWay: Boolean(rawContract?.isTwoWay ?? false),
+    },
+    traits: Array.isArray(raw.traits)
+      ? (raw.traits as DynamicTrait[]).map((t) => ({ ...t }))
+      : deriveInitialPlayerTraits({
+          id: String(raw.id || `migrated_p_${fallbackIndex}`),
+          name: String(raw.name || `Pemain Akademi #${fallbackIndex + 1}`),
+          age,
+          overall,
+          primaryPosition,
+          shooting: attributes.shooting,
+          physical: attributes.physical,
+          yearsWithClub: Number(rawContract?.yearsWithClub ?? 1) || 1,
+          potential,
+        }),
+  };
+}
+
+/**
+ * 2. MIGRASI KLUB LAMA (HAPUS CP/GACHA, LENGKAPI KEUANGAN CBA & MINIMAL 18 PEMAIN)
+ */
+export function migrateLegacyClubToDynasty(
+  rawClub: Record<string, unknown>,
+  seasonYear: number
+): ClubEntity {
+  const clubId = String(rawClub.id || 'club_migrated');
+  const clubName = String(rawClub.name || 'Klub Liga');
+  const rawRoster = Array.isArray(rawClub.roster)
+    ? (rawClub.roster as Array<Record<string, unknown>>)
+    : [];
+
+  const migratedRoster = rawRoster.map((p, idx) => migrateLegacyPlayer(p, idx));
+
+  // Pastikan minimal 2 kiper & 18 pemain utama agar save lama tidak terkena soft-lock
+  const fillers: Array<{ pos: TacticalPosition; name: string }> = [
+    { pos: 'GK', name: 'Raka Pratama' },
+    { pos: 'GK', name: 'Damar Saputra' },
+    { pos: 'CB', name: 'Bagas Wijaya' },
+    { pos: 'CB', name: 'Ilham Nugroho' },
+    { pos: 'LB', name: 'Fajar Hidayat' },
+    { pos: 'RB', name: 'Rizky Maulana' },
+    { pos: 'CDM', name: 'Dimas Setiawan' },
+    { pos: 'CM', name: 'Yoga Kusuma' },
+    { pos: 'CAM', name: 'Reza Alamsyah' },
+    { pos: 'LW', name: 'Bayu Permana' },
+    { pos: 'RW', name: 'Farhan Hakim' },
+    { pos: 'ST', name: 'Arif Budiman' },
+  ];
+
+  let fillerCursor = 0;
+  while (
+    migratedRoster.filter(
+      (p) => !p.contract.isTwoWay && p.primaryPosition === 'GK'
+    ).length < 2
+  ) {
+    const f = fillers[fillerCursor % 2];
+    migratedRoster.push(
+      migrateLegacyPlayer(
+        {
+          id: `${clubId}_mig_gk_${fillerCursor}`,
+          name: f.name,
+          age: 23,
+          primaryPosition: 'GK',
+          overall: 67,
+          contract: {
+            annualSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+            yearsRemaining: 1,
+            contractType: 'VETERAN_MIN',
+            yearsWithClub: 0,
+            hasTeamOption: false,
+            isTwoWay: false,
+          },
+        },
+        migratedRoster.length
+      )
+    );
+    fillerCursor += 1;
+  }
+
+  while (
+    migratedRoster.filter((p) => !p.contract.isTwoWay).length <
+    CBA_CONSTANTS.ROSTER_MIN
+  ) {
+    const f = fillers[2 + (fillerCursor % (fillers.length - 2))];
+    migratedRoster.push(
+      migrateLegacyPlayer(
+        {
+          id: `${clubId}_mig_fill_${fillerCursor}`,
+          name: f.name,
+          age: 22,
+          primaryPosition: f.pos,
+          overall: 66,
+          contract: {
+            annualSalary: CBA_CONSTANTS.VETERAN_MINIMUM,
+            yearsRemaining: 1,
+            contractType: 'VETERAN_MIN',
+            yearsWithClub: 0,
+            hasTeamOption: false,
+            isTwoWay: false,
+          },
+        },
+        migratedRoster.length
+      )
+    );
+    fillerCursor += 1;
+  }
+
+  const rawFinances =
+    (rawClub.finances as Record<string, unknown> | undefined) ?? {};
+  const hasExplicitNullCoach = rawClub.coach === null;
+  const rawCoach = (rawClub.coach as Record<string, unknown> | undefined) ?? {};
+  const identity = resolveClubIdentityProfile(clubId, clubName);
+  const rawPreferredFormations = Array.isArray(rawClub.preferredFormations)
+    ? rawClub.preferredFormations
+        .map((f) => String(f).trim())
+        .filter(Boolean)
+        .slice(0, 3)
+    : [];
+
+  const marketTier =
+    (rawClub.marketTier as ClubEntity['marketTier']) || 'MID_TABLE';
+  const presidentName = String(rawClub.presidentName || identity.presidentName);
+  const supporterFanaticism = Number(rawClub.supporterFanaticism ?? 75) || 75;
+  const presidentTraits = Array.isArray(rawClub.presidentTraits)
+    ? (rawClub.presidentTraits as DynamicTrait[]).map((t) => ({ ...t }))
+    : deriveInitialPresidentTraits({
+        clubId,
+        presidentName,
+        marketTier,
+        fanaticism: supporterFanaticism,
+      });
+
+  return {
+    id: clubId,
+    name: clubName,
+    shortName: String(rawClub.shortName || clubName.slice(0, 3).toUpperCase()),
+    presidentName,
+    presidentTraits,
+    stadiumName: String(rawClub.stadiumName || identity.stadiumName),
+    stadiumCapacity:
+      typeof rawClub.stadiumCapacity === 'number' &&
+      Number.isFinite(rawClub.stadiumCapacity) &&
+      rawClub.stadiumCapacity > 0
+        ? Math.round(rawClub.stadiumCapacity)
+        : identity.stadiumCapacity,
+    marketTier,
+    clubDNA: String(rawClub.clubDNA || 'Total Football'),
+    preferredFormations:
+      rawPreferredFormations.length > 0
+        ? rawPreferredFormations
+        : identity.preferredFormations,
+    supporterFanaticism,
+    coach: hasExplicitNullCoach
+      ? null
+      : {
+          id: String(rawCoach.id || `coach_${clubId}`),
+          name: String(rawCoach.name || 'Pelatih Kepala'),
+          age: Number(rawCoach.age ?? 44) || 44,
+          tacticalRating: Number(rawCoach.tacticalRating ?? 76) || 76,
+          playerDevelopment: Number(rawCoach.playerDevelopment ?? 75) || 75,
+          preferredPhilosophy: String(
+            rawCoach.preferredPhilosophy || 'Total Football'
+          ),
+          preferredFormation: String(rawCoach.preferredFormation || '4-3-3'),
+          contractYearsRemaining:
+            Number(rawCoach.contractYearsRemaining ?? 2) || 2,
+          annualSalary: Number(rawCoach.annualSalary ?? 3.5) || 3.5,
+          traits: Array.isArray(rawCoach.traits)
+            ? (rawCoach.traits as DynamicTrait[]).map((t) => ({ ...t }))
+            : deriveInitialCoachTraits({
+                coachId: String(rawCoach.id || `coach_${clubId}`),
+                name: String(rawCoach.name || 'Pelatih Kepala'),
+                tacticalRating: Number(rawCoach.tacticalRating ?? 76) || 76,
+                playerDevelopment: Number(rawCoach.playerDevelopment ?? 75) || 75,
+                preferredPhilosophy: String(
+                  rawCoach.preferredPhilosophy || 'Total Football'
+                ),
+              }),
+        },
+    roster: migratedRoster.slice(0, 25),
+    finances: {
+      treasuryCash:
+        typeof rawFinances.treasuryCash === 'number'
+          ? rawFinances.treasuryCash
+          : 45.0,
+      deadCapPenalty: Number(rawFinances.deadCapPenalty ?? 0) || 0,
+      mleRemaining:
+        typeof rawFinances.mleRemaining === 'number'
+          ? rawFinances.mleRemaining
+          : CBA_CONSTANTS.MLE_NON_TAXPAYER,
+      draftPicks: Array.isArray(rawFinances.draftPicks)
+        ? (rawFinances.draftPicks as ClubEntity['finances']['draftPicks'])
+        : [
+            {
+              id: `pick_${seasonYear + 1}_r1_${clubId}`,
+              seasonYear: seasonYear + 1,
+              round: 1,
+              originalClubId: clubId,
+              originalClubName: clubName,
+            },
+            {
+              id: `pick_${seasonYear + 1}_r2_${clubId}`,
+              seasonYear: seasonYear + 1,
+              round: 2,
+              originalClubId: clubId,
+              originalClubName: clubName,
+            },
+          ],
+    },
+    atmosphere: ensureClubAtmosphereState(
+      rawClub.atmosphere as Partial<ClubAtmosphereState> | undefined
+    ),
+  };
+}
+
+/**
+ * 3. PEMUATAN UTAMA DENGAN AUTO-MIGRASI DARI SAVE DATA VERSI LAMA
+ */
+export function loadOrMigrateCareerData<TState extends Record<string, unknown>>(
+  normalizeFullStateFn: (rawMigratedPayload: Record<string, unknown>) => TState
+): {
+  state: TState | null;
+  wasMigratedFromLegacy: boolean;
+  recoveryStatus?: 'LOADED_PRIMARY' | 'RECOVERED_BACKUP' | 'CORRUPTED';
+  recoveryBanner?: string;
+} {
+  // 1. Cek penyimpanan v1 terlebih dahulu
+  const primaryRes = loadCareerStateOffline<Record<string, unknown>>();
+  if (primaryRes.envelope?.payload) {
+    const cleaned = sanitizeLegacySaveObject({ ...primaryRes.envelope.payload });
+    for (const key of LEGACY_REMOVED_SAVE_KEYS) {
+      delete cleaned[key];
+    }
+
+    return {
+      state: normalizeFullStateFn(cleaned),
+      wasMigratedFromLegacy: false,
+      recoveryStatus:
+        primaryRes.status === 'RECOVERED_BACKUP'
+          ? 'RECOVERED_BACKUP'
+          : 'LOADED_PRIMARY',
+      recoveryBanner: primaryRes.message,
+    };
+  }
+
+  // 2. Jika v1 kosong, cari simpanan versi lama di localStorage & migrasikan otomatis
+  if (typeof window !== 'undefined' && window.localStorage) {
+    for (const oldKey of LEGACY_STORAGE_KEYS) {
+      try {
+        const rawOld = window.localStorage.getItem(oldKey);
+        if (!rawOld) continue;
+        const parsedOld = JSON.parse(rawOld) as Record<string, unknown>;
+        if (!parsedOld || typeof parsedOld !== 'object') continue;
+
+        const payloadCandidate = sanitizeLegacySaveObject({
+          ...(((parsedOld.payload as Record<string, unknown>) ?? parsedOld) as Record<
+            string,
+            unknown
+          >),
+        });
+
+        for (const key of LEGACY_REMOVED_SAVE_KEYS) {
+          delete payloadCandidate[key];
+        }
+
+        const normalized = normalizeFullStateFn(payloadCandidate);
+        const rawClubs = normalized.clubs;
+        const clubsList: Array<Record<string, unknown>> = Array.isArray(rawClubs)
+          ? (rawClubs as Array<Record<string, unknown>>)
+          : isPlainRecord(rawClubs)
+            ? (Object.values(rawClubs) as Array<Record<string, unknown>>)
+            : [];
+        const userClubId = String(normalized.userClubId || '');
+        const userClub =
+          clubsList.find((c) => Boolean(c.isGamer) || String(c.id) === userClubId) ??
+          clubsList[0];
+
+        saveCareerStateOffline({
+          state: normalized,
+          userClubName: String(userClub?.name || 'Klub Saya'),
+          seasonYear: Number(normalized.seasonYear ?? normalized.season ?? 2026),
+          currentWeek: Number(normalized.currentWeek ?? 1),
+        });
+
+        // Bersihkan kunci lama setelah berhasil dipindahkan ke slot atomik v1
+        window.localStorage.removeItem(oldKey);
+
+        return {
+          state: normalized,
+          wasMigratedFromLegacy: true,
+          recoveryStatus: 'LOADED_PRIMARY',
+          recoveryBanner:
+            'Data karier lama berhasil dimigrasikan ke sistem Salary Cap CBA & Draft Pool.',
+        };
+      } catch {
+        // Lanjut periksa kunci lama berikutnya
+      }
+    }
+  }
+
+  return {
+    state: null,
+    wasMigratedFromLegacy: false,
+    recoveryStatus: primaryRes.status === 'CORRUPTED' ? 'CORRUPTED' : undefined,
+    recoveryBanner: primaryRes.message,
+  };
+}
+
+/**
+ * 4. REGISTRASI LISTENER SIKLUS HIDUP & TOMBOL BACK FISIK ANDROID (CAPACITOR)
+ */
+export function registerAndroidLifecycleHandlers(params: {
+  onAppBackgrounded: () => void;
+  onHardwareBackPressed: () => void;
+}): () => void {
+  if (typeof window === 'undefined') return () => {};
+
+  const handleVisibility = () => {
+    if (document.hidden) {
+      params.onAppBackgrounded();
+    }
+  };
+
+  const handlePageHide = () => {
+    params.onAppBackgrounded();
+  };
+
+  document.addEventListener('visibilitychange', handleVisibility);
+  window.addEventListener('pagehide', handlePageHide);
+
+  const cleanups: Array<() => void> = [];
+  const capApp = getCapacitor()?.Plugins?.App;
+
+  if (capApp?.addListener) {
+    const stateHandle = capApp.addListener('appStateChange', (state) => {
+      if (state && state.isActive === false) {
+        params.onAppBackgrounded();
+      }
+    });
+    const backHandle = capApp.addListener('backButton', () => {
+      params.onHardwareBackPressed();
+    });
+
+    Promise.resolve(stateHandle)
+      .then((h) => {
+        if (h?.remove) cleanups.push(() => h.remove());
+      })
+      .catch(() => {});
+    Promise.resolve(backHandle)
+      .then((h) => {
+        if (h?.remove) cleanups.push(() => h.remove());
+      })
+      .catch(() => {});
+  }
+
+  return () => {
+    document.removeEventListener('visibilitychange', handleVisibility);
+    window.removeEventListener('pagehide', handlePageHide);
+    cleanups.forEach((fn) => fn());
+  };
+}

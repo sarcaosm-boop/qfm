@@ -7,6 +7,7 @@ import type {
   PlayerContract,
 } from '../engine/cbaCapAndDraftEngine';
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
+import type { DynamicTrait } from '../engine/dynamicTraitsAndSalaryEngine';
 
 export type TacticalPosition =
   | 'GK'
@@ -63,6 +64,7 @@ export interface DynastyPlayerEntity {
 
   // Struktur Kontrak NBA-Style CBA
   contract: PlayerContract;
+  traits?: DynamicTrait[];
 }
 
 export interface CoachEntity {
@@ -75,17 +77,24 @@ export interface CoachEntity {
   preferredFormation: string;
   contractYearsRemaining: number;
   annualSalary: number; // Di luar batas gaji pemain (dibayar dari kas klub)
+  traits?: DynamicTrait[];
 }
 
 export interface ClubEntity {
   id: string;
   name: string;
   shortName: string;
+  presidentName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
+  presidentTraits?: DynamicTrait[];
+  stadiumName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
+  stadiumCapacity: number; // Contoh: 54000
   marketTier: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
-  clubDNA: string; // Filosofi historis klub (misal: "Tiki-Taka", "Gegenpressing")
-  supporterFanaticism: number; // 55 - 95 (pengali pemasukan tiket kandang)
-  coach: CoachEntity;
-  roster: DynastyPlayerEntity[]; // 18-23 pemain utama + maksimal 2 Two-Way
+  clubDNA: string; // Filosofi utama klub
+  preferredFormations: string[]; // 2-3 formasi pilihan klub (misal: ['4-3-3', '4-2-3-1'])
+  supporterFanaticism: number; // 55 - 95
+  coach: CoachEntity | null; // Bisa null sementara selama proses Fantasy Draft berlangsung
+  roster: DynastyPlayerEntity[];
+  reserveAcademyRoster?: DynastyPlayerEntity[];
   finances: ClubFinancialSheet;
   atmosphere: ClubAtmosphereState;
 }

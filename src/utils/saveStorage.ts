@@ -28,6 +28,11 @@ import {
   offlineSaveStorage,
   sanitizeLegacySaveObject,
 } from './androidBridge';
+import {
+  createInitialSeasonCalendar,
+  findCalendarWeekForLeagueMatchday,
+} from '../engine/footballCalendarEngine';
+import { getRealReservePlayersForClub } from '../data/reserveAcademyPoolData';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
 export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
@@ -199,7 +204,9 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
   const allFormationsList = Object.values(parsed.formations);
   const allStrategiesList = Object.values(parsed.strategies);
   const normalizedClubs: Record<string, ClubState> = {};
-  for (const [cid, rawC] of Object.entries(parsed.clubs)) {
+  const clubEntries = Object.entries(parsed.clubs);
+  for (let clubIdx = 0; clubIdx < clubEntries.length; clubIdx++) {
+    const [cid, rawC] = clubEntries[clubIdx];
     const squadIds = [...(rawC.startingXI ?? []), ...(rawC.bench ?? [])];
     const fallbackCaps = pickDefaultClubCaptains(squadIds, normalizedPlayers);
     const loadout = validateSelectedTacticalLoadout({
@@ -266,6 +273,14 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
         typeof rawC.previousRank === 'number' ? rawC.previousRank : undefined,
       tacticExposureScore: rawC.tacticExposureScore ?? {},
       reserveIds: Array.isArray(rawC.reserveIds) ? [...rawC.reserveIds] : [],
+      reserveAcademyRoster:
+        Array.isArray(rawC.reserveAcademyRoster) &&
+        rawC.reserveAcademyRoster.length > 0
+          ? rawC.reserveAcademyRoster.map((rp) => ({ ...rp }))
+          : getRealReservePlayersForClub(
+              { id: rawC.id || cid, name: rawC.name },
+              clubIdx
+            ),
       captainId:
         rawC.captainId && normalizedPlayers[rawC.captainId]
           ? rawC.captainId
@@ -310,6 +325,27 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     lastWeekMediaDigest: parsed.lastWeekMediaDigest ?? null,
     lastAiTransferLogs: parsed.lastAiTransferLogs ?? [],
     committedMatchweekKeys: committedKeys,
+    calendarState:
+      parsed.calendarState ??
+      (() => {
+        const baseCal = createInitialSeasonCalendar(
+          2025 + Math.max(1, parsed.season ?? 1)
+        );
+        if (parsed.screen === 'OFFSEASON_DYNASTY_WIZARD') {
+          return { ...baseCal, currentWeekOfYear: 25 };
+        }
+        const matchWeek = findCalendarWeekForLeagueMatchday(
+          parsed.currentWeek ?? 1
+        );
+        return {
+          ...baseCal,
+          currentWeekOfYear: matchWeek.weekOfYear,
+          seasonYear:
+            matchWeek.weekOfYear <= 28
+              ? baseCal.seasonYear + 1
+              : baseCal.seasonYear,
+        };
+      })(),
     leagueHistory: rawHistory
       ? {
           seasonArchives: rawHistory.seasonArchives ?? [],
@@ -363,7 +399,9 @@ export function buildSaveSummary(
   const standings = computeLeagueStandings(state.clubs);
   const standingRow = standings.find((r) => r.clubId === gamerClub.id);
   const rank =
-    state.screen === 'DASHBOARD' || state.screen === 'OFFSEASON'
+    state.screen === 'DASHBOARD' ||
+    state.screen === 'OFFSEASON' ||
+    state.screen === 'OFFSEASON_DYNASTY_WIZARD'
       ? (standingRow?.rank ?? null)
       : null;
 
