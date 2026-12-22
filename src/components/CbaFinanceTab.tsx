@@ -1,5 +1,9 @@
 import React, { useMemo, useState } from 'react';
 import {
+  getQualitativePotentialColor,
+  getQualitativePotentialLabel,
+} from '../utils/scoutingLabel';
+import {
   CBA_CONSTANTS,
   CapStatusReport,
   ClubCbaState,
@@ -92,6 +96,7 @@ interface CbaFinanceTabProps {
   controlledSubTab?: FrontOfficeSubTab;
   hideInternalSubNav?: boolean;
   extraFinanceFooter?: React.ReactNode;
+  activeHighlightId?: string | null;
 }
 
 export type FrontOfficeSubTab =
@@ -196,6 +201,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
   controlledSubTab,
   hideInternalSubNav = false,
   extraFinanceFooter,
+  activeHighlightId = null,
 }) => {
   const [subTab, setSubTab] = useState<FrontOfficeSubTab>('SKUAD_KONTRAK');
   const activeSubTab = controlledSubTab ?? subTab;
@@ -655,8 +661,20 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <strong className="text-amber-300">{player.overall}</strong>
               </span>
               <span>
-                POT{' '}
-                <strong className="text-emerald-300">{player.potential}</strong>
+                Proyeksi{' '}
+                <strong
+                  className={getQualitativePotentialColor(
+                    player.overall,
+                    player.potential,
+                    player.age
+                  )}
+                >
+                  {getQualitativePotentialLabel(
+                    player.overall,
+                    player.potential,
+                    player.age
+                  )}
+                </strong>
               </span>
               <span>
                 {CONTRACT_TYPE_LABEL[player.contract.contractType]} •{' '}
@@ -824,7 +842,14 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
         </div>
 
         {/* Kartu Meteran Batas Gaji Liga (5 Titik Ambang) */}
-        <div className="mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5">
+        <div
+          id="office-salary-cap-meter"
+          className={`mt-4 rounded-xl border border-slate-800 bg-slate-950/70 p-3.5 transition-all ${
+            activeHighlightId === 'office-salary-cap-meter'
+              ? 'ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
+              : ''
+          }`}
+        >
           <div className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
             <div>
               <h3 className="text-xs font-extrabold uppercase tracking-wider text-amber-300">
@@ -1494,8 +1519,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         <span className="font-bold text-white">
                           OVR {prospect.overall}
                         </span>
-                        <span className="font-bold text-emerald-300">
-                          POT {prospect.potential}
+                        <span
+                          className={`font-bold ${getQualitativePotentialColor(
+                            prospect.overall,
+                            prospect.potential,
+                            prospect.age
+                          )}`}
+                        >
+                          {getQualitativePotentialLabel(
+                            prospect.overall,
+                            prospect.potential,
+                            prospect.age
+                          )}
                         </span>
                         <span className="text-amber-200">
                           Rookie {formatEuroM(prospect.rookieScaleSalary)}/thn
@@ -1701,8 +1736,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           <span className="font-bold text-amber-300">
                             OVR {fa.overall}
                           </span>
-                          <span className="font-bold text-emerald-300">
-                            POT {fa.potential}
+                          <span
+                            className={`font-bold ${getQualitativePotentialColor(
+                              fa.overall,
+                              fa.potential,
+                              fa.age
+                            )}`}
+                          >
+                            {getQualitativePotentialLabel(
+                              fa.overall,
+                              fa.potential,
+                              fa.age
+                            )}
                           </span>
                           <span>Target: {fa.preferredYears} thn</span>
                         </div>

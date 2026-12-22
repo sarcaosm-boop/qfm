@@ -6,17 +6,13 @@ import {
   Download,
   Upload,
   RotateCcw,
-  Wallet,
   Trophy,
   Trash2,
   FolderOpen,
   X,
   Lightbulb,
-  Heart,
-  Zap,
-  Users,
-  Scale,
 } from 'lucide-react';
+import { CBA_CONSTANTS } from '../engine/cbaCapAndDraftEngine';
 import { GameState, SaveSlotSummary } from '../types/game';
 import { getCalendarWeekInfo } from '../engine/footballCalendarEngine';
 import { ClubBadge } from './ClubBadge';
@@ -26,12 +22,7 @@ interface TopHeaderProps {
   autoSaveSummary: SaveSlotSummary | null;
   manualSlotSummaries: Array<SaveSlotSummary | null>;
   gamerRank?: number | null;
-  avgMorale?: number;
-  avgStamina?: number;
-  capSpace?: number;
-  treasuryCash?: number;
-  activeRosterCount?: number;
-  twoWayCount?: number;
+  payrollUsed?: number;
   liveBroadcastWeek?: number | null;
   onOpenFyiModal?: () => void;
   onSaveToManualSlot: (slotIndex: number) => void;
@@ -47,12 +38,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
   autoSaveSummary,
   manualSlotSummaries,
   gamerRank,
-  avgMorale,
-  avgStamina,
-  capSpace,
-  treasuryCash,
-  activeRosterCount,
-  twoWayCount,
+  payrollUsed,
   liveBroadcastWeek,
   onOpenFyiModal,
   onSaveToManualSlot,
@@ -96,8 +82,8 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     ? getCalendarWeekInfo(state.calendarState.currentWeekOfYear)
     : null;
 
-  const stageShort = isLiveBroadcastActive
-    ? `Siaran Langsung · Laga ${liveBroadcastWeek} / 38`
+  const weekShortLabel = isLiveBroadcastActive
+    ? `Siaran Laga ${liveBroadcastWeek}/38`
     : state.screen === 'INITIAL_DRAFT'
       ? 'Persiapan'
       : state.screen === 'INAUGURAL_DRAFT_ROOM'
@@ -107,22 +93,31 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           : state.screen === 'OFFSEASON'
             ? 'Akhir Musim'
             : calendarInfo
-              ? `${calendarInfo.displayLabel} • ${state.calendarState?.seasonYear ?? ''}${
-                  calendarInfo.hasLeagueMatch
-                    ? ` · Laga ${calendarInfo.leagueMatchdayNumber ?? state.currentWeek}/38`
-                    : ''
-                }`
-              : `Pekan Laga ${state.currentWeek} / 38`;
+              ? calendarInfo.displayLabel
+              : `Pekan ${state.currentWeek}`;
+
+  const salaryCapLine =
+    typeof payrollUsed === 'number'
+      ? `Gaji €${payrollUsed.toFixed(0)}M/€${CBA_CONSTANTS.SOFT_SALARY_CAP}M`
+      : null;
+
+  const compactSummaryLine = gamerClub
+    ? [
+        gamerClub.name,
+        weekShortLabel,
+        ...(salaryCapLine ? [salaryCapLine] : []),
+      ].join(' • ')
+    : 'Quantum Pitch: Football Tactic Sim';
 
   const showDashboardHud =
     state.screen === 'DASHBOARD' && Boolean(gamerClub) && !isLiveBroadcastActive;
 
   return (
     <>
-      <header className="border-b border-slate-800/90 bg-slate-950/95 pt-[max(0.5rem,env(safe-area-inset-top))] backdrop-blur-md">
-        <div className="mx-auto flex min-h-[56px] max-w-[1200px] flex-wrap items-center justify-between gap-2 px-4 py-2 sm:px-6">
-          {/* Left: Club Identity & Compact HUD Metrics */}
-          <div className="flex min-w-0 items-center gap-2.5">
+      <header className="border-b border-slate-800/90 bg-slate-950/95 pt-[max(0.35rem,env(safe-area-inset-top))] backdrop-blur-md">
+        <div className="mx-auto flex h-12 max-w-[1200px] items-center justify-between gap-2 px-3 sm:px-6">
+          {/* Left: 1 Baris Padat (Nama Klub • Bulan Pekan • Gaji) */}
+          <div className="flex min-w-0 flex-1 items-center gap-2">
             {gamerClub ? (
               <ClubBadge
                 clubId={gamerClub.id}
@@ -130,108 +125,36 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 size="sm"
               />
             ) : (
-              <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
+              <div className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-emerald-500/15 text-emerald-400">
                 <Trophy className="h-4 w-4" />
               </div>
             )}
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <span className="truncate font-display text-sm font-bold tracking-tight text-slate-100 sm:text-base">
-                  {gamerClub ? gamerClub.name : 'Football Manager'}
-                </span>
-                {isLiveBroadcastActive ? (
-                  <span className="inline-flex shrink-0 items-center gap-1.5 rounded-md border border-rose-500/50 bg-rose-500/15 px-2 py-0.5 font-mono text-[10px] font-extrabold tracking-wide text-rose-200">
-                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-rose-400" />
-                    <span>SIARAN LANGSUNG • PEKAN {liveBroadcastWeek}</span>
+
+            <div className="flex min-w-0 flex-1 items-center gap-1.5">
+              <span
+                title={compactSummaryLine}
+                className="truncate font-display text-xs font-bold tracking-tight text-slate-100 sm:text-sm"
+              >
+                {compactSummaryLine}
+              </span>
+              {showDashboardHud &&
+                typeof gamerRank === 'number' &&
+                gamerRank > 0 && (
+                  <span className="shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 tabular-nums">
+                    #{gamerRank}
                   </span>
-                ) : (
-                  showDashboardHud &&
-                  typeof gamerRank === 'number' &&
-                  gamerRank > 0 && (
-                    <span className="shrink-0 rounded-md border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 tabular-nums">
-                      #{gamerRank}
-                    </span>
-                  )
                 )}
-              </div>
-              {gamerClub && (
-                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px] text-slate-400">
-                  <span className="font-mono font-semibold text-slate-200 tabular-nums">
-                    {stageShort}
-                  </span>
-                  {showDashboardHud && calendarInfo && (
-                    <span className="rounded border border-slate-700 bg-slate-800/90 px-1.5 py-0.5 text-[10px] font-bold text-amber-200">
-                      {calendarInfo.phaseTitle}
-                    </span>
-                  )}
-                  {showDashboardHud && calendarInfo?.isTransferWindowOpen && (
-                    <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-bold text-emerald-300">
-                      Bursa Transfer Dibuka
-                    </span>
-                  )}
-                  {showDashboardHud && typeof avgMorale === 'number' && (
-                    <span
-                      title="Rata-rata Moral Skuad"
-                      className="inline-flex items-center gap-1 font-mono text-sky-300 tabular-nums"
-                    >
-                      <Heart className="h-3 w-3 text-sky-400" />
-                      Moral {avgMorale}
-                    </span>
-                  )}
-                  {showDashboardHud && typeof avgStamina === 'number' && (
-                    <span
-                      title="Rata-rata Stamina Skuad"
-                      className="inline-flex items-center gap-1 font-mono text-emerald-300 tabular-nums"
-                    >
-                      <Zap className="h-3 w-3 text-emerald-400" />
-                      Stamina {avgStamina}%
-                    </span>
-                  )}
-                  {typeof capSpace === 'number' && (
-                    <span
-                      title="Sisa Ruang Gaji di bawah Batas Gaji Liga (€85M)"
-                      className={`inline-flex items-center gap-1 font-mono font-bold tabular-nums ${
-                        capSpace > 0 ? 'text-emerald-300' : 'text-amber-300'
-                      }`}
-                    >
-                      <Scale className="h-3 w-3" />
-                      Sisa Gaji: €{capSpace.toFixed(1)}M
-                    </span>
-                  )}
-                  {typeof treasuryCash === 'number' && (
-                    <span
-                      title="Kas Tunai Klub"
-                      className="inline-flex items-center gap-1 font-mono font-bold text-amber-300 tabular-nums"
-                    >
-                      <Wallet className="h-3 w-3 text-amber-400" />
-                      Kas Klub: €{treasuryCash.toFixed(1)}M
-                    </span>
-                  )}
-                  {typeof activeRosterCount === 'number' && (
-                    <span
-                      title="Slot Skuad Utama / 23 + Slot Pemain Akademi U-21 / 2"
-                      className="inline-flex items-center gap-1 font-mono font-semibold text-slate-200 tabular-nums"
-                    >
-                      <Users className="h-3 w-3 text-sky-400" />
-                      Skuad: {activeRosterCount}/23
-                      {typeof twoWayCount === 'number'
-                        ? ` (+${twoWayCount}/2 Akademi)`
-                        : ''}
-                    </span>
-                  )}
-                </div>
-              )}
             </div>
           </div>
 
-          {/* Right: FYI Sistem & Save/Load (Single Play Button lives in Sticky Matchday Bar) */}
-          <div className="flex shrink-0 items-center gap-2">
+          {/* Right: Ikon Panduan & Save/Load */}
+          <div className="flex shrink-0 items-center gap-1.5">
             {onOpenFyiModal && (
               <button
                 type="button"
                 onClick={onOpenFyiModal}
-                aria-label="FYI Rahasia Sistem Simulasi"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+                aria-label="Panduan Pemula & FYI Sistem"
+                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
               >
                 <Lightbulb className="h-4 w-4 shrink-0 text-amber-300" />
                 <span className="hidden md:inline">FYI Sistem</span>
@@ -245,7 +168,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 setMenuOpen(true);
               }}
               aria-label="Save / Load Karier"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
+              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
             >
               <Save className="h-4 w-4 text-emerald-400" />
               <span className="hidden lg:inline">Save / Load</span>
@@ -278,7 +201,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   Save / Load Karier
                 </h2>
                 <p className="text-xs text-slate-400">
-                  Simpan Otomatis aktif · 3 Slot Simpan &amp; Cadangan Data Karier
+                  Quantum Pitch: Football Tactic Sim · RIP: Rest in Passive
                 </p>
               </div>
               <button

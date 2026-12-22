@@ -23,6 +23,21 @@ import {
   saveCareerStateOffline,
 } from '../engine/offlineSaveStorage';
 import {
+  ensureIndexedDbReady,
+  idbGetCached,
+  idbGetItem,
+  idbRemoveCached,
+  idbRemoveItem,
+  idbSetCached,
+  idbSetItem,
+  LEGACY_CAREER_STORAGE_KEYS,
+} from './indexedDbStorage';
+import {
+  selectBestMaleEnglishVoice,
+  setEnglishCommentaryMuted,
+  speakExpressiveEnglishCommentary,
+} from '../engine/englishMaleCommentatorEngine';
+import {
   computePositionAwareOverall,
   type ClubEntity,
   type DynastyPlayerEntity,
@@ -259,6 +274,11 @@ export function initCommentatorMaleVoicePool(): void {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
 
   const pickMaleVoice = () => {
+    const preferred = selectBestMaleEnglishVoice();
+    if (preferred) {
+      cachedWebMaleVoice = preferred;
+      return;
+    }
     const voices = window.speechSynthesis.getVoices();
     if (!voices || voices.length === 0) return;
 
@@ -882,11 +902,21 @@ export function testMatchAudioSuite(): void {
   stadiumAudioEngine.unlockAudioContext();
   stadiumAudioEngine.startStadiumAmbience(85, true, 1);
   playMatchStadiumSfx('WHISTLE_SHORT');
+  setEnglishCommentaryMuted(false);
   window.setTimeout(() => {
-    void speakEnglishCommentaryVoice(
-      'What a brilliant move through midfield, and it is a sensational finish into the top corner!',
-      'EXCITED_GOAL'
-    );
+    if (getNativeTtsPlugin()) {
+      void speakEnglishCommentaryVoice(
+        'What a strike! Unbelievable finish into the top corner!',
+        'EXCITED_GOAL'
+      );
+    } else {
+      speakExpressiveEnglishCommentary({
+        englishLine:
+          'What a strike! Unbelievable finish into the top corner!',
+        emotion: 'EXCITED_GOAL',
+        playbackSpeed: 1,
+      });
+    }
   }, 300);
 }
 
@@ -1265,40 +1295,75 @@ export function sanitizeLegacySaveObject<T>(value: T): T {
 }
 
 /**
- * Pembacaan data simpanan karier offline dengan sanitasi migrasi otomatis
+ * Pembacaan data simpanan karier offline dari cache IndexedDB dengan sanitasi migrasi otomatis
  */
 export function loadOfflineSave<T>(key: string, fallback: T): T {
   try {
-    const raw = localStorage.getItem(key);
-    if (!raw) return fallback;
-    const parsed = JSON.parse(raw) as T;
-    return sanitizeLegacySaveObject(parsed);
+    const cached = idbGetCached<unknown>(key, undefined);
+    if (cached !== undefined && cached !== null) {
+      return sanitizeLegacySaveObject(cached as T);
+    }
+    return fallback;
   } catch {
     return fallback;
   }
 }
 
 /**
- * Penyimpanan Ganda Offline (localStorage + Android Native Preferences)
- * Menjamin data karier manajer tidak hilang saat memori HP dibersihkan sistem
+ * Penyimpanan Ganda Offline (IndexedDB QuantumPitchDB/saves + Android Native Preferences opsional)
+ * Menjamin data karier manajer bebas batas kuota 5MB localStorage
  */
 export const offlineSaveStorage = {
   save(key: string, data: unknown): void {
     const sanitized = sanitizeLegacySaveObject(data);
-    const serialized = JSON.stringify(sanitized);
-    try {
-      localStorage.setItem(key, serialized);
-    } catch {
-      // Penanganan kuota penuh
-    }
+    idbSetCached(key, sanitized);
+    void idbSetItem(key, sanitized);
+
     const prefs = getCapacitor()?.Plugins?.Preferences;
     if (prefs) {
-      prefs.set({ key, value: serialized }).catch(() => {});
+      try {
+        const serialized = JSON.stringify(sanitized);
+        if (serialized.length < 400_000) {
+          prefs.set({ key, value: serialized }).catch(() => {});
+        }
+      } catch {
+        // Abaikan error serialisasi opsional Preferences
+      }
     }
+  },
+
+  async saveAsync(key: string, data: unknown): Promise<boolean> {
+    const sanitized = sanitizeLegacySaveObject(data);
+    idbSetCached(key, sanitized);
+    const ok = await idbSetItem(key, sanitized);
+
+    const prefs = getCapacitor()?.Plugins?.Preferences;
+    if (prefs) {
+      try {
+        const serialized = JSON.stringify(sanitized);
+        if (serialized.length < 400_000) {
+          prefs.set({ key, value: serialized }).catch(() => {});
+        }
+      } catch {
+        // Abaikan error serialisasi opsional Preferences
+      }
+    }
+    return ok;
   },
 
   loadSync<T>(key: string, fallback: T): T {
     return loadOfflineSave(key, fallback);
+  },
+
+  async loadAsync<T>(key: string, fallback: T): Promise<T> {
+    try {
+      await ensureIndexedDbReady();
+      const raw = await idbGetItem<unknown>(key);
+      if (raw === null || raw === undefined) return fallback;
+      return sanitizeLegacySaveObject(raw as T);
+    } catch {
+      return fallback;
+    }
   },
 
   async hydrateFromNative<T>(key: string): Promise<T | null> {
@@ -1308,7 +1373,8 @@ export const offlineSaveStorage = {
       const res = await prefs.get({ key });
       if (res.value) {
         const sanitized = sanitizeLegacySaveObject(JSON.parse(res.value) as T);
-        localStorage.setItem(key, JSON.stringify(sanitized));
+        idbSetCached(key, sanitized);
+        await idbSetItem(key, sanitized);
         return sanitized;
       }
     } catch {
@@ -1318,11 +1384,17 @@ export const offlineSaveStorage = {
   },
 
   remove(key: string): void {
-    try {
-      localStorage.removeItem(key);
-    } catch {
-      // Abaikan
+    idbRemoveCached(key);
+    void idbRemoveItem(key);
+    const prefs = getCapacitor()?.Plugins?.Preferences;
+    if (prefs) {
+      prefs.remove({ key }).catch(() => {});
     }
+  },
+
+  async removeAsync(key: string): Promise<void> {
+    idbRemoveCached(key);
+    await idbRemoveItem(key);
     const prefs = getCapacitor()?.Plugins?.Preferences;
     if (prefs) {
       prefs.remove({ key }).catch(() => {});
@@ -1334,12 +1406,7 @@ export const offlineSaveStorage = {
 // LEGACY SAVE MIGRATOR & UNIFIED ANDROID/WEB LIFECYCLE GUARD
 // ============================================================================
 
-const LEGACY_STORAGE_KEYS = [
-  'qfm_save_v1',
-  'qfm_career_save',
-  'quantum_football_manager_save',
-  'football_manager_offline_save',
-];
+const LEGACY_STORAGE_KEYS = [...LEGACY_CAREER_STORAGE_KEYS];
 
 const ALL_TACTICAL_POSITIONS: TacticalPosition[] = [
   'GK',
@@ -1672,18 +1739,22 @@ export function migrateLegacyClubToDynasty(
 }
 
 /**
- * 3. PEMUATAN UTAMA DENGAN AUTO-MIGRASI DARI SAVE DATA VERSI LAMA
+ * 3. PEMUATAN UTAMA DENGAN AUTO-MIGRASI DARI LOCALSTORAGE & SAVE VERSI LAMA KE INDEXEDDB
  */
-export function loadOrMigrateCareerData<TState extends Record<string, unknown>>(
+export async function loadOrMigrateCareerDataAsync<
+  TState extends Record<string, unknown>,
+>(
   normalizeFullStateFn: (rawMigratedPayload: Record<string, unknown>) => TState
-): {
+): Promise<{
   state: TState | null;
   wasMigratedFromLegacy: boolean;
   recoveryStatus?: 'LOADED_PRIMARY' | 'RECOVERED_BACKUP' | 'CORRUPTED';
   recoveryBanner?: string;
-} {
-  // 1. Cek penyimpanan v1 terlebih dahulu
-  const primaryRes = loadCareerStateOffline<Record<string, unknown>>();
+}> {
+  await ensureIndexedDbReady();
+
+  // 1. Cek penyimpanan utama di IndexedDB terlebih dahulu
+  const primaryRes = await loadCareerStateOffline<Record<string, unknown>>();
   if (primaryRes.envelope?.payload) {
     const cleaned = sanitizeLegacySaveObject({ ...primaryRes.envelope.payload });
     for (const key of LEGACY_REMOVED_SAVE_KEYS) {
@@ -1701,58 +1772,68 @@ export function loadOrMigrateCareerData<TState extends Record<string, unknown>>(
     };
   }
 
-  // 2. Jika v1 kosong, cari simpanan versi lama di localStorage & migrasikan otomatis
-  if (typeof window !== 'undefined' && window.localStorage) {
-    for (const oldKey of LEGACY_STORAGE_KEYS) {
-      try {
+  // 2. Jika slot utama IndexedDB kosong, cek data legacy yang sempat dimigrasikan dari localStorage
+  for (const oldKey of LEGACY_STORAGE_KEYS) {
+    try {
+      const pendingKey = `__legacy_pending:${oldKey}`;
+      let parsedOld = await idbGetItem<Record<string, unknown>>(pendingKey);
+      if (
+        !parsedOld &&
+        typeof window !== 'undefined' &&
+        window.localStorage
+      ) {
         const rawOld = window.localStorage.getItem(oldKey);
-        if (!rawOld) continue;
-        const parsedOld = JSON.parse(rawOld) as Record<string, unknown>;
-        if (!parsedOld || typeof parsedOld !== 'object') continue;
-
-        const payloadCandidate = sanitizeLegacySaveObject({
-          ...(((parsedOld.payload as Record<string, unknown>) ?? parsedOld) as Record<
-            string,
-            unknown
-          >),
-        });
-
-        for (const key of LEGACY_REMOVED_SAVE_KEYS) {
-          delete payloadCandidate[key];
+        if (rawOld) {
+          parsedOld = JSON.parse(rawOld) as Record<string, unknown>;
         }
-
-        const normalized = normalizeFullStateFn(payloadCandidate);
-        const rawClubs = normalized.clubs;
-        const clubsList: Array<Record<string, unknown>> = Array.isArray(rawClubs)
-          ? (rawClubs as Array<Record<string, unknown>>)
-          : isPlainRecord(rawClubs)
-            ? (Object.values(rawClubs) as Array<Record<string, unknown>>)
-            : [];
-        const userClubId = String(normalized.userClubId || '');
-        const userClub =
-          clubsList.find((c) => Boolean(c.isGamer) || String(c.id) === userClubId) ??
-          clubsList[0];
-
-        saveCareerStateOffline({
-          state: normalized,
-          userClubName: String(userClub?.name || 'Klub Saya'),
-          seasonYear: Number(normalized.seasonYear ?? normalized.season ?? 2026),
-          currentWeek: Number(normalized.currentWeek ?? 1),
-        });
-
-        // Bersihkan kunci lama setelah berhasil dipindahkan ke slot atomik v1
-        window.localStorage.removeItem(oldKey);
-
-        return {
-          state: normalized,
-          wasMigratedFromLegacy: true,
-          recoveryStatus: 'LOADED_PRIMARY',
-          recoveryBanner:
-            'Data karier lama berhasil dimigrasikan ke sistem Salary Cap CBA & Draft Pool.',
-        };
-      } catch {
-        // Lanjut periksa kunci lama berikutnya
       }
+      if (!parsedOld || typeof parsedOld !== 'object') {
+        await idbRemoveItem(pendingKey);
+        continue;
+      }
+
+      const payloadCandidate = sanitizeLegacySaveObject({
+        ...(((parsedOld.payload as Record<string, unknown>) ??
+          parsedOld) as Record<string, unknown>),
+      });
+
+      for (const key of LEGACY_REMOVED_SAVE_KEYS) {
+        delete payloadCandidate[key];
+      }
+
+      const normalized = normalizeFullStateFn(payloadCandidate);
+      const rawClubs = normalized.clubs;
+      const clubsList: Array<Record<string, unknown>> = Array.isArray(rawClubs)
+        ? (rawClubs as Array<Record<string, unknown>>)
+        : isPlainRecord(rawClubs)
+          ? (Object.values(rawClubs) as Array<Record<string, unknown>>)
+          : [];
+      const userClubId = String(normalized.userClubId || '');
+      const userClub =
+        clubsList.find((c) => Boolean(c.isGamer) || String(c.id) === userClubId) ??
+        clubsList[0];
+
+      await saveCareerStateOffline({
+        state: normalized,
+        userClubName: String(userClub?.name || 'Klub Saya'),
+        seasonYear: Number(normalized.seasonYear ?? normalized.season ?? 2026),
+        currentWeek: Number(normalized.currentWeek ?? 1),
+      });
+
+      await idbRemoveItem(pendingKey);
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.removeItem(oldKey);
+      }
+
+      return {
+        state: normalized,
+        wasMigratedFromLegacy: true,
+        recoveryStatus: 'LOADED_PRIMARY',
+        recoveryBanner:
+          'Data karier lama berhasil dimigrasikan dari localStorage ke IndexedDB.',
+      };
+    } catch {
+      // Lanjut periksa kunci lama berikutnya
     }
   }
 

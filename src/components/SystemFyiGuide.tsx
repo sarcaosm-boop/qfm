@@ -4,6 +4,7 @@ import React, { useMemo, useState } from 'react';
 import {
   BookOpen,
   ChevronRight,
+  Compass,
   Newspaper,
   Search,
   X,
@@ -13,6 +14,7 @@ import {
   MANAGER_AUTO_TIPS_100,
   ManagerAutoTip,
 } from '../data/autoTips100';
+import { BEGINNER_QUICK_GUIDE_SECTIONS } from '../data/beginnerTipsAndFlashNews';
 
 export type TipCategoryFilter = 'ALL' | AutoTipCategory;
 
@@ -64,30 +66,49 @@ function getTipNumber(tip: ManagerAutoTip): number {
   return TIP_INDEX_MAP.get(tip.id) ?? 1;
 }
 
+export interface ExtraFlashNewsItem {
+  id: string;
+  badge: string;
+  text: string;
+}
+
 interface FlashNewsTickerProps {
   onOpenAllTipsModal?: () => void;
+  extraFlashItems?: ExtraFlashNewsItem[];
 }
 
 export const FlashNewsTicker: React.FC<FlashNewsTickerProps> = ({
   onOpenAllTipsModal,
+  extraFlashItems = [],
 }) => {
+  const combinedItems = useMemo<ExtraFlashNewsItem[]>(() => {
+    const base = MANAGER_AUTO_TIPS_100.map((tip) => ({
+      id: tip.id,
+      badge: tip.badge,
+      text: tip.text,
+    }));
+    return extraFlashItems.length > 0 ? [...extraFlashItems, ...base] : base;
+  }, [extraFlashItems]);
+
   const [currentIndex, setCurrentIndex] = useState<number>(() =>
-    Math.floor(Math.random() * MANAGER_AUTO_TIPS_100.length)
+    extraFlashItems.length > 0
+      ? 0
+      : Math.floor(Math.random() * MANAGER_AUTO_TIPS_100.length)
   );
   const [cycleKey, setCycleKey] = useState<number>(0);
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [isCollapsed, setIsCollapsed] = useState<boolean>(false);
 
-  const activeTip =
-    MANAGER_AUTO_TIPS_100[currentIndex] ?? MANAGER_AUTO_TIPS_100[0];
-
+  const safeIndex =
+    combinedItems.length > 0 ? currentIndex % combinedItems.length : 0;
+  const activeTip = combinedItems[safeIndex] ?? combinedItems[0];
   // Durasi proporsional dengan panjang karakter agar kecepatan baca konsisten di HP & Desktop
   const scrollDurationSec = useMemo(() => {
     return Math.max(11, Math.round(activeTip.text.length * 0.15));
   }, [activeTip.text]);
 
   const handleAdvanceTip = () => {
-    setCurrentIndex((prev) => (prev + 1) % MANAGER_AUTO_TIPS_100.length);
+    setCurrentIndex((prev) => (prev + 1) % combinedItems.length);
     setCycleKey((k) => k + 1);
   };
 
@@ -306,12 +327,15 @@ export const SystemFyiCard: React.FC<SystemFyiCardProps> = ({
 interface SystemFyiModalProps {
   open: boolean;
   onClose: () => void;
+  onStartInteractiveTutorial?: () => void;
 }
 
 export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
   open,
   onClose,
+  onStartInteractiveTutorial,
 }) => {
+  const [modalTab, setModalTab] = useState<'GUIDE' | 'TIPS'>('GUIDE');
   const [categoryFilter, setCategoryFilter] =
     useState<TipCategoryFilter>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
@@ -368,77 +392,149 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
           </button>
         </div>
 
-        <div className="relative">
-          <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
-          <input
-            type="text"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Cari auto-tips (mis. offside, super-sub, kapten, derbi, bola mati, 60%)..."
-            className="min-h-[40px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
-          />
+        <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-950/70 p-1.5">
+          <button
+            type="button"
+            onClick={() => setModalTab('GUIDE')}
+            className={`min-h-[44px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
+              modalTab === 'GUIDE'
+                ? 'bg-emerald-500 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            Panduan Pemula
+          </button>
+          <button
+            type="button"
+            onClick={() => setModalTab('TIPS')}
+            className={`min-h-[44px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
+              modalTab === 'TIPS'
+                ? 'bg-amber-400 text-slate-950'
+                : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+            }`}
+          >
+            Tips Taktis ({MANAGER_AUTO_TIPS_100.length})
+          </button>
         </div>
 
-        <div className="flex flex-wrap gap-1.5">
-          {ALL_CATEGORIES.map((cat) => {
-            const active = categoryFilter === cat.id;
-            const count =
-              cat.id === 'ALL'
-                ? MANAGER_AUTO_TIPS_100.length
-                : MANAGER_AUTO_TIPS_100.filter((t) => t.category === cat.id)
-                    .length;
-            return (
-              <button
-                key={`modal-${cat.id}`}
-                type="button"
-                onClick={() => setCategoryFilter(cat.id)}
-                className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
-                  active
-                    ? 'border-amber-400 bg-amber-400 text-slate-950'
-                    : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
-                }`}
-              >
-                {cat.label} ({count})
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-          {tips.length === 0 ? (
-            <div className="sm:col-span-2 rounded-xl border border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
-              Tidak ada tips yang cocok dengan pencarian &ldquo;{searchQuery}&rdquo;.
-            </div>
-          ) : (
-            tips.map((tip) => {
-              const accent = CATEGORY_ACCENT[tip.category];
-              const num = getTipNumber(tip);
-              return (
-                <article
-                  key={tip.id}
-                  className={`rounded-xl border border-slate-800 border-l-4 ${accent.border} bg-slate-950/75 p-3.5 space-y-1.5`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span
-                      className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${accent.badge}`}
-                    >
-                      {tip.badge}
-                    </span>
-                    <span className="font-mono text-[10px] font-semibold text-slate-500">
-                      #{num} · {tip.id}
-                    </span>
+        {modalTab === 'GUIDE' ? (
+          <div className="space-y-3">
+            {onStartInteractiveTutorial && (
+              <div className="flex flex-col gap-2 rounded-xl border border-emerald-500/40 bg-emerald-950/25 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="min-w-0">
+                  <div className="text-xs font-extrabold text-emerald-300">
+                    Tutorial Interaktif Langsung di Layar
                   </div>
-                  <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
-                    {tip.category}
+                  <p className="mt-0.5 text-[11px] text-slate-300">
+                    Ikuti panduan sorotan langkah demi langkah untuk menata
+                    skuad, taktik, cadangan, dan keuangan klub.
                   </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onStartInteractiveTutorial();
+                  }}
+                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                >
+                  <Compass className="h-4 w-4" />
+                  <span>Mulai Tutorial Interaktif</span>
+                </button>
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {BEGINNER_QUICK_GUIDE_SECTIONS.map((sec) => (
+                <article
+                  key={sec.title}
+                  className="space-y-1.5 rounded-xl border border-slate-800 border-l-4 border-l-emerald-400 bg-slate-950/80 p-3.5"
+                >
+                  <h3 className="font-display text-xs font-extrabold text-emerald-300 sm:text-sm">
+                    {sec.title}
+                  </h3>
                   <p className="text-xs leading-relaxed text-slate-200">
-                    {tip.text}
+                    {sec.summary}
                   </p>
                 </article>
-              );
-            })
-          )}
-        </div>
+              ))}
+            </div>
+          </div>
+        ) : (
+          <>
+            <div className="relative">
+              <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-500" />
+              <input
+                type="text"
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                placeholder="Cari auto-tips (mis. offside, super-sub, kapten, derbi, bola mati, 60%)..."
+                className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+              />
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {ALL_CATEGORIES.map((cat) => {
+                const active = categoryFilter === cat.id;
+                const count =
+                  cat.id === 'ALL'
+                    ? MANAGER_AUTO_TIPS_100.length
+                    : MANAGER_AUTO_TIPS_100.filter((t) => t.category === cat.id)
+                        .length;
+                return (
+                  <button
+                    key={`modal-${cat.id}`}
+                    type="button"
+                    onClick={() => setCategoryFilter(cat.id)}
+                    className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                      active
+                        ? 'border-amber-400 bg-amber-400 text-slate-950'
+                        : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
+                    }`}
+                  >
+                    {cat.label} ({count})
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              {tips.length === 0 ? (
+                <div className="sm:col-span-2 rounded-xl border border-slate-800 bg-slate-950/60 p-6 text-center text-xs text-slate-400">
+                  Tidak ada tips yang cocok dengan pencarian &ldquo;{searchQuery}&rdquo;.
+                </div>
+              ) : (
+                tips.map((tip) => {
+                  const accent = CATEGORY_ACCENT[tip.category];
+                  const num = getTipNumber(tip);
+                  return (
+                    <article
+                      key={tip.id}
+                      className={`rounded-xl border border-slate-800 border-l-4 ${accent.border} bg-slate-950/75 p-3.5 space-y-1.5`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span
+                          className={`rounded-md border px-2 py-0.5 font-mono text-[10px] font-bold ${accent.badge}`}
+                        >
+                          {tip.badge}
+                        </span>
+                        <span className="font-mono text-[10px] font-semibold text-slate-500">
+                          #{num} · {tip.id}
+                        </span>
+                      </div>
+                      <p className="text-[10px] font-semibold uppercase tracking-wider text-slate-400">
+                        {tip.category}
+                      </p>
+                      <p className="text-xs leading-relaxed text-slate-200">
+                        {tip.text}
+                      </p>
+                    </article>
+                  );
+                })
+              )}
+            </div>
+          </>
+        )}
 
         <button
           type="button"

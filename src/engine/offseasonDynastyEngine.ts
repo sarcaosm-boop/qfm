@@ -36,6 +36,11 @@ import {
   type TraitEvolutionEvent,
 } from './dynamicTraitsAndSalaryEngine';
 import type { ClubSeasonTraitTracking } from './seasonEngine';
+import {
+  computePlayerRetirementProbability,
+  evolveReservePlayerProportional,
+  normalizeUnifiedFirstAndReserveSquads,
+} from './squadAndStatsCoreEngine';
 
 export type OffseasonPhaseStep =
   | 'FINANCE_AND_AWARDS'
@@ -510,8 +515,12 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       const nextAge = player.age + 1;
       const oldOvr = player.overall;
 
-      // Cek pensiun veteran usia >= 36 dengan OVR <= 74
-      if (nextAge >= 36 && oldOvr <= 74 && club.roster.length > 18) {
+      // Cek pensiun realistis berbasis usia & menit bermain (pemain 32+ jarang main jauh lebih mungkin pensiun)
+      const retirementEval = computePlayerRetirementProbability({
+        player,
+        totalSeasonLeagueMatches: 38,
+      });
+      if (retirementEval.shouldRetire && club.roster.length > 18) {
         if (club.id === userClubId) {
           userLogs.push({
             playerId: player.id,
@@ -667,53 +676,42 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       });
     }
 
-    const nextReserveRoster = (club.reserveAcademyRoster ?? []).map(
-      (resPlayer, idx) => {
-        const nextResAge = resPlayer.age + 1;
-        if (nextResAge > 24) {
-          // Lulus usia cadangan -> ganti prospek akademi U-17 baru agar kedalaman tetap 18 pemain
-          const freshPot = Math.max(76, Math.min(88, resPlayer.potential));
-          const freshOvr = Math.max(60, Math.min(66, resPlayer.overall - 4));
-          return {
-            ...resPlayer,
-            name: `Akademi ${club.shortName} #${idx + 1}`,
-            age: 17,
-            overall: freshOvr,
-            potential: freshPot,
-            stamina: 96,
-            contract: {
-              ...resPlayer.contract,
-              annualSalary: 0.35,
-              yearsRemaining: 3,
-              contractType: 'TWO_WAY' as const,
-              yearsWithClub: 1,
-              hasTeamOption: true,
-              isTwoWay: true,
-            },
-          };
+    const nextReserveRoster: DynastyPlayerEntity[] = (
+      club.reserveAcademyRoster ?? []
+    )
+      .map((resPlayer): DynastyPlayerEntity | null => {
+        const retirementCheck = computePlayerRetirementProbability({
+          player: resPlayer,
+          totalSeasonLeagueMatches: 38,
+        });
+        if (retirementCheck.shouldRetire) {
+          return null;
         }
-        const canGrow = resPlayer.overall < resPlayer.potential;
-        const delta = canGrow
-          ? Math.min(
-              resPlayer.potential - resPlayer.overall,
-              1 + devBoost + (resPlayer.potential - resPlayer.overall >= 12 ? 1 : 0)
-            )
-          : 0;
+        const evolved = evolveReservePlayerProportional({
+          player: resPlayer,
+          coachDevelopmentRating: club.coach?.playerDevelopment ?? 72,
+        });
         return {
-          ...resPlayer,
-          age: nextResAge,
-          overall: Math.min(resPlayer.potential, resPlayer.overall + delta),
+          ...evolved.updatedPlayer,
+          age: resPlayer.age + 1,
           stamina: 96,
+          reserveStats: {
+            appearances: 0,
+            goals: 0,
+            assists: 0,
+            cleanSheets: 0,
+            averageRating: 6.5,
+          },
           contract: {
-            ...resPlayer.contract,
-            yearsWithClub: resPlayer.contract.yearsWithClub + 1,
-            isTwoWay: nextResAge <= 21,
+            ...evolved.updatedPlayer.contract,
+            yearsWithClub: evolved.updatedPlayer.contract.yearsWithClub + 1,
+            isTwoWay: false,
           },
         };
-      }
-    );
+      })
+      .filter((p): p is DynastyPlayerEntity => p !== null);
 
-    return {
+    const unifiedClub = normalizeUnifiedFirstAndReserveSquads({
       ...club,
       presidentTraits: evolutionRes.updatedPresidentTraits,
       coach: club.coach
@@ -725,7 +723,8 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       roster: nextRoster,
       reserveAcademyRoster:
         nextReserveRoster.length > 0 ? nextReserveRoster : club.reserveAcademyRoster,
-    };
+    });
+    return unifiedClub;
   });
 
   return {

@@ -3559,6 +3559,33 @@ export function applyMatchResultToPlayers(params: {
 
     p.seasonKeyDuelsWon += statLine.keyDuelsWon;
     p.seasonH2hDeltaSum += h2hMap.get(pid) ?? 0;
+    p.seasonPassesCompleted =
+      (p.seasonPassesCompleted ?? 0) + (statLine.passesCompleted ?? 0);
+    p.seasonPassesAttempted =
+      (p.seasonPassesAttempted ?? 0) + (statLine.passesAttempted ?? 0);
+    p.seasonDribblesCompleted =
+      (p.seasonDribblesCompleted ?? 0) + (statLine.dribblesCompleted ?? 0);
+    p.seasonDribblesAttempted =
+      (p.seasonDribblesAttempted ?? 0) + (statLine.dribblesAttempted ?? 0);
+    p.seasonTacklesAndInterceptions =
+      (p.seasonTacklesAndInterceptions ?? 0) +
+      (statLine.tacklesAndInterceptions ?? 0);
+    p.seasonTechnicalTotals = {
+      appearances: p.seasonApps,
+      minutesPlayed: p.seasonMinutes ?? 0,
+      goals: p.seasonGoals,
+      assists: p.seasonAssists,
+      passesCompleted: p.seasonPassesCompleted,
+      passesAttempted: p.seasonPassesAttempted,
+      dribblesCompleted: p.seasonDribblesCompleted,
+      dribblesAttempted: p.seasonDribblesAttempted,
+      tacklesAndInterceptions: p.seasonTacklesAndInterceptions,
+      saves: p.seasonSaves + (statLine.assignedPos === 'GK' ? statLine.saves : 0),
+      cleanSheets:
+        p.seasonCleanSheets +
+        (statLine.assignedPos === 'GK' && statLine.goalsConceded === 0 ? 1 : 0),
+      averageRating: p.seasonAvgRating ?? 6.5,
+    };
 
     const loss = result.playerStaminaLoss[pid] ?? 0;
     const weeklyRecovery = p.age <= 23 ? 12 : p.age <= 28 ? 11 : p.age <= 31 ? 10 : 9;
@@ -5024,6 +5051,33 @@ export function commitMatchweekResultsToSeason(
       p.seasonClearances = (p.seasonClearances ?? 0) + (perf?.clearances ?? 0);
       p.seasonShotsBlocked =
         (p.seasonShotsBlocked ?? 0) + (perf?.shotsBlocked ?? 0);
+      p.seasonPassesCompleted =
+        (p.seasonPassesCompleted ?? 0) + (statLine.passesCompleted ?? 0);
+      p.seasonPassesAttempted =
+        (p.seasonPassesAttempted ?? 0) + (statLine.passesAttempted ?? 0);
+      p.seasonDribblesCompleted =
+        (p.seasonDribblesCompleted ?? 0) + (statLine.dribblesCompleted ?? 0);
+      p.seasonDribblesAttempted =
+        (p.seasonDribblesAttempted ?? 0) + (statLine.dribblesAttempted ?? 0);
+      p.seasonTacklesAndInterceptions =
+        (p.seasonTacklesAndInterceptions ?? 0) +
+        (statLine.tacklesAndInterceptions ?? 0);
+      p.seasonTechnicalTotals = {
+        appearances: nextApps,
+        minutesPlayed: p.seasonMinutes ?? 0,
+        goals: p.seasonGoals,
+        assists: p.seasonAssists,
+        passesCompleted: p.seasonPassesCompleted,
+        passesAttempted: p.seasonPassesAttempted,
+        dribblesCompleted: p.seasonDribblesCompleted,
+        dribblesAttempted: p.seasonDribblesAttempted,
+        tacklesAndInterceptions: p.seasonTacklesAndInterceptions,
+        saves: p.seasonSaves + (perf?.saves ?? statLine.saves ?? 0),
+        cleanSheets:
+          p.seasonCleanSheets +
+          (statLine.assignedPos === 'GK' && statLine.goalsConceded === 0 ? 1 : 0),
+        averageRating: p.seasonAvgRating ?? 6.5,
+      };
       p.seasonKeyDuelsWon += statLine.keyDuelsWon;
       p.seasonH2hDeltaSum += h2hMap.get(pid) ?? 0;
       const blundersInMatch =

@@ -23,6 +23,7 @@ import {
   deriveInitialPresidentTraits,
   type DynamicTrait,
 } from './dynamicTraitsAndSalaryEngine';
+import { getScoutingOutlookSummary } from '../utils/scoutingLabel';
 
 export const CBA_CONSTANTS = {
   SALARY_FLOOR: RATIONALIZED_CAP_RULES.SALARY_FLOOR, // €45.0 Juta / musim
@@ -526,6 +527,7 @@ export function toDynastyPlayerEntity(player: Player): DynastyPlayerEntity {
     id: enriched.id,
     name: enriched.name,
     age: enriched.age,
+    nationality: enriched.nationality,
     shirtNumber: Number(enriched.shirtNumber ?? 14),
     primaryPosition,
     secondaryPositions,
@@ -740,7 +742,13 @@ export function toClubEntity(params: {
   seasonYear?: number;
 }): ClubEntity {
   const { club, coach, players, seasonYear = 1 } = params;
-  const squadIds = Array.from(new Set([...club.startingXI, ...club.bench]));
+  const squadIds = Array.from(
+    new Set([
+      ...club.startingXI,
+      ...club.bench,
+      ...(club.reserveIds ?? []),
+    ])
+  );
   const roster = squadIds
     .map((id) => players[id])
     .filter((p): p is Player => Boolean(p))
@@ -2380,7 +2388,12 @@ export function generateAnnualDraftPool(
       overall: baseOvr,
       potential,
       archetype: ARCHETYPES[pos] || 'Talenta Serba Bisa',
-      scoutingSummary: `Proyeksi Putaran ${isFirstRound ? '1' : '2'} • Potensi puncak OVR ${potential}`,
+      scoutingSummary: getScoutingOutlookSummary(
+        baseOvr,
+        potential,
+        18 + (i % 3),
+        isFirstRound
+      ),
       projectedRound: isFirstRound ? 1 : 2,
       rookieScaleSalary,
     });

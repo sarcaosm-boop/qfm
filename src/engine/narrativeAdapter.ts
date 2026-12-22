@@ -21,6 +21,10 @@ import {
   computeCoachTraitModifiers,
   type DynamicTrait,
 } from './dynamicTraitsAndSalaryEngine';
+import {
+  selectContextualPressTemplate,
+  type PressChoiceOption,
+} from '../data/pressAndMediaScoutingEngine';
 
 export type GameLifecyclePhase =
   | 'PERSIAPAN_LINEUP'
@@ -35,6 +39,7 @@ export interface ClubAtmosphereState {
   suspendedPlayerIds: string[]; // ID pemain yang kena skorsing laga berikutnya
   recentFormStreak: Array<'W' | 'D' | 'L'>; // 5 laga terakhir
   lastMediaHeadline?: string;
+  lastCoachTipNote?: string;
 }
 
 export interface LineupSlotAssignment {
@@ -63,6 +68,8 @@ export interface PressConferenceOption {
   moraleDelta: number;
   boardDelta: number;
   supporterDelta: number;
+  mediaHeadline?: string;
+  coachTipNote?: string;
 }
 
 export interface PostMatchMediaPackage {
@@ -77,7 +84,9 @@ export interface PostMatchMediaPackage {
     | 'REGULER';
   motmBadgeText: string;
   motmSummary: string;
+  journalistOutlet?: string;
   journalistQuestion: string;
+  templateId?: string;
   options: PressConferenceOption[];
   baseMoraleDelta: number;
   baseBoardDelta: number;
@@ -114,6 +123,11 @@ export function ensureClubAtmosphereState(
       typeof raw?.lastMediaHeadline === 'string' &&
       raw.lastMediaHeadline.trim().length > 0
         ? raw.lastMediaHeadline
+        : undefined,
+    lastCoachTipNote:
+      typeof raw?.lastCoachTipNote === 'string' &&
+      raw.lastCoachTipNote.trim().length > 0
+        ? raw.lastCoachTipNote
         : undefined,
   };
 }
@@ -497,27 +511,6 @@ export function computeBoundedAtmosphereMultiplier(params: {
   return 1 + clamp(moraleEffect + homeCrowdEffect, -0.04, 0.04);
 }
 
-function makePressOption(params: {
-  id: PressConferenceOption['id'];
-  stanceTitle: string;
-  buttonLabel: string;
-  coachQuote: string;
-  moraleDelta: number;
-  boardDelta: number;
-  supporterDelta: number;
-}): PressConferenceOption {
-  return {
-    id: params.id,
-    stanceTitle: params.stanceTitle,
-    buttonLabel: params.buttonLabel,
-    label: `${params.stanceTitle}: "${params.buttonLabel}"`,
-    coachQuote: params.coachQuote,
-    moraleDelta: params.moraleDelta,
-    boardDelta: params.boardDelta,
-    supporterDelta: params.supporterDelta,
-  };
-}
-
 function pickRotatedTemplate(
   templates: string[],
   seed: number,
@@ -563,6 +556,10 @@ export function buildPostMatchMediaPackage(params: {
   }>;
   motmName?: string;
   motmRating?: number;
+  coachName?: string;
+  hasYoungStarter?: boolean;
+  injuredCount?: number;
+  isTransferWindowOpen?: boolean;
   coachTraits?: DynamicTrait[];
   presidentTraits?: DynamicTrait[];
   isLeadingAtHalfTime?: boolean;
@@ -582,6 +579,10 @@ export function buildPostMatchMediaPackage(params: {
     timelineEvents,
     motmName = 'Pemain Terbaik Laga',
     motmRating = 8.1,
+    coachName = 'Pelatih Kepala',
+    hasYoungStarter = false,
+    injuredCount = 0,
+    isTransferWindowOpen = false,
     coachTraits = [],
     presidentTraits = [],
     isLeadingAtHalfTime = false,
@@ -638,343 +639,161 @@ export function buildPostMatchMediaPackage(params: {
       e.minute >= 85
   );
 
-  // Prioritas 1: Kejutan Besar (Giant Killing)
+  // Pilih template konferensi pers realistis (25 template tanpa label dampak pada pilihan)
+  const pressSeed =
+    matchweek * 13 +
+    userGoals * 7 +
+    opponentGoals * 5 +
+    userClubName.length * 3 +
+    opponentClubName.length;
+  const template = selectContextualPressTemplate({
+    goalsFor: userGoals,
+    goalsAgainst: opponentGoals,
+    isBigMatchOrDerby: Boolean(isDerby || isGiantKilling),
+    hasYoungStarter,
+    injuredCount,
+    isTransferWindowOpen,
+    seed: pressSeed,
+  });
+
+  const toneToId: Record<PressChoiceOption['tone'], PressConferenceOption['id']> = {
+    PASSIONATE_BOLD: 'TEGAS',
+    CALM_ANALYTICAL: 'RENDAH_HATI',
+    PROTECTIVE_TEAM: 'LINDUNGI_TIM',
+  };
+  const usedIds = new Set<PressConferenceOption['id']>();
+  const fallbackIds: PressConferenceOption['id'][] = [
+    'RENDAH_HATI',
+    'TEGAS',
+    'LINDUNGI_TIM',
+  ];
+
+  const mappedOptions: PressConferenceOption[] = template.options.map((opt) => {
+    let mappedId = toneToId[opt.tone];
+    if (usedIds.has(mappedId)) {
+      mappedId =
+        fallbackIds.find((fid) => !usedIds.has(fid)) ?? 'RENDAH_HATI';
+    }
+    usedIds.add(mappedId);
+    const resolvedHeadline = opt.mediaHeadlineTemplate
+      .replace(/\{coach\}/g, coachName)
+      .replace(/\{club\}/g, userClubName);
+    return {
+      id: mappedId,
+      stanceTitle: `Pernyataan ${opt.id}`,
+      buttonLabel: opt.managerQuote,
+      label: opt.managerQuote,
+      coachQuote: opt.managerQuote,
+      moraleDelta: opt.moraleDelta,
+      boardDelta: opt.boardDelta,
+      supporterDelta: opt.supporterDelta,
+      mediaHeadline: resolvedHeadline,
+      coachTipNote: opt.coachTipNote,
+    };
+  });
+
+  // Tentukan kategori & headline laga utama dari fakta timeline
+  let category: PostMatchMediaPackage['category'] = 'REGULER';
+  let headline = '';
+  let subheadline = '';
+  let baseMoraleDelta = isWin ? 5 : isDraw ? 0 : -4;
+  let baseBoardDelta = (isWin ? 4 : isDraw ? 0 : -3) + luxuryTaxBoardPenalty + traitBoardDelta;
+  let baseSupporterDelta = (isWin ? 5 : isDraw ? 0 : -3) + traitSupporterDelta;
+
   if (isGiantKilling && (isWin || isDraw)) {
-    return {
-      headline: isWin
-        ? `Kejutan Besar! ${userClubName} Tumbangkan ${opponentClubName} Lewat Skema ${userPhilosophy}`
-        : `${userClubName} Tahan Imbang Raksasa ${opponentClubName} dengan Disiplin Tinggi`,
-      subheadline: `Strategi ${userPhilosophy} meredam kekuatan ${opponentClubName} dalam laga berakhir ${userGoals}-${opponentGoals}.${budgetNote}`,
-      category: 'KEJUTAN_BESAR',
-      motmBadgeText,
-      motmSummary: `${motmName} tampil gemilang dengan rating ${motmRating.toFixed(1)}.`,
-      journalistQuestion: `Banyak pengamat memprediksi ${opponentClubName} akan menang mudah hari ini. Apa kunci keberhasilan tim Anda mematahkan prediksi tersebut?`,
-      baseMoraleDelta: 9,
-      baseBoardDelta: 8 + luxuryTaxBoardPenalty + traitBoardDelta,
-      baseSupporterDelta: 8 + traitSupporterDelta,
-      options: [
-        makePressOption({
-          id: 'TEGAS',
-          stanceTitle: 'Tegas',
-          buttonLabel:
-            'Kami membuktikan taktik kami mampu mengalahkan siapa saja.',
-          coachQuote:
-            'Kami tidak pernah gentar oleh nama besar. Rencana permainan berjalan sempurna.',
-          moraleDelta: 3,
-          boardDelta: 2,
-          supporterDelta: 3,
-        }),
-        makePressOption({
-          id: 'RENDAH_HATI',
-          stanceTitle: 'Rendah Hati',
-          buttonLabel: 'Ini baru satu laga, fokus kami tetap ke pekan depan.',
-          coachQuote:
-            'Hasil yang patut disyukuri, tetapi perjalanan musim masih panjang dan kami harus membumi.',
-          moraleDelta: 1,
-          boardDelta: 3,
-          supporterDelta: 1,
-        }),
-        makePressOption({
-          id: 'LINDUNGI_TIM',
-          stanceTitle: 'Puji Skuad',
-          buttonLabel:
-            'Kredit penuh untuk kerja keras seluruh pemain di lapangan.',
-          coachQuote:
-            'Para pemain berlari tanpa henti sepanjang 90 menit. Kemenangan ini milik ruang ganti.',
-          moraleDelta: 4,
-          boardDelta: 1,
-          supporterDelta: 2,
-        }),
-      ],
-    };
-  }
-
-  // Prioritas 2: Laga Derbi
-  if (isDerby) {
-    return {
-      headline: isWin
-        ? `${userClubName} Rajai Laga Derbi! ${opponentClubName} Takluk ${userGoals}-${opponentGoals}`
-        : isDraw
-          ? `Derbi Panas ${userClubName} Kontra ${opponentClubName} Berakhir Sama Kuat ${userGoals}-${opponentGoals}`
-          : `Pil Pahit Derbi: ${userClubName} Akui Keunggulan ${opponentClubName} ${userGoals}-${opponentGoals}`,
-      subheadline: `Atmosfer stadion membara sepanjang 90 menit dalam duel penuh gengsi antarkota.${budgetNote}`,
-      category: 'DERBI',
-      motmBadgeText,
-      motmSummary: `${motmName} menjadi sorotan utama laga derbi (Rating ${motmRating.toFixed(1)}).`,
-      journalistQuestion: `Laga derbi selalu menguras emosi suporter dan pemain. Bagaimana Anda menilai mentalitas skuad Anda hari ini?`,
-      baseMoraleDelta: isWin ? 8 : isDraw ? 1 : -7,
-      baseBoardDelta: (isWin ? 7 : isDraw ? 0 : -6) + luxuryTaxBoardPenalty + traitBoardDelta,
-      baseSupporterDelta: (isWin ? 9 : isDraw ? 1 : -7) + traitSupporterDelta,
-      options: [
-        makePressOption({
-          id: 'TEGAS',
-          stanceTitle: 'Tegas',
-          buttonLabel:
-            'Derbi adalah soal harga diri, dan standar kami harus selalu di atas.',
-          coachQuote:
-            'Di laga sebesar ini, detail kecil menentukan segalanya. Kami akan terus menuntut standar tertinggi.',
-          moraleDelta: 2,
-          boardDelta: 2,
-          supporterDelta: 3,
-        }),
-        makePressOption({
-          id: 'RENDAH_HATI',
-          stanceTitle: 'Analitis',
-          buttonLabel:
-            'Kami akan mengevaluasi transisi permainan untuk laga berikutnya.',
-          coachQuote:
-            'Kami mencatat beberapa celah taktis yang harus segera diperbaiki di sesi latihan.',
-          moraleDelta: 1,
-          boardDelta: 3,
-          supporterDelta: 0,
-        }),
-        makePressOption({
-          id: 'LINDUNGI_TIM',
-          stanceTitle: 'Bela Pemain',
-          buttonLabel:
-            'Skuad sudah memberikan segalanya demi lambang di dada.',
-          coachQuote:
-            'Saya bangga dengan keberanian para pemain menghadapi tekanan stadion hari ini.',
-          moraleDelta: 4,
-          boardDelta: 0,
-          supporterDelta: 2,
-        }),
-      ],
-    };
-  }
-
-  // Prioritas 3: Kartu Merah yang Memengaruhi Laga
-  if (userRedCards.length > 0) {
+    category = 'KEJUTAN_BESAR';
+    headline = isWin
+      ? `Kejutan Besar! ${userClubName} Tumbangkan ${opponentClubName} Lewat Skema ${userPhilosophy}`
+      : `${userClubName} Tahan Imbang Raksasa ${opponentClubName} dengan Disiplin Tinggi`;
+    subheadline = `Strategi ${userPhilosophy} meredam kekuatan ${opponentClubName} dalam laga berakhir ${userGoals}-${opponentGoals}.${budgetNote}`;
+    baseMoraleDelta = 9;
+    baseBoardDelta = 8 + luxuryTaxBoardPenalty + traitBoardDelta;
+    baseSupporterDelta = 8 + traitSupporterDelta;
+  } else if (isDerby) {
+    category = 'DERBI';
+    headline = isWin
+      ? `${userClubName} Rajai Laga Derbi! ${opponentClubName} Takluk ${userGoals}-${opponentGoals}`
+      : isDraw
+        ? `Derbi Panas ${userClubName} Kontra ${opponentClubName} Berakhir Sama Kuat ${userGoals}-${opponentGoals}`
+        : `Pil Pahit Derbi: ${userClubName} Akui Keunggulan ${opponentClubName} ${userGoals}-${opponentGoals}`;
+    subheadline = `Atmosfer stadion membara sepanjang 90 menit dalam duel penuh gengsi antarkota.${budgetNote}`;
+    baseMoraleDelta = isWin ? 8 : isDraw ? 1 : -7;
+    baseBoardDelta = (isWin ? 7 : isDraw ? 0 : -6) + luxuryTaxBoardPenalty + traitBoardDelta;
+    baseSupporterDelta = (isWin ? 9 : isDraw ? 1 : -7) + traitSupporterDelta;
+  } else if (userRedCards.length > 0) {
     const primaryRed = userRedCards[0];
     const offenderName =
       primaryRed.animationCue?.actorPlayerName || 'pemain kami';
     const redMinute = primaryRed.minute;
-    return {
-      headline: isWin
-        ? `Bermain 10 Orang Sejak Menit ${redMinute}', ${userClubName} Tetap Bungkam ${opponentClubName} ${userGoals}-${opponentGoals}`
-        : `Petaka Kartu Merah ${offenderName} (Menit ${redMinute}') Buyarkan Rencana ${userClubName}`,
-      subheadline: `Insiden kartu merah ${offenderName} pada menit ${redMinute}' memaksa ${userClubName} mengubah pendekatan permainan di sisa waktu.${budgetNote}`,
-      category: 'KARTU_MERAH',
-      motmBadgeText,
-      motmSummary: `${motmName} mencatat rating ${motmRating.toFixed(1)} di tengah laga penuh tensi.`,
-      journalistQuestion: `Kartu merah yang diterima ${offenderName} pada menit ${redMinute}' menjadi titik balik pertandingan. Bagaimana sikap Anda terhadap insiden tersebut?`,
-      baseMoraleDelta: isWin ? 6 : -6,
-      baseBoardDelta: (isWin ? 4 : -5) + luxuryTaxBoardPenalty + traitBoardDelta,
-      baseSupporterDelta: (isWin ? 6 : -4) + traitSupporterDelta,
-      options: [
-        makePressOption({
-          id: 'TEGAS',
-          stanceTitle: 'Disiplin',
-          buttonLabel:
-            'Tidak ada toleransi untuk pelanggaran ceroboh yang merugikan tim.',
-          coachQuote:
-            'Kedisiplinan adalah fondasi taktik kami. Hal seperti ini tidak boleh terulang.',
-          moraleDelta: -1,
-          boardDelta: 4,
-          supporterDelta: 2,
-        }),
-        makePressOption({
-          id: 'RENDAH_HATI',
-          stanceTitle: 'Netral',
-          buttonLabel:
-            'Kami menghormati keputusan wasit dan fokus menyiapkan penggantinya.',
-          coachQuote:
-            'Hukuman skorsing sudah menanti, jadi kami langsung menyiapkan rotasi untuk pekan depan.',
-          moraleDelta: 1,
-          boardDelta: 2,
-          supporterDelta: 1,
-        }),
-        makePressOption({
-          id: 'LINDUNGI_TIM',
-          stanceTitle: 'Lindungi Pemain',
-          buttonLabel:
-            'Itu murni duel perebutan bola dalam tensi tinggi.',
-          coachQuote: `${offenderName} hanya berusaha memenangkan bola. Ia tetap mendapat dukungan penuh tim.`,
-          moraleDelta: 4,
-          boardDelta: -1,
-          supporterDelta: 1,
-        }),
-      ],
-    };
-  }
-
-  // Prioritas 4: Gol Penentu Menit 85'+
-  if (lateUserGoals.length > 0 && (isWin || isDraw)) {
+    category = 'KARTU_MERAH';
+    headline = isWin
+      ? `Bermain 10 Orang Sejak Menit ${redMinute}', ${userClubName} Tetap Bungkam ${opponentClubName} ${userGoals}-${opponentGoals}`
+      : `Petaka Kartu Merah ${offenderName} (Menit ${redMinute}') Buyarkan Rencana ${userClubName}`;
+    subheadline = `Insiden kartu merah ${offenderName} pada menit ${redMinute}' memaksa ${userClubName} mengubah pendekatan permainan di sisa waktu.${budgetNote}`;
+    baseMoraleDelta = isWin ? 6 : -6;
+    baseBoardDelta = (isWin ? 4 : -5) + luxuryTaxBoardPenalty + traitBoardDelta;
+    baseSupporterDelta = (isWin ? 6 : -4) + traitSupporterDelta;
+  } else if (lateUserGoals.length > 0 && (isWin || isDraw)) {
     const heroEvent = lateUserGoals[lateUserGoals.length - 1];
     const heroName = heroEvent.animationCue?.actorPlayerName || motmName;
     const lateMinute = heroEvent.minute;
-    return {
-      headline: isWin
-        ? `Drama Menit Akhir! Gol ${heroName} (${lateMinute}') Pastikan Kemenangan ${userClubName} Atas ${opponentClubName}`
-        : `Gol Telat ${heroName} (${lateMinute}') Selamatkan ${userClubName} dari Kekalahan`,
-      subheadline: `Ketahanan fisik hingga menit ${lateMinute}' membuahkan hasil krusial (${userGoals}-${opponentGoals}).${budgetNote}`,
-      category: 'DRAMA_MENIT_AKHIR',
-      motmBadgeText,
-      motmSummary: `${motmName} memimpin performa tim dengan rating ${motmRating.toFixed(1)}.`,
-      journalistQuestion: `Gol krusial ${heroName} pada menit ${lateMinute}' menegaskan determinasi tinggi tim Anda. Apakah ini bagian dari skema kebugaran dan taktik Anda?`,
-      baseMoraleDelta: isWin ? 7 : 3,
-      baseBoardDelta: (isWin ? 5 : 2) + luxuryTaxBoardPenalty + traitBoardDelta,
-      baseSupporterDelta: (isWin ? 7 : 4) + traitSupporterDelta,
-      options: [
-        makePressOption({
-          id: 'TEGAS',
-          stanceTitle: 'Tegas',
-          buttonLabel:
-            'Pertandingan baru selesai saat peluit panjang berbunyi.',
-          coachQuote:
-            'Kami melatih intensitas hingga menit ke-95, dan hari ini lawan kehabisan bensin.',
-          moraleDelta: 3,
-          boardDelta: 2,
-          supporterDelta: 2,
-        }),
-        makePressOption({
-          id: 'RENDAH_HATI',
-          stanceTitle: 'Evaluatif',
-          buttonLabel:
-            'Kami senang dengan gol akhir, tapi seharusnya bisa mengunci laga lebih cepat.',
-          coachQuote:
-            'Penyelesaian akhir di babak pertama perlu lebih klinis agar tidak menunggu hingga menit akhir.',
-          moraleDelta: 1,
-          boardDelta: 3,
-          supporterDelta: 1,
-        }),
-        makePressOption({
-          id: 'LINDUNGI_TIM',
-          stanceTitle: 'Apresiasi',
-          buttonLabel:
-            'Mental pantang menyerah para pemain layak mendapat pujian.',
-          coachQuote: `Keyakinan ${heroName} dan rekan-rekannya tidak pernah padam sedetik pun.`,
-          moraleDelta: 4,
-          boardDelta: 1,
-          supporterDelta: 2,
-        }),
-      ],
-    };
+    category = 'DRAMA_MENIT_AKHIR';
+    headline = isWin
+      ? `Drama Menit Akhir! Gol ${heroName} (${lateMinute}') Pastikan Kemenangan ${userClubName} Atas ${opponentClubName}`
+      : `Gol Telat ${heroName} (${lateMinute}') Selamatkan ${userClubName} dari Kekalahan`;
+    subheadline = `Ketahanan fisik hingga menit ${lateMinute}' membuahkan hasil krusial (${userGoals}-${opponentGoals}).${budgetNote}`;
+    baseMoraleDelta = isWin ? 7 : 3;
+    baseBoardDelta = (isWin ? 5 : 2) + luxuryTaxBoardPenalty + traitBoardDelta;
+    baseSupporterDelta = (isWin ? 7 : 4) + traitSupporterDelta;
+  } else if (isWin && goalDiff >= 3) {
+    category = 'SOROTAN_BINTANG';
+    headline = `Pesta Gol ${userClubName}! ${motmName} Bersinar Saat Bantai ${opponentClubName} ${userGoals}-${opponentGoals}`;
+    subheadline = `Dominasi penuh ${userClubName} dengan pendekatan ${userPhilosophy} tidak memberi ruang bernapas bagi lawan.${coachPressNote}`;
+    baseMoraleDelta = 7;
+    baseBoardDelta = 6 + traitBoardDelta;
+    baseSupporterDelta = 7 + traitSupporterDelta;
+  } else {
+    const rotationSeed =
+      matchweek * 7 + userGoals * 3 + opponentGoals * 5 + userClubName.length;
+    const winHeadlines = [
+      `${userClubName} Petik Poin Penuh Usai Taklukkan ${opponentClubName} ${userGoals}-${opponentGoals}`,
+      `Skema ${userPhilosophy} Efektif, ${userClubName} Atasi Perlawanan ${opponentClubName} ${userGoals}-${opponentGoals}`,
+      `Tiga Poin Penting! ${userClubName} Bungkam ${opponentClubName} dengan Skor ${userGoals}-${opponentGoals}`,
+      `${motmName} Antar ${userClubName} Raih Kemenangan ${userGoals}-${opponentGoals} Atas ${opponentClubName}`,
+    ];
+    const drawHeadlines = [
+      `${userClubName} dan ${opponentClubName} Berbagi Angka dalam Skor ${userGoals}-${opponentGoals}`,
+      `Duel Sengit Tanpa Pemenang: ${userClubName} Imbang ${userGoals}-${opponentGoals} Melawan ${opponentClubName}`,
+      `Skor Sama Kuat ${userGoals}-${opponentGoals} Warnai Pertemuan ${userClubName} Kontra ${opponentClubName}`,
+      `Pertahanan Rapat Bikin ${userClubName} dan ${opponentClubName} Puas Berbagi Satu Poin`,
+    ];
+    const lossHeadlines = [
+      `${userClubName} Harus Mengakui Keunggulan ${opponentClubName} ${userGoals}-${opponentGoals}`,
+      `Laga Berat, ${userClubName} Takluk ${userGoals}-${opponentGoals} di Hadapan ${opponentClubName}`,
+      `Evaluasi Diperlukan Usai ${userClubName} Kehilangan Poin Melawan ${opponentClubName} (${userGoals}-${opponentGoals})`,
+      `${opponentClubName} Redam Taktik ${userPhilosophy}, ${userClubName} Kalah ${userGoals}-${opponentGoals}`,
+    ];
+    headline = pickRotatedTemplate(
+      isWin ? winHeadlines : isDraw ? drawHeadlines : lossHeadlines,
+      rotationSeed,
+      previousHeadline
+    );
+    subheadline = `Pertarungan taktik ketat tersaji antara ${userClubName} dan ${opponentClubName} dalam skor akhir ${userGoals}-${opponentGoals}.${budgetNote}`;
   }
-
-  // Prioritas 5: Kemenangan Telak / Sorotan Bintang (selisih >= 3 gol)
-  if (isWin && goalDiff >= 3) {
-    return {
-      headline: `Pesta Gol ${userClubName}! ${motmName} Bersinar Saat Bantai ${opponentClubName} ${userGoals}-${opponentGoals}`,
-      subheadline: `Dominasi penuh ${userClubName} dengan pendekatan ${userPhilosophy} tidak memberi ruang bernapas bagi lawan.${coachPressNote}`,
-      category: 'SOROTAN_BINTANG',
-      motmBadgeText,
-      motmSummary: `${motmName} tampil luar biasa dan meraih rating ${motmRating.toFixed(1)}.`,
-      journalistQuestion: `${motmName} tampil sangat dominan dalam kemenangan telak hari ini. Seberapa besar perannya dalam skema ${userPhilosophy} Anda?`,
-      baseMoraleDelta: 7,
-      baseBoardDelta: 6 + traitBoardDelta,
-      baseSupporterDelta: 7 + traitSupporterDelta,
-      options: [
-        makePressOption({
-          id: 'TEGAS',
-          stanceTitle: 'Ambisius',
-          buttonLabel:
-            'Standar permainan seperti ini yang ingin kami jaga sepanjang musim.',
-          coachQuote:
-            'Kami tidak boleh cepat puas. Kemenangan besar harus jadi bahan bakar untuk pekan depan.',
-          moraleDelta: 2,
-          boardDelta: 3,
-          supporterDelta: 3,
-        }),
-        makePressOption({
-          id: 'RENDAH_HATI',
-          stanceTitle: 'Rendah Hati',
-          buttonLabel:
-            'Skor akhir terlihat mudah, tetapi kerja taktisnya sangat berat.',
-          coachQuote:
-            'Respek penuh untuk lawan. Kami hanya memanfaatkan setiap momentum yang datang.',
-          moraleDelta: 1,
-          boardDelta: 3,
-          supporterDelta: 1,
-        }),
-        makePressOption({
-          id: 'LINDUNGI_TIM',
-          stanceTitle: 'Puji Kolektif',
-          buttonLabel:
-            'Penampilan brilian individu lahir dari kekompakan seluruh tim.',
-          coachQuote: `${motmName} luar biasa, tetapi suplai bola dan pressing kolektif seluruh pemain adalah kuncinya.`,
-          moraleDelta: 4,
-          boardDelta: 1,
-          supporterDelta: 2,
-        }),
-      ],
-    };
-  }
-
-  // Prioritas 6: Berita Laga Reguler (Rotasi 4 Templat Anti-Pengulangan)
-  const rotationSeed =
-    matchweek * 7 + userGoals * 3 + opponentGoals * 5 + userClubName.length;
-
-  const winHeadlines = [
-    `${userClubName} Petik Poin Penuh Usai Taklukkan ${opponentClubName} ${userGoals}-${opponentGoals}`,
-    `Skema ${userPhilosophy} Efektif, ${userClubName} Atasi Perlawanan ${opponentClubName} ${userGoals}-${opponentGoals}`,
-    `Tiga Poin Penting! ${userClubName} Bungkam ${opponentClubName} dengan Skor ${userGoals}-${opponentGoals}`,
-    `${motmName} Antar ${userClubName} Raih Kemenangan ${userGoals}-${opponentGoals} Atas ${opponentClubName}`,
-  ];
-  const drawHeadlines = [
-    `${userClubName} dan ${opponentClubName} Berbagi Angka dalam Skor ${userGoals}-${opponentGoals}`,
-    `Duel Sengit Tanpa Pemenang: ${userClubName} Imbang ${userGoals}-${opponentGoals} Melawan ${opponentClubName}`,
-    `Skor Sama Kuat ${userGoals}-${opponentGoals} Warnai Pertemuan ${userClubName} Kontra ${opponentClubName}`,
-    `Pertahanan Rapat Bikin ${userClubName} dan ${opponentClubName} Puas Berbagi Satu Poin`,
-  ];
-  const lossHeadlines = [
-    `${userClubName} Harus Mengakui Keunggulan ${opponentClubName} ${userGoals}-${opponentGoals}`,
-    `Laga Berat, ${userClubName} Takluk ${userGoals}-${opponentGoals} di Hadapan ${opponentClubName}`,
-    `Evaluasi Diperlukan Usai ${userClubName} Kehilangan Poin Melawan ${opponentClubName} (${userGoals}-${opponentGoals})`,
-    `${opponentClubName} Redam Taktik ${userPhilosophy}, ${userClubName} Kalah ${userGoals}-${opponentGoals}`,
-  ];
-
-  const chosenHeadline = pickRotatedTemplate(
-    isWin ? winHeadlines : isDraw ? drawHeadlines : lossHeadlines,
-    rotationSeed,
-    previousHeadline
-  );
 
   return {
-    headline: chosenHeadline,
-    subheadline: `Pertarungan taktik ketat tersaji antara ${userClubName} dan ${opponentClubName} dalam skor akhir ${userGoals}-${opponentGoals}.${budgetNote}`,
-    category: 'REGULER',
+    headline,
+    subheadline,
+    category,
     motmBadgeText,
-    motmSummary: `${motmName} meraih predikat Pemain Terbaik dengan rating ${motmRating.toFixed(1)}.`,
-    journalistQuestion: `Bagaimana evaluasi Anda terhadap penerapan taktik ${userPhilosophy} dalam pertandingan melawan ${opponentClubName} tadi?`,
-    baseMoraleDelta: isWin ? 5 : isDraw ? 0 : -4,
-    baseBoardDelta: (isWin ? 4 : isDraw ? 0 : -3) + luxuryTaxBoardPenalty + traitBoardDelta,
-    baseSupporterDelta: (isWin ? 5 : isDraw ? 0 : -3) + traitSupporterDelta,
-    options: [
-      makePressOption({
-        id: 'TEGAS',
-        stanceTitle: 'Tegas',
-        buttonLabel:
-          'Kami akan terus mempertajam eksekusi taktik untuk naik di klasemen.',
-        coachQuote:
-          'Setiap pekan adalah ujian konsistensi. Kami tahu persis area mana yang harus ditingkatkan.',
-        moraleDelta: 2,
-        boardDelta: 2,
-        supporterDelta: 2,
-      }),
-      makePressOption({
-        id: 'RENDAH_HATI',
-        stanceTitle: 'Fokus',
-        buttonLabel:
-          'Kami langsung mengalihkan perhatian ke persiapan susunan pemain pekan depan.',
-        coachQuote:
-          'Kebugaran pemain adalah prioritas utama kami menghadapi jadwal berikutnya.',
-        moraleDelta: 1,
-        boardDelta: 2,
-        supporterDelta: 1,
-      }),
-      makePressOption({
-        id: 'LINDUNGI_TIM',
-        stanceTitle: 'Dukung Skuad',
-        buttonLabel:
-          'Komitmen para pemain di sesi latihan mulai terlihat hasilnya.',
-        coachQuote:
-          'Saya melihat perkembangan positif dari kekompakan antarlini tim ini.',
-        moraleDelta: 3,
-        boardDelta: 1,
-        supporterDelta: 2,
-      }),
-    ],
+    motmSummary: `${motmName} tampil dengan rating ${motmRating.toFixed(1)}.`,
+    journalistOutlet: template.journalistOutlet,
+    journalistQuestion: template.journalistQuestion,
+    templateId: template.id,
+    baseMoraleDelta,
+    baseBoardDelta,
+    baseSupporterDelta,
+    options: mappedOptions,
   };
 }
 
@@ -1029,7 +848,8 @@ export function commitPostMatchCycleUpdate(params: {
       ...currentAtmosphere.recentFormStreak,
       matchOutcome,
     ].slice(-5),
-    lastMediaHeadline: mediaPackage.headline,
+    lastMediaHeadline: selectedOption.mediaHeadline || mediaPackage.headline,
+    lastCoachTipNote: selectedOption.coachTipNote,
   };
 }
 

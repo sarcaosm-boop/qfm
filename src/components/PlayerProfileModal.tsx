@@ -10,6 +10,10 @@ import {
   getPlayerSuspendedRemaining,
 } from '../engine/seasonEngine';
 import { TraitBadgeList } from './TraitBadgeList';
+import {
+  getQualitativePotentialColor,
+  getQualitativePotentialLabel,
+} from '../utils/scoutingLabel';
 
 interface PlayerProfileModalProps {
   player: Player | null;
@@ -151,9 +155,15 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2">
-            <div className="text-[10px] text-slate-400">Potensi</div>
-            <div className="font-mono text-lg font-extrabold text-emerald-300 tabular-nums">
-              {pot}
+            <div className="text-[10px] text-slate-400">Proyeksi</div>
+            <div
+              className={`mt-1 text-[11px] font-bold leading-tight ${getQualitativePotentialColor(
+                ovr,
+                pot,
+                player.age
+              )}`}
+            >
+              {getQualitativePotentialLabel(ovr, pot, player.age)}
             </div>
           </div>
           <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2">

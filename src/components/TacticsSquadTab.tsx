@@ -12,6 +12,7 @@ import {
   X,
   Zap,
 } from 'lucide-react';
+import { getQualitativePotentialLabel } from '../utils/scoutingLabel';
 import {
   Coach,
   Formation,
@@ -2969,8 +2970,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               )}
                             </div>
                             <div className="mt-1 text-[11px] text-slate-400">
-                              Usia {tw.age} thn · OVR {tw.overall} · POT{' '}
-                              {tw.potential} · Stamina {simTw?.stamina ?? tw.stamina}%
+                              Usia {tw.age} thn · OVR {tw.overall} ·{' '}
+                              {getQualitativePotentialLabel(
+                                tw.overall,
+                                tw.potential,
+                                tw.age
+                              )}{' '}
+                              · Stamina {simTw?.stamina ?? tw.stamina}%
                             </div>
                             {!twCheck.eligible && twCheck.reason && (
                               <p className="mt-1 text-[11px] font-semibold text-amber-300">
@@ -2997,7 +3003,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                             >
                               {canPromoteMain
                                 ? 'Promosikan ke Skuad Utama'
-                                : 'Skuad Utama Penuh (23/23)'}
+                                : `Skuad Utama Penuh (${CBA_CONSTANTS.ROSTER_MAX}/${CBA_CONSTANTS.ROSTER_MAX})`}
                             </button>
                           )}
 

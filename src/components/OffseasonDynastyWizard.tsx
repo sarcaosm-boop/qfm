@@ -19,6 +19,7 @@ import {
   Users,
 } from 'lucide-react';
 import type { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
+import { getQualitativePotentialLabel } from '../utils/scoutingLabel';
 import {
   CBA_CONSTANTS,
   estimateFairMarketSalary,
@@ -383,8 +384,12 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                           {item.playerName}
                         </p>
                         <p className="text-[11px] text-slate-400">
-                          {posLabel(item.position)} • Usia {item.ageAfter} thn •
-                          POT {item.potential}
+                          {posLabel(item.position)} • Usia {item.ageAfter} thn •{' '}
+                          {getQualitativePotentialLabel(
+                            item.newOverall,
+                            item.potential,
+                            item.ageAfter
+                          )}
                         </p>
                       </div>
                       <div className="flex shrink-0 flex-col items-end gap-0.5 font-mono">
@@ -525,8 +530,13 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         <p className="text-sm font-bold text-white">{p.name}</p>
                         <p className="text-xs text-slate-400">
                           {posLabel(p.primaryPosition)} • Usia {p.age} • OVR{' '}
-                          <strong className="text-white">{p.overall}</strong> /
-                          POT {p.potential} • Gaji saat ini{' '}
+                          <strong className="text-white">{p.overall}</strong> •{' '}
+                          {getQualitativePotentialLabel(
+                            p.overall,
+                            p.potential,
+                            p.age
+                          )}{' '}
+                          • Gaji saat ini{' '}
                           {formatEuro(p.contract.annualSalary)}
                         </p>
                       </div>
@@ -695,7 +705,12 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         </strong>
                       </span>
                       <span className="font-mono text-slate-400">
-                        {posLabel(log.position)} • {log.overall}/{log.potential}
+                        {posLabel(log.position)} • OVR {log.overall} •{' '}
+                        {getQualitativePotentialLabel(
+                          log.overall,
+                          log.potential,
+                          19
+                        )}
                       </span>
                     </div>
                   ))}
@@ -710,7 +725,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                 </h3>
                 {isUserOnTheClock && !canUserDraftMore && (
                   <span className="text-[11px] font-semibold text-rose-300">
-                    Skuad utama penuh (23/23).
+                    Skuad utama penuh ({CBA_CONSTANTS.ROSTER_MAX}/{CBA_CONSTANTS.ROSTER_MAX}).
                   </span>
                 )}
               </div>
@@ -728,9 +743,13 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         </p>
                         <p className="text-[11px] text-slate-400">
                           {posLabel(prospect.position)} • {prospect.age} thn •
-                          OVR {prospect.overall} / POT{' '}
+                          OVR {prospect.overall} •{' '}
                           <strong className="text-emerald-300">
-                            {prospect.potential}
+                            {getQualitativePotentialLabel(
+                              prospect.overall,
+                              prospect.potential,
+                              prospect.age
+                            )}
                           </strong>
                         </p>
                         <p className="font-mono text-[10px] text-sky-300">

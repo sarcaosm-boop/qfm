@@ -4,6 +4,8 @@ import React, { useRef } from 'react';
 import {
   ArrowLeft,
   ArrowRight,
+  BookOpen,
+  Compass,
   FolderOpen,
   Play,
   PlusCircle,
@@ -11,11 +13,18 @@ import {
   Shuffle,
   Trophy,
   Upload,
+  Zap,
 } from 'lucide-react';
 import type { CareerStartMode } from '../engine/inauguralDraftEngine';
 import type { SaveSlotId, SaveSlotMetadata } from '../engine/offlineSaveStorage';
+import type { TutorialPreferenceChoice } from '../data/interactiveTutorialEngine';
 
-export type SetupStep = 'MENU' | 'LOAD_SLOTS' | 'SELECT_MODE' | 'SELECT_CLUB';
+export type SetupStep =
+  | 'MENU'
+  | 'LOAD_SLOTS'
+  | 'SELECT_TUTORIAL'
+  | 'SELECT_MODE'
+  | 'SELECT_CLUB';
 
 interface LandingMenuScreenProps {
   step: Exclude<SetupStep, 'SELECT_CLUB'>;
@@ -32,8 +41,11 @@ interface LandingMenuScreenProps {
   onOpenLoadSlots: () => void;
   onLoadSlot: (slotId: SaveSlotId, label: string) => void;
   onImportBackupFile: (file: File) => void;
+  onChooseTutorialChoice?: (choice: TutorialPreferenceChoice) => void;
+  onBackToTutorialSelect?: () => void;
   onChooseStartMode: (mode: CareerStartMode) => void;
   onBackToMenu: () => void;
+  onOpenBeginnerGuide?: () => void;
 }
 
 export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
@@ -46,8 +58,11 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
   onOpenLoadSlots,
   onLoadSlot,
   onImportBackupFile,
+  onChooseTutorialChoice,
+  onBackToTutorialSelect,
   onChooseStartMode,
   onBackToMenu,
+  onOpenBeginnerGuide,
 }) => {
   const fileInputRef = useRef<HTMLInputElement | null>(null);
 
@@ -88,9 +103,12 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
             <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-500/40 bg-gradient-to-br from-emerald-500/20 via-slate-900 to-slate-900 shadow-lg shadow-emerald-950/50">
               <Trophy className="h-8 w-8 text-emerald-400" />
             </div>
-            <h1 className="font-display text-3xl font-extrabold tracking-tight text-white">
-              Euro Club Manager
+            <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
+              Quantum Pitch: Football Tactic Sim
             </h1>
+            <p className="mt-1 text-xs font-bold tracking-wide text-amber-300">
+              Oleh RIP: Rest in Passive
+            </p>
             <p className="mt-2 max-w-sm text-xs leading-relaxed text-slate-400 sm:text-sm">
               Kelola klub Eropa impian Anda secara penuh tanpa koneksi internet.
               Bangun skuad juara dari awal atau pimpin langsung dengan komposisi
@@ -171,11 +189,21 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
               </div>
               <ArrowRight className="h-5 w-5 shrink-0 text-slate-400" />
             </button>
+            {onOpenBeginnerGuide && (
+              <button
+                type="button"
+                onClick={onOpenBeginnerGuide}
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-600 bg-slate-800 px-5 text-xs font-bold text-slate-100 transition-colors hover:border-amber-400/60 hover:text-amber-200 active:scale-95"
+              >
+                <BookOpen className="h-4 w-4 text-amber-300" />
+                <span>Panduan Pemula</span>
+              </button>
+            )}
           </div>
         </div>
       )}
 
-      {step === 'SELECT_MODE' && (
+      {step === 'SELECT_TUTORIAL' && (
         <div className="space-y-5">
           <div>
             <button
@@ -188,7 +216,88 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
             </button>
 
             <h1 className="mt-4 font-display text-2xl font-extrabold text-white">
-              Pilih Mode Permainan
+              Pilih Mode Panduan
+            </h1>
+            <p className="mt-1 text-xs text-slate-400 sm:text-sm">
+              Pilih apakah Anda ingin dipandu langkah demi langkah atau langsung
+              memulai permainan.
+            </p>
+          </div>
+
+          <div className="space-y-3.5">
+            <button
+              type="button"
+              onClick={() => onChooseTutorialChoice?.('WITH_TUTORIAL')}
+              className="flex min-h-[56px] w-full flex-col gap-2.5 rounded-2xl border border-emerald-500/55 bg-gradient-to-br from-emerald-950/50 via-slate-900 to-slate-900 p-5 text-left transition-colors hover:border-emerald-400 active:scale-[0.99]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-emerald-500/20 text-emerald-300">
+                    <Compass className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-display text-base font-extrabold text-white">
+                      1. Dengan Tutorial
+                    </div>
+                    <div className="text-[11px] font-bold text-emerald-300">
+                      Panduan Interaktif Pemula
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="mt-1 h-5 w-5 shrink-0 text-emerald-400" />
+              </div>
+              <p className="text-xs leading-relaxed text-slate-300">
+                Menampilkan petunjuk interaktif dan sorotan tombol penting mulai
+                dari pemilihan klub, ruang draft, penyusunan formasi 2D, hingga
+                keuangan klub.
+              </p>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => onChooseTutorialChoice?.('WITHOUT_TUTORIAL')}
+              className="flex min-h-[56px] w-full flex-col gap-2.5 rounded-2xl border border-slate-700 bg-slate-900/95 p-5 text-left transition-colors hover:border-sky-400/70 active:scale-[0.99]"
+            >
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex items-center gap-3">
+                  <div className="flex h-11 w-11 shrink-0 items-center justify-center rounded-xl bg-sky-500/20 text-sky-300">
+                    <Zap className="h-5 w-5" />
+                  </div>
+                  <div>
+                    <div className="font-display text-base font-extrabold text-white">
+                      2. Tanpa Tutorial
+                    </div>
+                    <div className="text-[11px] font-bold text-sky-300">
+                      Langsung Bermain
+                    </div>
+                  </div>
+                </div>
+                <ArrowRight className="mt-1 h-5 w-5 shrink-0 text-sky-400" />
+              </div>
+              <p className="text-xs leading-relaxed text-slate-300">
+                Lewati panduan interaktif mengambang dan langsung kelola klub
+                Anda dengan cepat. Panduan tetap bisa dibuka kapan saja dari
+                menu Panduan Pemula.
+              </p>
+            </button>
+          </div>
+        </div>
+      )}
+
+      {step === 'SELECT_MODE' && (
+        <div className="space-y-5">
+          <div>
+            <button
+              type="button"
+              onClick={onBackToTutorialSelect ?? onBackToMenu}
+              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+            >
+              <ArrowLeft className="h-4 w-4" />
+              <span>Kembali</span>
+            </button>
+
+            <h1 className="mt-4 font-display text-2xl font-extrabold text-white">
+              Pilih Gaya Permainan
             </h1>
             <p className="mt-1 text-xs text-slate-400 sm:text-sm">
               Tentukan bagaimana perjalanan karier klub Anda dimulai.
@@ -214,7 +323,8 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
               </div>
               <p className="text-xs leading-relaxed text-slate-300">
                 Semua pelatih dan pemain dikumpulkan ke bursa draft. Pilih klub
-                tujuan Anda, lalu bangun tim dari nol lewat 19 putaran draft.
+                tujuan Anda, lalu bangun tim dari nol lewat 26 putaran draft (1
+                pelatih + 25 pemain utama).
               </p>
             </button>
 

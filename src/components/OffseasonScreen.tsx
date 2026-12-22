@@ -23,6 +23,10 @@ import { Coach, Player } from '../engine/quantumEngine';
 import { ClubState, OffseasonPreparationState } from '../engine/seasonEngine';
 import { EnrichedSeasonAwards, OffseasonStage } from '../types/game';
 import { PrimaryCtaButton } from './PrimaryCtaButton';
+import {
+  getQualitativePotentialColor,
+  getQualitativePotentialLabel,
+} from '../utils/scoutingLabel';
 
 interface OffseasonScreenProps {
   gamerClub: ClubState;
@@ -512,8 +516,18 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       <span className="font-bold text-white">
                         OVR {prospect.overall}
                       </span>
-                      <span className="font-bold text-emerald-300">
-                        POT {prospect.potential}
+                      <span
+                        className={`font-bold ${getQualitativePotentialColor(
+                          prospect.overall,
+                          prospect.potential,
+                          prospect.age
+                        )}`}
+                      >
+                        {getQualitativePotentialLabel(
+                          prospect.overall,
+                          prospect.potential,
+                          prospect.age
+                        )}
                       </span>
                       <span className="text-amber-200">
                         {formatEuroM(prospect.rookieScaleSalary)}/thn
@@ -594,8 +608,20 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                     </div>
                     <div className="mt-0.5 text-[11px] text-slate-400">
                       OVR <strong className="text-amber-300">{fa.overall}</strong>{' '}
-                      • POT{' '}
-                      <strong className="text-emerald-300">{fa.potential}</strong>{' '}
+                      •{' '}
+                      <strong
+                        className={getQualitativePotentialColor(
+                          fa.overall,
+                          fa.potential,
+                          fa.age
+                        )}
+                      >
+                        {getQualitativePotentialLabel(
+                          fa.overall,
+                          fa.potential,
+                          fa.age
+                        )}
+                      </strong>{' '}
                       • {formatEuroM(fa.contract.annualSalary)}
                       {fa.contract.isTwoWay ? ' (Akademi U-21)' : ''}
                     </div>

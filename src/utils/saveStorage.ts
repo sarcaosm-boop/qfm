@@ -33,6 +33,12 @@ import {
   findCalendarWeekForLeagueMatchday,
 } from '../engine/footballCalendarEngine';
 import { getRealReservePlayersForClub } from '../data/reserveAcademyPoolData';
+import { createInitialReserveLeagueState } from '../engine/reserveAcademyEngine';
+import {
+  ensureIndexedDbReady,
+  idbGetCached,
+  idbGetItem,
+} from './indexedDbStorage';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
 export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
@@ -44,7 +50,7 @@ export const MANUAL_SLOT_KEYS = [
 
 const META_SUFFIX = '__meta';
 
-export function readAllTimeHeadToHeadStorage(): Record<
+export function readAllTimeHeadToHeadStorageCached(): Record<
   string,
   AllTimeHeadToHeadRecord
 > {
@@ -59,13 +65,28 @@ export function readAllTimeHeadToHeadStorage(): Record<
   }
 }
 
-export function writeAllTimeHeadToHeadStorage(
-  records: Record<string, AllTimeHeadToHeadRecord>
-): void {
+export async function readAllTimeHeadToHeadStorage(): Promise<
+  Record<string, AllTimeHeadToHeadRecord>
+> {
   try {
-    offlineSaveStorage.save(ALL_TIME_H2H_KEY, records);
+    await ensureIndexedDbReady();
+    const parsed = await idbGetItem<unknown>(ALL_TIME_H2H_KEY);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    return parsed as Record<string, AllTimeHeadToHeadRecord>;
   } catch {
-    // Ignore storage quota or private-mode errors safely
+    return {};
+  }
+}
+
+export async function writeAllTimeHeadToHeadStorage(
+  records: Record<string, AllTimeHeadToHeadRecord>
+): Promise<void> {
+  try {
+    await offlineSaveStorage.saveAsync(ALL_TIME_H2H_KEY, records);
+  } catch {
+    // Abaikan error penyimpanan
   }
 }
 
@@ -346,6 +367,28 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
               : baseCal.seasonYear,
         };
       })(),
+    reserveLeagueState:
+      parsed.reserveLeagueState ??
+      createInitialReserveLeagueState(
+        Object.values(normalizedClubs).map((c) => ({
+          id: c.id,
+          name: c.name,
+          shortName: c.shortName,
+          presidentName: c.presidentName ?? 'Presiden Klub',
+          stadiumName: c.stadiumName ?? `${c.name} Arena`,
+          stadiumCapacity: c.stadiumCapacity ?? 45000,
+          marketTier: c.marketTier ?? 'MID_TABLE',
+          clubDNA: c.clubDNA?.clubDnaLabel ?? 'Keseimbangan Taktis Eropa',
+          preferredFormations: c.preferredFormations ?? ['4-3-3'],
+          supporterFanaticism: c.supporterFanaticism ?? 75,
+          coach: null,
+          roster: [],
+          reserveAcademyRoster: c.reserveAcademyRoster ?? [],
+          finances: c.finances!,
+          atmosphere: ensureClubAtmosphereState(c.atmosphere),
+        })),
+        2025 + Math.max(1, parsed.season ?? 1)
+      ),
     leagueHistory: rawHistory
       ? {
           seasonArchives: rawHistory.seasonArchives ?? [],
@@ -435,80 +478,287 @@ export function buildSaveSummary(
   };
 }
 
-export function writeSaveSlot(
+/**
+ * Membersihkan, memadatkan, dan mencegah duplikasi log riwayat laga yang berlebihan
+ * sebelum state ditulis ke IndexedDB atau diekspor ke JSON.
+ */
+export function compactGameStateForStorage(state: GameState): GameState {
+  // 1. Deduplikasi hasil pekan terakhir & pangkas log siaran live/trace per laga
+  const seenResultPairs = new Set<string>();
+  const compactedLastWeekResults = [];
+  for (const res of state.lastWeekResults ?? []) {
+    const pairKey = `${res.homeClubId}_${res.awayClubId}`;
+    if (seenResultPairs.has(pairKey)) continue;
+    seenResultPairs.add(pairKey);
+    compactedLastWeekResults.push({
+      ...res,
+      intervalTraces: [],
+      matchLedger: [],
+      tacticalShifts: [],
+      threePhaseBroadcast: res.threePhaseBroadcast
+        ? {
+            ...res.threePhaseBroadcast,
+            phase2LiveMatch: {
+              ...res.threePhaseBroadcast.phase2LiveMatch,
+              entries: [],
+            },
+          }
+        : res.threePhaseBroadcast,
+    });
+    if (compactedLastWeekResults.length >= 10) break;
+  }
+
+  // 2. Deduplikasi riwayat head-to-head musim berjalan & kunci pekan terkunci
+  const seenH2hKeys = new Set<string>();
+  const dedupedH2hHistory = [];
+  for (const m of state.leagueHistory.headToHeadHistory ?? []) {
+    const h2hKey = `${m.matchweek}_${m.homeClubId}_${m.awayClubId}`;
+    if (seenH2hKeys.has(h2hKey)) continue;
+    seenH2hKeys.add(h2hKey);
+    dedupedH2hHistory.push(m);
+  }
+
+  const dedupedCommittedWeeks = Array.from(
+    new Set(state.committedMatchweekKeys ?? [])
+  );
+
+  // 3. Deduplikasi & batasi log transfer AI, log draft, serta log evolusi trait
+  const seenTransferKeys = new Set<string>();
+  const dedupedTransferLogs = [];
+  for (const log of state.lastAiTransferLogs ?? []) {
+    const tKey = `${log.clubAId}_${log.clubBId}_${log.playerFromA}_${log.playerFromB}`;
+    if (seenTransferKeys.has(tKey)) continue;
+    seenTransferKeys.add(tKey);
+    dedupedTransferLogs.push(log);
+  }
+  const boundedTransferLogs = dedupedTransferLogs.slice(-80);
+
+  const compactedDraftState = state.draftState
+    ? {
+        ...state.draftState,
+        logs: state.draftState.logs.slice(-60),
+      }
+    : null;
+
+  // 4. Deduplikasi hasil Liga Cadangan & pangkas buku besar keuangan klub
+  const compactedReserveState = state.reserveLeagueState
+    ? (() => {
+        const seenResKeys = new Set<string>();
+        const dedupedRes = [];
+        for (const r of state.reserveLeagueState.recentResults ?? []) {
+          const rKey = `${r.matchday}_${r.homeClubId}_${r.awayClubId}`;
+          if (seenResKeys.has(rKey)) continue;
+          seenResKeys.add(rKey);
+          dedupedRes.push(r);
+          if (dedupedRes.length >= 60) break;
+        }
+        return {
+          ...state.reserveLeagueState,
+          recentResults: dedupedRes,
+        };
+      })()
+    : undefined;
+
+  const compactedClubs: Record<string, ClubState> = {};
+  for (const [cid, club] of Object.entries(state.clubs)) {
+    if (club.finances?.ledgerHistory && club.finances.ledgerHistory.length > 120) {
+      compactedClubs[cid] = {
+        ...club,
+        finances: {
+          ...club.finances,
+          ledgerHistory: club.finances.ledgerHistory.slice(-120),
+        },
+      };
+    } else {
+      compactedClubs[cid] = club;
+    }
+  }
+
+  return {
+    ...state,
+    clubs: compactedClubs,
+    lastWeekResults: compactedLastWeekResults,
+    committedMatchweekKeys: dedupedCommittedWeeks,
+    lastAiTransferLogs: boundedTransferLogs,
+    draftState: compactedDraftState,
+    lastTraitEvolutionEvents: state.lastTraitEvolutionEvents?.slice(-40),
+    reserveLeagueState: compactedReserveState,
+    leagueHistory: {
+      ...state.leagueHistory,
+      headToHeadHistory: dedupedH2hHistory,
+      committedMatchweekKeys: dedupedCommittedWeeks,
+    },
+  };
+}
+
+function extractSummaryFromRawSlot(
+  raw: unknown,
+  slotKey: string
+): SaveSlotSummary | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (obj.summary && typeof obj.summary === 'object') {
+    const s = obj.summary as Record<string, unknown>;
+    if (typeof s.clubName === 'string' && typeof s.season === 'number') {
+      return obj.summary as SaveSlotSummary;
+    }
+    if (typeof s.userClubName === 'string') {
+      const payload = (obj.payload ?? obj.state) as
+        | Partial<GameState>
+        | undefined;
+      const gamerClub = payload?.clubs
+        ? Object.values(payload.clubs).find((c) => c?.isGamer)
+        : undefined;
+      return {
+        slotKey,
+        slotIndex:
+          slotKey === AUTOSAVE_KEY
+            ? 0
+            : Math.max(
+                1,
+                MANUAL_SLOT_KEYS.indexOf(
+                  slotKey as (typeof MANUAL_SLOT_KEYS)[number]
+                ) + 1
+              ),
+        clubId: gamerClub?.id ?? '',
+        clubName: String(s.userClubName),
+        shortName: gamerClub?.shortName ?? String(s.userClubName).slice(0, 3).toUpperCase(),
+        season: Number(s.seasonYear ?? 1),
+        currentWeek: Number(s.currentWeek ?? 1),
+        screen: (payload?.screen as GameState['screen']) ?? 'DASHBOARD',
+        rank: null,
+        avgOvr: 0,
+        savedAt:
+          typeof obj.savedAtIso === 'string'
+            ? obj.savedAtIso
+            : new Date().toISOString(),
+      };
+    }
+  }
+  return null;
+}
+
+export async function writeSaveSlot(
   slotKey: string,
   slotIndex: number,
   state: GameState
-): SaveSlotSummary | null {
+): Promise<SaveSlotSummary | null> {
   try {
-    const summary = buildSaveSummary(state, slotKey, slotIndex);
+    await ensureIndexedDbReady();
+    const compactedState = compactGameStateForStorage(state);
+    const summary = buildSaveSummary(compactedState, slotKey, slotIndex);
     if (!summary) return null;
-    const envelope: StoredSaveEnvelope = { summary, state };
-    offlineSaveStorage.save(slotKey, envelope);
-    offlineSaveStorage.save(`${slotKey}${META_SUFFIX}`, summary);
+    const envelope: StoredSaveEnvelope = { summary, state: compactedState };
+    await Promise.all([
+      offlineSaveStorage.saveAsync(slotKey, envelope),
+      offlineSaveStorage.saveAsync(`${slotKey}${META_SUFFIX}`, summary),
+    ]);
     return summary;
   } catch {
     return null;
   }
 }
 
-export function readSaveSlotSummary(slotKey: string): SaveSlotSummary | null {
+export function readSaveSlotSummaryCached(
+  slotKey: string
+): SaveSlotSummary | null {
   try {
-    const metaParsed = offlineSaveStorage.loadSync<SaveSlotSummary | null>(
+    const metaParsed = idbGetCached<SaveSlotSummary | null>(
       `${slotKey}${META_SUFFIX}`,
       null
     );
     if (metaParsed) return metaParsed;
-    const parsed = offlineSaveStorage.loadSync<StoredSaveEnvelope | null>(
-      slotKey,
-      null
-    );
-    return parsed?.summary ?? null;
+    const parsed = idbGetCached<unknown>(slotKey, null);
+    return extractSummaryFromRawSlot(parsed, slotKey);
   } catch {
     return null;
   }
 }
 
-export function readSaveSlotState(slotKey: string): GameState | null {
+export async function readSaveSlotSummary(
+  slotKey: string
+): Promise<SaveSlotSummary | null> {
   try {
-    const parsed = offlineSaveStorage.loadSync<
-      StoredSaveEnvelope | Partial<GameState> | null
-    >(slotKey, null);
+    await ensureIndexedDbReady();
+    const metaParsed = await idbGetItem<SaveSlotSummary>(
+      `${slotKey}${META_SUFFIX}`
+    );
+    if (metaParsed) return metaParsed;
+    const parsed = await idbGetItem<unknown>(slotKey);
+    return extractSummaryFromRawSlot(parsed, slotKey);
+  } catch {
+    return null;
+  }
+}
+
+export async function readSaveSlotState(
+  slotKey: string
+): Promise<GameState | null> {
+  try {
+    await ensureIndexedDbReady();
+    const parsed = await idbGetItem<
+      | StoredSaveEnvelope
+      | { payload?: Partial<GameState> }
+      | Partial<GameState>
+      | null
+    >(slotKey);
     if (!parsed) return null;
     const candidateState =
       'state' in parsed && parsed.state
         ? parsed.state
-        : (parsed as Partial<GameState>);
+        : 'payload' in parsed && parsed.payload
+          ? parsed.payload
+          : (parsed as Partial<GameState>);
     return normalizeLoadedGameState(candidateState);
   } catch {
     return null;
   }
 }
 
-export function deleteSaveSlot(slotKey: string): void {
+export async function deleteSaveSlot(slotKey: string): Promise<void> {
   try {
-    offlineSaveStorage.remove(slotKey);
-    offlineSaveStorage.remove(`${slotKey}${META_SUFFIX}`);
+    await Promise.all([
+      offlineSaveStorage.removeAsync(slotKey),
+      offlineSaveStorage.removeAsync(`${slotKey}${META_SUFFIX}`),
+    ]);
   } catch {
     // ignore storage errors
   }
 }
 
-export function readAllSaveSlotSummaries(): {
+export function readAllSaveSlotSummariesCached(): {
   autoSave: SaveSlotSummary | null;
   manualSlots: Array<SaveSlotSummary | null>;
 } {
   return {
-    autoSave: readSaveSlotSummary(AUTOSAVE_KEY),
-    manualSlots: MANUAL_SLOT_KEYS.map((key) => readSaveSlotSummary(key)),
+    autoSave: readSaveSlotSummaryCached(AUTOSAVE_KEY),
+    manualSlots: MANUAL_SLOT_KEYS.map((key) =>
+      readSaveSlotSummaryCached(key)
+    ),
+  };
+}
+
+export async function readAllSaveSlotSummaries(): Promise<{
+  autoSave: SaveSlotSummary | null;
+  manualSlots: Array<SaveSlotSummary | null>;
+}> {
+  await ensureIndexedDbReady();
+  const [autoSave, ...manualSlots] = await Promise.all([
+    readSaveSlotSummary(AUTOSAVE_KEY),
+    ...MANUAL_SLOT_KEYS.map((key) => readSaveSlotSummary(key)),
+  ]);
+  return {
+    autoSave,
+    manualSlots,
   };
 }
 
 /**
  * Memulihkan seluruh slot simpanan dan riwayat H2H dari Android Native Preferences
- * ke localStorage saat aplikasi APK dibuka kembali.
+ * ke IndexedDB saat aplikasi APK dibuka kembali.
  */
 export async function hydrateAllSavesFromNative(): Promise<boolean> {
+  await ensureIndexedDbReady();
   const keysToHydrate: string[] = [
     ALL_TIME_H2H_KEY,
     AUTOSAVE_KEY,

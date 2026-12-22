@@ -25,6 +25,7 @@ import {
 import { ClubState } from '../engine/seasonEngine';
 import { SaveSlotSummary } from '../types/game';
 import type { CareerStartMode } from '../engine/inauguralDraftEngine';
+import type { TutorialPreferenceChoice } from '../data/interactiveTutorialEngine';
 import { resolveClubIdentityProfile } from '../engine/cbaCapAndDraftEngine';
 import {
   deriveInitialCoachTraits,
@@ -42,10 +43,16 @@ interface ClubSelectionScreenProps {
   formations: Record<string, Formation>;
   strategies: Record<string, Strategy>;
   forcedStartMode?: CareerStartMode;
+  selectedTutorialChoice?: TutorialPreferenceChoice;
+  activeHighlightId?: string | null;
   continueSaveSummary?: SaveSlotSummary | null;
   onContinueCareer?: () => void;
   onBackToModeSelect?: () => void;
-  onSelectClub: (clubId: string, startMode: CareerStartMode) => void;
+  onSelectClub: (
+    clubId: string,
+    startMode: CareerStartMode,
+    tutorialChoice?: TutorialPreferenceChoice
+  ) => void;
 }
 
 export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
@@ -55,6 +62,8 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
   formations,
   strategies,
   forcedStartMode,
+  selectedTutorialChoice = 'WITH_TUTORIAL',
+  activeHighlightId = null,
   continueSaveSummary,
   onContinueCareer,
   onBackToModeSelect,
@@ -64,6 +73,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
   const [internalMode, setInternalMode] = useState<CareerStartMode>(
     forcedStartMode ?? 'INAUGURAL_DRAFT'
   );
+  const tutorialChoice = selectedTutorialChoice;
   const [searchQuery, setSearchQuery] = useState('');
 
   const startMode = forcedStartMode ?? internalMode;
@@ -167,7 +177,11 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
   const selectedClubName = selectedClubId ? clubs[selectedClubId]?.name : null;
 
   return (
-    <section className="mx-auto max-w-[1160px] px-4 py-5 pb-32 sm:px-6 sm:py-7">
+    <section
+      className={`mx-auto max-w-[1160px] px-4 py-5 sm:px-6 sm:py-7 ${
+        activeHighlightId ? 'pb-56' : 'pb-32'
+      }`}
+    >
       {onBackToModeSelect && (
         <div className="mb-4">
           <button
@@ -176,7 +190,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" />
-            <span>Ganti Mode Permainan</span>
+            <span>Ganti Gaya Permainan</span>
           </button>
         </div>
       )}
@@ -222,14 +236,26 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
       )}
 
       {/* Header */}
-      <div className="mb-6 flex flex-col justify-between gap-4 sm:flex-row sm:items-end">
+      <div
+        id="club-selection-header"
+        className={`mb-6 flex flex-col justify-between gap-4 rounded-2xl transition-all sm:flex-row sm:items-end ${
+          activeHighlightId === 'club-selection-header'
+            ? 'p-3 ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
+            : ''
+        }`}
+      >
         <div>
-          <div className="inline-flex items-center gap-1.5 text-xs font-bold text-emerald-400">
+          <div className="flex flex-wrap items-center gap-2 text-xs font-bold text-emerald-400">
             <Trophy className="h-4 w-4" />
             <span>
               {isDraftMode
                 ? 'Mode 1 · Draft (Fantasy Game)'
                 : 'Mode 2 · Original Bawaan Game'}
+            </span>
+            <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-bold text-slate-300">
+              {tutorialChoice === 'WITH_TUTORIAL'
+                ? 'Dengan Tutorial Interaktif'
+                : 'Tanpa Tutorial'}
             </span>
           </div>
           <h1 className="mt-1 font-display text-2xl font-bold tracking-tight text-slate-50 sm:text-3xl">
@@ -237,7 +263,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
           </h1>
           <p className="mt-1 max-w-2xl text-sm text-slate-400">
             {isDraftMode
-              ? 'Pilih klub berdasarkan identitas presiden, filosofi permainan, dan atmosfer stadionnya. Seluruh pelatih dan pemain akan dipilih ulang melalui 19 putaran draft.'
+              ? 'Pilih klub berdasarkan identitas presiden, filosofi permainan, dan atmosfer stadionnya. Seluruh pelatih dan pemain akan dipilih ulang melalui 26 putaran draft (1 pelatih + 25 pemain utama).'
               : 'Pilih klub favorit Anda untuk langsung memulai Pekan 1 dengan susunan pemain dan pelatih asli bawaan klub.'}
           </p>
         </div>
@@ -282,7 +308,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             </div>
             <p className="mt-2 text-xs leading-relaxed text-slate-300">
               Semua pelatih dan pemain dikumpulkan ke bursa draft. Pilih klub
-              tujuan Anda, lalu bangun tim dari nol lewat 19 putaran draft.
+              tujuan Anda, lalu bangun tim dari nol lewat 26 putaran draft.
             </p>
           </button>
 
@@ -550,7 +576,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             {selectedClubName
               ? `${selectedClubName} · ${
                   isDraftMode
-                    ? 'Draft (Fantasy Game · 19 Putaran)'
+                    ? 'Draft (Fantasy Game · 26 Putaran)'
                     : 'Original Bawaan Game (Pekan 1)'
                 }`
               : 'Pilih salah satu dari 20 klub untuk memulai.'}
@@ -566,7 +592,8 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             showArrow
             disabled={!selectedClubId}
             onClick={() =>
-              selectedClubId && onSelectClub(selectedClubId, startMode)
+              selectedClubId &&
+              onSelectClub(selectedClubId, startMode, tutorialChoice)
             }
           />
         </div>

@@ -40,6 +40,7 @@ export interface DynastyPlayerEntity {
   id: string;
   name: string;
   age: number; // 17 - 39
+  nationality?: string; // Digunakan untuk chemistry timnas
   shirtNumber: number; // 1 - 99 (unik dalam satu klub)
   primaryPosition: TacticalPosition;
   secondaryPositions: TacticalPosition[];
@@ -58,6 +59,31 @@ export interface DynastyPlayerEntity {
     appearances: number;
     goals: number;
     assists: number;
+    cleanSheets: number;
+    averageRating: number;
+  };
+
+  // Statistik Tim Cadangan (Liga Cadangan)
+  reserveStats?: {
+    appearances: number;
+    goals: number;
+    assists: number;
+    cleanSheets: number;
+    averageRating: number;
+  };
+
+  // Akumulasi Statistik Teknis Musim (Operan, Dribble, Tekel, Save, Rating)
+  seasonTechnicalTotals?: {
+    appearances: number;
+    minutesPlayed: number;
+    goals: number;
+    assists: number;
+    passesCompleted: number;
+    passesAttempted: number;
+    dribblesCompleted: number;
+    dribblesAttempted: number;
+    tacklesAndInterceptions: number;
+    saves: number;
     cleanSheets: number;
     averageRating: number;
   };

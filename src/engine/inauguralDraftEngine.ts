@@ -1,5 +1,5 @@
 // ============================================================================
-// FANTASY DRAFT ENGINE WITH COACH POOL & MULTI-FILTER SUPPORT (19 ROUNDS)
+// FANTASY DRAFT ENGINE WITH COACH POOL & MULTI-FILTER SUPPORT (26 ROUNDS)
 // File: src/engine/inauguralDraftEngine.ts
 // ============================================================================
 
@@ -19,13 +19,39 @@ import { buildRealReserveDraftPoolFromAllClubs } from '../data/reserveAcademyPoo
 
 export type CareerStartMode = 'INAUGURAL_DRAFT' | 'ORIGINAL_ROSTERS';
 
-export type DraftFilterCategory =
+export type ExactDraftPositionFilter =
   | 'ALL'
   | 'COACH'
   | 'GK'
-  | 'DEF'
-  | 'MID'
-  | 'FWD';
+  | 'CB'
+  | 'LB'
+  | 'RB'
+  | 'CDM'
+  | 'CM'
+  | 'CAM'
+  | 'LW'
+  | 'RW'
+  | 'ST';
+
+export type DraftFilterCategory = ExactDraftPositionFilter;
+
+export const DRAFT_POSITION_FILTER_TABS: Array<{
+  id: ExactDraftPositionFilter;
+  label: string;
+}> = [
+  { id: 'ALL', label: 'Semua' },
+  { id: 'COACH', label: 'Pelatih' },
+  { id: 'GK', label: 'GK' },
+  { id: 'CB', label: 'CB' },
+  { id: 'LB', label: 'LB' },
+  { id: 'RB', label: 'RB' },
+  { id: 'CDM', label: 'CDM' },
+  { id: 'CM', label: 'CM' },
+  { id: 'CAM', label: 'CAM' },
+  { id: 'LW', label: 'LW' },
+  { id: 'RW', label: 'RW' },
+  { id: 'ST', label: 'ST' },
+];
 
 export type DraftSortOption = 'RATING' | 'POTENTIAL' | 'AGE_ASC' | 'SALARY_ASC';
 
@@ -44,8 +70,8 @@ export interface FantasyDraftCandidate {
 }
 
 export interface InauguralDraftPickSlot {
-  overallPick: number; // 1 - 380 (20 klub x 19 putaran)
-  round: number; // 1 - 19
+  overallPick: number; // 1 - 520 (20 klub x 26 putaran)
+  round: number; // 1 - 26
   pickInRound: number; // 1 - 20
   clubId: string;
   clubName: string;
@@ -65,7 +91,7 @@ export interface InauguralDraftLogItem {
 export interface InauguralDraftSession {
   isActive: boolean;
   seasonYear: number;
-  totalRounds: number; // 19 putaran (1 Pelatih + 18 Pemain Utama)
+  totalRounds: number; // 26 putaran (1 Pelatih + 25 Pemain Utama)
   clubs: ClubEntity[];
   availableCoaches: CoachEntity[];
   availablePlayers: DynastyPlayerEntity[];
@@ -78,13 +104,33 @@ function round2(n: number): number {
   return Math.round(n * 100) / 100;
 }
 
-function mapPositionToCategory(
+function mapPositionToArea(
   pos: TacticalPosition
-): Exclude<DraftFilterCategory, 'ALL' | 'COACH'> {
+): 'GK' | 'DEF' | 'MID' | 'FWD' {
   if (pos === 'GK') return 'GK';
   if (['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(pos)) return 'DEF';
   if (['CDM', 'CM', 'CAM'].includes(pos)) return 'MID';
   return 'FWD';
+}
+
+function normalizeExactDraftPosition(
+  pos: TacticalPosition
+): Exclude<ExactDraftPositionFilter, 'ALL' | 'COACH'> {
+  if (pos === 'LWB') return 'LB';
+  if (pos === 'RWB') return 'RB';
+  if (pos === 'CF') return 'ST';
+  return pos;
+}
+
+function matchesExactPositionFilter(
+  playerPos: TacticalPosition,
+  filter: Exclude<ExactDraftPositionFilter, 'ALL' | 'COACH'>
+): boolean {
+  if (playerPos === filter) return true;
+  if (filter === 'LB' && playerPos === 'LWB') return true;
+  if (filter === 'RB' && playerPos === 'RWB') return true;
+  if (filter === 'ST' && playerPos === 'CF') return true;
+  return false;
 }
 
 export function computeInauguralDraftContract(
@@ -96,23 +142,23 @@ export function computeInauguralDraftContract(
   let contractType: ContractType = 'STANDARD';
 
   if (roundNumber <= 2) {
-    salary = round2(9.6 + Math.max(0, player.overall - 82) * 0.72);
+    salary = round2(9.6 + Math.max(0, player.overall - 84) * 0.65);
     years = 4;
-    contractType = salary >= 12.5 ? 'MAX_CONTRACT' : 'STANDARD';
+    contractType = salary >= 12.0 ? 'MAX_CONTRACT' : 'STANDARD';
   } else if (roundNumber === 3) {
-    salary = round2(7.0 + Math.max(0, player.overall - 79) * 0.48);
+    salary = round2(6.8 + Math.max(0, player.overall - 80) * 0.42);
     years = 4;
-  } else if (roundNumber <= 5) {
-    salary = round2(4.6 + (5 - roundNumber) * 0.85);
+  } else if (roundNumber <= 6) {
+    salary = round2(4.2 + (6 - roundNumber) * 0.65);
     years = 3;
-  } else if (roundNumber <= 8) {
-    salary = round2(2.8 + (8 - roundNumber) * 0.52);
+  } else if (roundNumber <= 10) {
+    salary = round2(2.4 + (10 - roundNumber) * 0.42);
     years = 3;
-  } else if (roundNumber <= 12) {
-    salary = round2(1.45 + (12 - roundNumber) * 0.28);
+  } else if (roundNumber <= 15) {
+    salary = round2(1.35 + (15 - roundNumber) * 0.2);
     years = 2;
-  } else if (roundNumber <= 16) {
-    salary = round2(0.85 + (16 - roundNumber) * 0.14);
+  } else if (roundNumber <= 21) {
+    salary = round2(0.8 + (21 - roundNumber) * 0.09);
     years = 2;
   } else {
     salary = CBA_CONSTANTS.VETERAN_MINIMUM;
@@ -145,7 +191,7 @@ export function createInauguralFantasyDraftSession(params: {
     seasonYear,
     seedOffset = Date.now(),
   } = params;
-  const totalRounds = 19; // 1 Pelatih + 18 Pemain
+  const totalRounds = 26; // 1 Pelatih + 25 Pemain Tim Utama
 
   const seenCoachIds = new Set<string>();
   const pooledCoaches: CoachEntity[] = [];
@@ -239,21 +285,22 @@ export function createInauguralFantasyDraftSession(params: {
 }
 
 /**
- * 2. MENGHASILKAN DAFTAR KANDIDAT TERFILTER (SEMUA / PELATIH / KIPER / BEK / GELANDANG / PENYERANG)
+ * 2. MENGHASILKAN DAFTAR KANDIDAT TERFILTER PER POSISI SPESIFIK
+ * (Semua / Pelatih / GK / CB / LB / RB / CDM / CM / CAM / LW / RW / ST)
  */
-export function getFilteredDraftCandidates(params: {
+export function getFilteredDraftCandidatesByExactPosition(params: {
   session: InauguralDraftSession;
-  category: DraftFilterCategory;
+  filter: ExactDraftPositionFilter;
   sortBy: DraftSortOption;
   searchQuery?: string;
 }): FantasyDraftCandidate[] {
-  const { session, category, sortBy, searchQuery = '' } = params;
+  const { session, filter, sortBy, searchQuery = '' } = params;
   const currentRound =
     session.pickOrder[session.currentPickIndex]?.round ?? 1;
   const q = searchQuery.trim().toLowerCase();
 
   const coachCandidates: FantasyDraftCandidate[] =
-    category === 'ALL' || category === 'COACH'
+    filter === 'ALL' || filter === 'COACH'
       ? session.availableCoaches.map((c) => ({
           kind: 'COACH',
           id: c.id,
@@ -269,13 +316,13 @@ export function getFilteredDraftCandidates(params: {
       : [];
 
   const playerCandidates: FantasyDraftCandidate[] =
-    category === 'COACH'
+    filter === 'COACH'
       ? []
       : session.availablePlayers
           .filter((p) =>
-            category === 'ALL'
+            filter === 'ALL'
               ? true
-              : mapPositionToCategory(p.primaryPosition) === category
+              : matchesExactPositionFilter(p.primaryPosition, filter)
           )
           .map((p) => ({
             kind: 'PLAYER',
@@ -283,7 +330,7 @@ export function getFilteredDraftCandidates(params: {
             name: p.name,
             age: p.age,
             roleLabel: p.primaryPosition,
-            category: mapPositionToCategory(p.primaryPosition),
+            category: normalizeExactDraftPosition(p.primaryPosition),
             primaryRating: p.overall,
             secondaryRating: p.potential,
             philosophyOrStyle:
@@ -334,6 +381,20 @@ export function getFilteredDraftCandidates(params: {
   });
 
   return merged;
+}
+
+export function getFilteredDraftCandidates(params: {
+  session: InauguralDraftSession;
+  category: DraftFilterCategory;
+  sortBy: DraftSortOption;
+  searchQuery?: string;
+}): FantasyDraftCandidate[] {
+  return getFilteredDraftCandidatesByExactPosition({
+    session: params.session,
+    filter: params.category,
+    sortBy: params.sortBy,
+    searchQuery: params.searchQuery,
+  });
 }
 
 /**
@@ -428,11 +489,11 @@ export function executeFantasyDraftSelection(params: {
   }
 
   // B. Jika memilih Pemain
-  if (club.roster.length >= 18) {
+  if (club.roster.length >= 25) {
     return {
       success: false,
       reason:
-        'Kuota 18 pemain sudah penuh. Anda wajib memilih Pelatih Kepala di putaran terakhir ini.',
+        'Kuota 25 pemain Tim Utama sudah penuh. Anda wajib memilih Pelatih Kepala di putaran terakhir ini.',
       updatedSession: session,
     };
   }
@@ -516,7 +577,7 @@ export function executeFantasyDraftSelection(params: {
 }
 
 /**
- * 4. PILIHAN OTOMATIS AI / AUTO-DRAFT (MEMILIH PELATIH & 18 PEMAIN SECARA SEIMBANG)
+ * 4. PILIHAN OTOMATIS AI / AUTO-DRAFT (MEMILIH PELATIH & 25 PEMAIN SECARA SEIMBANG)
  */
 export function pickSmartFantasyAssetForClub(
   club: ClubEntity,
@@ -572,12 +633,12 @@ export function pickSmartFantasyAssetForClub(
     const pos = cand.primaryPosition;
     let bonus = 0;
     if (pos === 'GK')
-      bonus = gkCount === 0 && currentRound >= 7 ? 12 : gkCount < 2 ? 3 : -40;
+      bonus = gkCount === 0 && currentRound >= 7 ? 12 : gkCount < 3 ? 3 : -40;
     else if (['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(pos))
-      bonus = defCount < 6 ? 7 : -8;
-    else if (['CDM', 'CM', 'CAM'].includes(pos)) bonus = midCount < 6 ? 7 : -8;
+      bonus = defCount < 8 ? 7 : -8;
+    else if (['CDM', 'CM', 'CAM'].includes(pos)) bonus = midCount < 8 ? 7 : -8;
     else if (['ST', 'CF', 'LW', 'RW'].includes(pos))
-      bonus = fwdCount < 4 ? 8 : -8;
+      bonus = fwdCount < 6 ? 8 : -8;
 
     const score = cand.overall + bonus;
     if (score > bestScore) {
@@ -676,7 +737,7 @@ export function distributeReservePoolViaAutoDraft(
     let chosenIdx = -1;
     if (desiredCat) {
       chosenIdx = remaining.findIndex(
-        (p) => mapPositionToCategory(p.primaryPosition) === desiredCat
+        (p) => mapPositionToArea(p.primaryPosition) === desiredCat
       );
     }
     if (chosenIdx === -1) {

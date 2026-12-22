@@ -14,6 +14,11 @@ import {
   computePlayerTraitModifiers,
   type DynamicTrait,
 } from './dynamicTraitsAndSalaryEngine';
+import {
+  computeNationalTeamChemistry,
+  generatePositionalMatchTechnicalStats,
+  type PlayerSeasonTechnicalTotals,
+} from './squadAndStatsCoreEngine';
 
 export type PositionCode =
   | 'GK'
@@ -2506,6 +2511,12 @@ export interface Player {
   seasonInterceptions?: number;
   seasonClearances?: number;
   seasonShotsBlocked?: number;
+  seasonPassesCompleted?: number;
+  seasonPassesAttempted?: number;
+  seasonDribblesCompleted?: number;
+  seasonDribblesAttempted?: number;
+  seasonTacklesAndInterceptions?: number;
+  seasonTechnicalTotals?: PlayerSeasonTechnicalTotals;
   seasonKeyDuelsWon: number;
   seasonMotmCount: number;
   seasonYellowCards?: number;
@@ -2858,6 +2869,12 @@ export interface PlayerMatchStatLine {
   foulsCommitted: number;
   saves: number;
   goalsConceded: number;
+  passesCompleted?: number;
+  passesAttempted?: number;
+  dribblesCompleted?: number;
+  dribblesAttempted?: number;
+  tacklesAndInterceptions?: number;
+  technicalCommentary?: string;
   yellowCard: boolean;
   redCard: boolean;
   ownGoals: number;
@@ -4687,7 +4704,8 @@ export function computePlayerHarmonyScore(params: {
     harmony -= 11;
   }
 
-  harmony += Math.min(10, sameClubCount * 2.5) + Math.min(6, sameNationCount * 1.5);
+  // Chemistry murni satu timnas (tanpa bonus kesamaan klub asal)
+  harmony += Math.min(9, sameNationCount * 1.8);
 
   const fMastery = getCoachFormationMastery(coach, formation.id);
   const tMastery = getCoachTacticMastery(coach, strategy.id);
@@ -4922,18 +4940,56 @@ export function evaluateStartingXI(
     const staminaNorm = clamp(player.stamina, 0, 100) / 100;
     const staminaMultiplier = 0.52 + 0.48 * Math.pow(staminaNorm, 1.15);
 
-    let sameClubCount = 0;
+    // Hitung chemistry khusus satu timnas (0% bonus kesamaan klub asal)
+    const chemEntities: DynastyPlayerEntity[] = normalizedXI.map((xp) => ({
+      id: xp.id,
+      name: xp.name,
+      age: xp.age,
+      nationality: xp.nationality,
+      shirtNumber: xp.shirtNumber ?? 10,
+      primaryPosition: (xp.primaryPos ?? 'CM') as TacticalPosition,
+      secondaryPositions: [],
+      attributes: {
+        pace: xp.pace ?? xp.baseOvr,
+        shooting: xp.shooting ?? xp.baseOvr,
+        passing: xp.passing ?? xp.baseOvr,
+        dribbling: xp.dribbling ?? xp.baseOvr,
+        defending: xp.defending ?? xp.baseOvr,
+        physical: xp.physical ?? xp.baseOvr,
+        vision: xp.vision ?? xp.baseOvr,
+        heading: xp.heading ?? xp.baseOvr,
+        goalkeeping: xp.goalkeeping ?? 16,
+      },
+      overall: xp.overall ?? xp.baseOvr,
+      potential: xp.potential ?? xp.baseOvr,
+      stamina: xp.stamina,
+      injuryMatchesRemaining: 0,
+      yellowCardsAccumulated: 0,
+      suspendedMatchesRemaining: 0,
+      seasonStats: {
+        appearances: xp.seasonApps,
+        goals: xp.seasonGoals,
+        assists: xp.seasonAssists,
+        cleanSheets: xp.seasonCleanSheets,
+        averageRating: xp.seasonAvgRating ?? 6.5,
+      },
+      contract: xp.contract ?? {
+        annualSalary: 1,
+        yearsRemaining: 1,
+        contractType: 'STANDARD',
+        yearsWithClub: 1,
+        hasTeamOption: false,
+        isTwoWay: false,
+      },
+    }));
+    const nationalChem = computeNationalTeamChemistry(chemEntities);
+    const sameClubCount = 0; // Bonus kesamaan klub asal dihapus 100%
     let sameNationCount = 0;
     for (let j = 0; j < 11; j++) {
       if (j === idx) continue;
       const teammate = normalizedXI[j];
       if (
-        player.originClubId !== 'academy' &&
-        teammate.originClubId === player.originClubId
-      ) {
-        sameClubCount++;
-      }
-      if (
+        player.nationality &&
         player.nationality !== 'Local' &&
         teammate.nationality === player.nationality
       ) {
@@ -4941,9 +4997,9 @@ export function evaluateStartingXI(
       }
     }
 
-    const clubSynergy = Math.min(6, sameClubCount * 2);
-    const nationSynergy = Math.min(3, sameNationCount * 1);
-    const synergyBonus = clubSynergy + nationSynergy;
+    const synergyBonus = Number(
+      Math.min(6, (nationalChem.chemistryBonusMultiplier - 1) * 120).toFixed(2)
+    );
     const formBonus = clamp(player.form ?? 0, -4, 4);
     const moraleScore = clamp(player.morale ?? 68, 25, 98);
     const aggressionFactor = computePlayerTransfermarktAggression(player);
@@ -18991,34 +19047,132 @@ export function simulateQuantumMatch(
     pitchBrawl,
   });
 
-  // STEP 2: Overwrite ALL slot ratings & PlayerMatchStatLine strictly from finalRating
+  // STEP 2: Overwrite ALL slot ratings & PlayerMatchStatLine + generate positional technical stats
+  const technicalHighlightEvents: MatchEvent[] = [];
   const syncSideStatsFromLedger = (
     participants: EvaluatedPlayerSlot[],
-    statLines: PlayerMatchStatLine[]
+    statLines: PlayerMatchStatLine[],
+    teamId: string,
+    teamWon: boolean,
+    teamConceded: number
   ) => {
     for (const slot of participants) {
       const perf = playerPerformanceStats[slot.player.id];
       if (!perf) continue;
-      slot.matchRating = perf.finalRating;
       const line = statLines.find((l) => l.playerId === slot.player.id);
+      const mins = Math.max(1, slot.exitedMinute - slot.enteredMinute);
+      const p = slot.player;
+      const techStats = generatePositionalMatchTechnicalStats({
+        player: {
+          id: p.id,
+          name: p.name,
+          age: p.age,
+          nationality: p.nationality,
+          shirtNumber: p.shirtNumber ?? 10,
+          primaryPosition: (slot.assignedPos ?? p.primaryPos) as TacticalPosition,
+          secondaryPositions: [],
+          attributes: {
+            pace: p.pace ?? p.baseOvr,
+            shooting: p.shooting ?? p.baseOvr,
+            passing: p.passing ?? p.baseOvr,
+            dribbling: p.dribbling ?? p.baseOvr,
+            defending: p.defending ?? p.baseOvr,
+            physical: p.physical ?? p.baseOvr,
+            vision: p.vision ?? p.baseOvr,
+            heading: p.heading ?? p.baseOvr,
+            goalkeeping: p.goalkeeping ?? (slot.assignedPos === 'GK' ? p.baseOvr : 16),
+          },
+          overall: p.overall ?? p.baseOvr,
+          potential: p.potential ?? p.baseOvr,
+          stamina: p.stamina,
+          injuryMatchesRemaining: 0,
+          yellowCardsAccumulated: 0,
+          suspendedMatchesRemaining: 0,
+          seasonStats: {
+            appearances: p.seasonApps,
+            goals: p.seasonGoals,
+            assists: p.seasonAssists,
+            cleanSheets: p.seasonCleanSheets,
+            averageRating: p.seasonAvgRating ?? 6.5,
+          },
+          contract: p.contract ?? {
+            annualSalary: 1,
+            yearsRemaining: 1,
+            contractType: 'STANDARD',
+            yearsWithClub: 1,
+            hasTeamOption: false,
+            isTwoWay: false,
+          },
+        },
+        minutesPlayed: mins,
+        goalsScored: perf.goals,
+        assistsMade: perf.assists,
+        goalsConcededByTeam: teamConceded,
+        teamWon,
+        matchSeed:
+          (p.name.charCodeAt(0) * 31 + homeGoals * 13 + awayGoals * 17 + mins) %
+          997,
+      });
+
+      const blendedRating = Number(
+        clamp(perf.finalRating * 0.6 + techStats.matchRating * 0.4, 4.5, 10.0).toFixed(1)
+      );
+      perf.finalRating = blendedRating;
+      slot.matchRating = blendedRating;
+
       if (line) {
         line.goals = perf.goals;
         line.assists = perf.assists;
-        line.saves = perf.saves;
+        line.saves = Math.max(perf.saves, techStats.saves);
         line.shots = Math.max(line.shots, perf.shots);
-        line.shotsOnTarget = Math.max(line.shotsOnTarget, perf.shotsOnTarget);
+        line.shotsOnTarget = Math.max(
+          line.shotsOnTarget,
+          perf.shotsOnTarget,
+          techStats.shotsOnTarget
+        );
+        line.passesCompleted = techStats.passesCompleted;
+        line.passesAttempted = techStats.passesAttempted;
+        line.dribblesCompleted = techStats.dribblesCompleted;
+        line.dribblesAttempted = techStats.dribblesAttempted;
+        line.tacklesAndInterceptions = techStats.tacklesAndInterceptions;
+        line.technicalCommentary = techStats.highlightCommentary;
         line.foulsCommitted = Math.max(line.foulsCommitted, perf.foulsCommitted);
         line.yellowCard = perf.yellowCards > 0;
         line.redCard = perf.redCards > 0;
         line.goalsConceded =
           slot.assignedPos === 'GK' ? perf.goalsConcededWhileOnPitch : line.goalsConceded;
-        line.matchRating = perf.finalRating;
+        line.matchRating = blendedRating;
+      }
+
+      if (techStats.highlightCommentary && technicalHighlightEvents.length < 3) {
+        technicalHighlightEvents.push({
+          minute: Math.min(89, Math.max(55, 60 + technicalHighlightEvents.length * 11)),
+          type: slot.assignedPos === 'GK' ? 'GREAT_SAVE' : 'INTERCEPT',
+          teamId,
+          playerId: p.id,
+          playerName: p.name,
+          icon: slot.assignedPos === 'GK' ? '🧤' : '📊',
+          title: `Sorotan Teknis · ${p.name}`,
+          narrative: techStats.highlightCommentary,
+        });
       }
     }
   };
 
-  syncSideStatsFromLedger(homeSubFlow.allParticipants, homePlayerStats);
-  syncSideStatsFromLedger(awaySubFlow.allParticipants, awayPlayerStats);
+  syncSideStatsFromLedger(
+    homeSubFlow.allParticipants,
+    homePlayerStats,
+    home.id,
+    outcome === 'HOME_WIN',
+    awayGoals
+  );
+  syncSideStatsFromLedger(
+    awaySubFlow.allParticipants,
+    awayPlayerStats,
+    away.id,
+    outcome === 'AWAY_WIN',
+    homeGoals
+  );
 
   // Pick Man of the Match strictly from the highest finalRating
   const eligibleMotmSlots = allParticipants.filter(
@@ -19310,6 +19464,7 @@ export function simulateQuantumMatch(
     ...baseMatchEvents.filter((e) => e.type !== 'GREAT_SAVE'),
     ...syncedSaveMatchEvents,
     ...defensiveEvents,
+    ...technicalHighlightEvents,
     ...(blunder
       ? [
           {

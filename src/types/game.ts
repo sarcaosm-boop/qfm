@@ -31,6 +31,7 @@ import type {
 } from '../engine/inauguralDraftEngine';
 import type { TraitEvolutionEvent } from '../engine/dynamicTraitsAndSalaryEngine';
 import type { SeasonCalendarState } from '../engine/footballCalendarEngine';
+import type { ReserveLeagueState } from '../engine/reserveAcademyEngine';
 
 export type {
   TacticalPosition,
@@ -187,4 +188,5 @@ export interface GameState {
   inauguralDraftSession?: InauguralDraftSession | null;
   lastTraitEvolutionEvents?: TraitEvolutionEvent[];
   calendarState?: SeasonCalendarState;
+  reserveLeagueState?: ReserveLeagueState;
 }

@@ -4,8 +4,25 @@
 // ============================================================================
 
 import { LiveMatchTimelineEvent } from './quantumEngine';
+import {
+  buildExpressiveEnglishMatchLine,
+  selectBestMaleEnglishVoice,
+  setEnglishCommentaryMuted,
+  speakExpressiveEnglishCommentary,
+} from './englishMaleCommentatorEngine';
 
 export type MatchAudioPlaybackSpeed = 1 | 2 | 3;
+export type EnglishMatchCueType = Parameters<
+  typeof buildExpressiveEnglishMatchLine
+>[0]['eventType'];
+
+export interface MatchAudioEventContext {
+  homeName?: string;
+  awayName?: string;
+  clubName?: string;
+  playerName?: string;
+  englishCueType?: EnglishMatchCueType;
+}
 
 function sanitizeCommentaryForSpeech(rawText: string): string {
   return rawText
@@ -65,15 +82,7 @@ export class MatchDualAudioEngine {
   }
 
   private loadPreferredVoice(): void {
-    if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
-    const voices = window.speechSynthesis.getVoices();
-    if (voices.length === 0) return;
-
-    this.preferredVoice =
-      voices.find((v) => v.lang.toLowerCase().startsWith('id')) ??
-      voices.find((v) => v.lang.toLowerCase().startsWith('ms')) ??
-      voices.find((v) => v.default) ??
-      voices[0];
+    this.preferredVoice = selectBestMaleEnglishVoice();
   }
 
   /**
@@ -125,9 +134,13 @@ export class MatchDualAudioEngine {
     this.isMuted = params.isMuted;
     this.enableCommentary = nextEnableCommentary;
 
-    // Begitu keluar dari 1x (masuk 2x/3x), dijeda, dibisukan, atau mode suporter saja -> hentikan suara komentator seketika
+    // Sinkronkan status mute komentator Inggris dengan mode audio & jeda
+    setEnglishCommentaryMuted(
+      params.isMuted || params.isPaused || !nextEnableCommentary
+    );
+
+    // Jika dijeda, dibisukan, mode suporter saja, atau berpindah kecepatan -> hentikan ucapan yang tertunda
     if (
-      normalizedSpeed !== 1 ||
       params.isPaused ||
       params.isMuted ||
       !nextEnableCommentary ||
@@ -156,7 +169,10 @@ export class MatchDualAudioEngine {
   /**
    * Memutar audio untuk setiap kejadian lini masa baru sesuai mode aktif
    */
-  public handleMatchEvent(event: LiveMatchTimelineEvent | null): void {
+  public handleMatchEvent(
+    event: LiveMatchTimelineEvent | null,
+    context?: MatchAudioEventContext
+  ): void {
     if (!event || this.isDisposed || this.isMuted || this.isPaused) return;
     if (event.id === this.lastSpokenEventId) return;
     this.lastSpokenEventId = event.id;
@@ -173,12 +189,77 @@ export class MatchDualAudioEngine {
     // 1. Jalankan SFX Stadion Web Audio sesuai kecepatan (1x, 2x, 3x)
     this.triggerEventStadiumSfx(event.type, isMajorEvent);
 
-    // 2. Jalankan Komentator Suara HANYA pada kecepatan normal 1x dan mode komentator aktif
-    if (this.playbackSpeed === 1 && this.enableCommentary) {
-      this.speakCommentaryLine(event.commentaryText, isMajorEvent);
+    // 2. Jalankan Komentator Pria Inggris Ekspresif bila mode komentator aktif
+    if (this.enableCommentary) {
+      const resolvedCueType = this.resolveEnglishCueType(event, context);
+      const homeName = context?.homeName ?? 'Home';
+      const awayName = context?.awayName ?? 'Away';
+      const clubName =
+        context?.clubName ?? (event.side === 'AWAY' ? awayName : homeName);
+      const playerName =
+        context?.playerName || event.primaryPlayerName || 'The midfielder';
+
+      const { englishLine, emotion } = buildExpressiveEnglishMatchLine({
+        minute: event.minute,
+        eventType: resolvedCueType,
+        playerName,
+        clubName,
+        homeName,
+        awayName,
+        homeGoals: event.homeScoreAfter,
+        awayGoals: event.awayScoreAfter,
+      });
+
+      setEnglishCommentaryMuted(false);
+      speakExpressiveEnglishCommentary({
+        englishLine,
+        emotion,
+        playbackSpeed: this.playbackSpeed,
+      });
     } else {
-      // Pada 2x, 3x, atau mode suporter saja, naikkan gelombang sorak atmosfer stadion saat peluang/gol terjadi
+      // Pada mode suporter saja, naikkan gelombang sorak atmosfer stadion saat peluang/gol terjadi
       this.swellStadiumCrowd(isMajorEvent ? 0.42 : 0.28, isMajorEvent ? 1.8 : 0.9);
+    }
+
+    if (this.playbackSpeed >= 2) {
+      this.swellStadiumCrowd(isMajorEvent ? 0.42 : 0.28, isMajorEvent ? 1.8 : 0.9);
+    }
+  }
+
+  private resolveEnglishCueType(
+    event: LiveMatchTimelineEvent,
+    context?: MatchAudioEventContext
+  ): EnglishMatchCueType {
+    if (context?.englishCueType) return context.englishCueType;
+    switch (event.type) {
+      case 'GOAL':
+      case 'GOAL_SET_PIECE':
+        return 'GOAL';
+      case 'SHOT_SAVED':
+        return 'SAVE';
+      case 'SHOT_OFF_TARGET':
+        return 'MISS';
+      case 'YELLOW_CARD':
+        return 'YELLOW_CARD';
+      case 'RED_CARD':
+        return 'RED_CARD';
+      case 'HALF_TIME':
+        return 'HALFTIME';
+      case 'FULL_TIME':
+        return 'FULLTIME';
+      default: {
+        if (event.minute <= 1) return 'KICKOFF';
+        const lower = (event.commentaryText ?? '').toLowerCase();
+        if (
+          lower.includes('dribble') ||
+          lower.includes('giring') ||
+          lower.includes('melewati') ||
+          lower.includes('menusuk')
+        ) {
+          return 'DRIBBLE_RUN';
+        }
+        return 'TACKLE';
+      }
     }
   }
 
@@ -467,6 +548,7 @@ export class MatchDualAudioEngine {
     if (this.isDisposed) return;
     this.isDisposed = true;
 
+    setEnglishCommentaryMuted(true);
     this.cancelAllSpeech();
 
     if (typeof document !== 'undefined') {

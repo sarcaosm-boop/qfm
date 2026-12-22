@@ -19,19 +19,27 @@ import {
   deriveInitialPlayerTraits,
 } from '../engine/dynamicTraitsAndSalaryEngine';
 import {
-  DraftFilterCategory,
+  DRAFT_POSITION_FILTER_TABS,
   DraftSortOption,
+  ExactDraftPositionFilter,
   FantasyDraftCandidate,
   InauguralDraftSession,
   computeInauguralDraftContract,
-  getFilteredDraftCandidates,
+  getFilteredDraftCandidatesByExactPosition,
 } from '../engine/inauguralDraftEngine';
 import { TacticalPosition } from '../types/dynasty';
 import { TraitBadgeList } from './TraitBadgeList';
+import {
+  getQualitativePotentialColor,
+  getQualitativePotentialLabel,
+} from '../utils/scoutingLabel';
+import { getContextualBeginnerTips } from '../data/beginnerTipsAndFlashNews';
+import { FlashNewsTicker } from './SystemFyiGuide';
 
 interface InauguralDraftRoomProps {
   session: InauguralDraftSession;
   userClubId: string;
+  activeHighlightId?: string | null;
   onPickCandidate: (kind: 'COACH' | 'PLAYER', id: string) => void;
   onSimToUserTurn: () => void;
   onAutoDraftRemaining: () => void;
@@ -66,12 +74,13 @@ function round1(value: number): number {
 export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
   session,
   userClubId,
+  activeHighlightId = null,
   onPickCandidate,
   onSimToUserTurn,
   onAutoDraftRemaining,
   onFinalizeDraft,
 }) => {
-  const [category, setCategory] = useState<DraftFilterCategory>('ALL');
+  const [category, setCategory] = useState<ExactDraftPositionFilter>('ALL');
   const [sortBy, setSortBy] = useState<DraftSortOption>('RATING');
   const [searchQuery, setSearchQuery] = useState('');
   const [confirmAutoOpen, setConfirmAutoOpen] = useState(false);
@@ -123,7 +132,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
   const mustPickCoachNow =
     isUserTurn &&
     needsCoach &&
-    (userComposition.totalPlayers >= 18 || roundsRemainingIncludingThis <= 1);
+    (userComposition.totalPlayers >= 25 || roundsRemainingIncludingThis <= 1);
   const playerSlotsLeftIncludingThis =
     roundsRemainingIncludingThis - (needsCoach ? 1 : 0);
   const gksStillNeeded = Math.max(0, 2 - userComposition.gk);
@@ -137,8 +146,10 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
       setCategory('COACH');
     } else if (mustPickGkNow) {
       setCategory('GK');
+    } else if (userComposition.hasCoach && category === 'COACH') {
+      setCategory('ALL');
     }
-  }, [mustPickCoachNow, mustPickGkNow]);
+  }, [mustPickCoachNow, mustPickGkNow, userComposition.hasCoach, category]);
 
   const userNextPickSlot = useMemo(() => {
     if (!session.isActive) return null;
@@ -160,9 +171,9 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
 
   const allFilteredCandidates = useMemo(
     () =>
-      getFilteredDraftCandidates({
+      getFilteredDraftCandidatesByExactPosition({
         session,
-        category,
+        filter: category,
         sortBy,
         searchQuery,
       }),
@@ -174,21 +185,22 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
     [allFilteredCandidates]
   );
 
-  const filters: { id: DraftFilterCategory; label: string }[] = [
-    { id: 'ALL', label: 'Semua' },
-    { id: 'COACH', label: 'Pelatih' },
-    { id: 'GK', label: 'Kiper' },
-    { id: 'DEF', label: 'Bek' },
-    { id: 'MID', label: 'Gelandang' },
-    { id: 'FWD', label: 'Penyerang' },
-  ];
+  const filters = DRAFT_POSITION_FILTER_TABS;
 
   const sortOptions: { id: DraftSortOption; label: string }[] = [
     { id: 'RATING', label: 'Rating Tertinggi' },
-    { id: 'POTENTIAL', label: 'Potensi' },
+    { id: 'POTENTIAL', label: 'Prospek Muda' },
     { id: 'AGE_ASC', label: 'Usia Termuda' },
     { id: 'SALARY_ASC', label: 'Gaji Terendah' },
   ];
+
+  const draftTips = useMemo(
+    () =>
+      getContextualBeginnerTips({ context: 'DRAFT_ROOM' })
+        .slice(0, 4)
+        .map((t) => ({ id: t.id, badge: t.badge.toUpperCase(), text: t.text })),
+    []
+  );
 
   const renderCandidateCard = (candidate: FantasyDraftCandidate) => {
     const isCoach = candidate.kind === 'COACH';
@@ -272,10 +284,28 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
               </div>
             </div>
             <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-center">
-              <div className="text-slate-500">{isCoach ? 'Latih' : 'POT'}</div>
-              <div className="font-mono font-bold text-emerald-300 tabular-nums">
-                {candidate.secondaryRating}
+              <div className="text-slate-500">
+                {isCoach ? 'Latih' : 'Proyeksi'}
               </div>
+              {isCoach ? (
+                <div className="font-mono font-bold text-emerald-300 tabular-nums">
+                  {candidate.secondaryRating}
+                </div>
+              ) : (
+                <div
+                  className={`text-[10px] font-bold leading-tight ${getQualitativePotentialColor(
+                    candidate.primaryRating,
+                    candidate.secondaryRating,
+                    candidate.age
+                  )}`}
+                >
+                  {getQualitativePotentialLabel(
+                    candidate.primaryRating,
+                    candidate.secondaryRating,
+                    candidate.age
+                  )}
+                </div>
+              )}
             </div>
             <div className="rounded-lg bg-slate-950/70 px-2 py-1 text-center">
               <div className="text-slate-500">Usia</div>
@@ -315,7 +345,15 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
   };
 
   return (
-    <section className="mx-auto max-w-[1160px] space-y-4 px-3 py-4 pb-8 sm:px-6 sm:py-6">
+    <section
+      className={`mx-auto max-w-[1160px] space-y-4 px-3 py-4 sm:px-6 sm:py-6 ${
+        activeHighlightId ? 'pb-52' : 'pb-8'
+      }`}
+    >
+      <div className="overflow-hidden rounded-xl border border-slate-800">
+        <FlashNewsTicker extraFlashItems={draftTips} />
+      </div>
+
       {/* Status Giliran */}
       <div
         className={`rounded-2xl border p-4 ${
@@ -335,9 +373,10 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                   Draft Awal Musim Selesai!
                 </h1>
                 <p className="mt-0.5 text-xs text-slate-300">
-                  Seluruh {session.totalRounds} putaran (1 pelatih + 18 pemain
-                  utama) telah tuntas. Sisa slot skuad (19–23) dan slot Pemain
-                  Akademi U-21 dapat diisi melalui Bursa Pemain Bebas Kontrak.
+                  Seluruh {session.totalRounds} putaran (1 pelatih + 25 pemain
+                  Tim Utama) telah tuntas. Lanjutkan untuk menjalankan
+                  Auto-Draft 18 pemain Tim Cadangan &amp; Akademi serta melihat
+                  Ringkasan Skuad Lengkap sebelum Pra-Musim.
                 </p>
               </div>
             </div>
@@ -346,7 +385,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
               onClick={onFinalizeDraft}
               className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Masuk ke Pekan 1</span>
+              <span>Lanjut ke Ringkasan Skuad</span>
               <ArrowRight className="h-4 w-4" />
             </button>
           </div>
@@ -458,7 +497,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
           <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2">
             <div className="text-[10px] text-slate-400">Pemain</div>
             <div className="font-mono text-sm font-extrabold text-white tabular-nums">
-              {userComposition.totalPlayers}/18
+              {userComposition.totalPlayers}/25
             </div>
           </div>
           <div className="rounded-xl border border-amber-500/25 bg-amber-950/20 p-2">
@@ -511,7 +550,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
             className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
           >
             <Sparkles className="h-4 w-4" />
-            <span>Pilih Otomatis Sisa Putaran</span>
+            <span>Auto-Draft Sisa Tim Utama</span>
           </button>
         </div>
       )}
@@ -521,23 +560,47 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
         <div className="space-y-3 lg:col-span-2">
           {/* Filter Kategori, Urutan & Pencarian */}
           <div className="space-y-2.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-3">
-            <div className="flex gap-2 overflow-x-auto pb-1">
+            <div
+              id="draft-position-filter-bar"
+              className={`flex gap-1.5 overflow-x-auto pb-1 transition-all ${
+                activeHighlightId === 'draft-position-filter-bar'
+                  ? 'rounded-xl p-1 ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
+                  : ''
+              }`}
+            >
               {filters.map((f) => {
                 const active = category === f.id;
+                const lockedCoach = f.id === 'COACH' && userComposition.hasCoach;
+                const lockedByCoachGuard = mustPickCoachNow && f.id !== 'COACH';
+                const lockedByGkGuard = mustPickGkNow && f.id !== 'GK';
+                const isLocked =
+                  lockedCoach || lockedByCoachGuard || lockedByGkGuard;
+                const lockHint = lockedCoach
+                  ? 'Penuh'
+                  : lockedByCoachGuard
+                    ? 'Wajib Pelatih'
+                    : lockedByGkGuard
+                      ? 'Wajib GK'
+                      : null;
                 return (
                   <button
                     key={f.id}
                     type="button"
-                    onClick={() => setCategory(f.id)}
-                    className={`min-h-[44px] shrink-0 rounded-xl border px-3.5 text-xs font-extrabold whitespace-nowrap transition-colors ${
-                      active
-                        ? f.id === 'COACH'
-                          ? 'border-violet-400 bg-violet-500/20 text-violet-200'
-                          : 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
-                        : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-700'
+                    disabled={isLocked}
+                    title={lockHint ? `Terkunci: ${lockHint}` : undefined}
+                    onClick={() => {
+                      if (!isLocked) setCategory(f.id);
+                    }}
+                    className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs whitespace-nowrap transition-all ${
+                      isLocked
+                        ? 'cursor-not-allowed border-dashed border-slate-800 bg-slate-900/40 font-semibold text-slate-500 opacity-50'
+                        : active
+                          ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
+                          : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
                     }`}
                   >
-                    {f.label}
+                    {isLocked && <span aria-hidden="true">🔒</span>}
+                    <span>{f.label}</span>
                   </button>
                 );
               })}

@@ -35,7 +35,7 @@ export const RATIONALIZED_CAP_RULES = {
   MLE_EXCEPTION: 7.5, // €7,5 Juta / tahun
   MAX_MARQUEE_PLAYERS: 2, // Maksimal 2 pemain bergaji > €9,5M per klub
   ROSTER_MIN: 18,
-  ROSTER_MAX: 23,
+  ROSTER_MAX: 25,
 } as const;
 
 function round2(n: number): number {
