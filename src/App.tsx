@@ -270,6 +270,7 @@ import {
 } from './engine/reserveIntegrationBridge';
 import { ReserveLeagueSubTab } from './components/ReserveLeagueSubTab';
 import SplashScreen from './components/SplashScreen';
+import { applyClubThemeToDocument } from './data/clubIdentityAndKitTheme';
 
 const CLUB_ATMOSPHERE_STORAGE_KEY = 'ecfm_club_atmosphere_v1';
 const CBA_STATE_STORAGE_KEY = 'ecfm_cba_state_v1';
@@ -641,6 +642,10 @@ export function App() {
     () => Object.values(state.clubs).find((c) => c.isGamer) ?? null,
     [state.clubs]
   );
+
+  useEffect(() => {
+    applyClubThemeToDocument(gamerClub);
+  }, [gamerClub]);
 
   const activeCalendarState = useMemo<SeasonCalendarState>(() => {
     if (state.calendarState) return state.calendarState;

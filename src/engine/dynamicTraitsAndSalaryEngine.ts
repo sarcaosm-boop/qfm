@@ -9,6 +9,12 @@ import {
   CoachEntity,
   DynastyPlayerEntity,
 } from '../types/dynasty';
+import {
+  MASTER_TRAIT_BY_ID,
+  inferMasterTraitPolarity,
+  pickCatalogCoachTraitId,
+  pickCatalogPlayerTraitId,
+} from '../data/masterTraits100Catalog';
 
 export type TraitPolarity = 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
 
@@ -76,6 +82,12 @@ export function computeRationalizedPlayerSalary(params: {
   if (traitIds.has('BIG_GAME_PLAYER')) base *= 1.10;
   if (traitIds.has('CLUB_LOYALIST')) base *= 0.90;
   if (traitIds.has('MODEL_PRO')) base *= 0.95;
+  for (const t of traits) {
+    const cat = MASTER_TRAIT_BY_ID[t.id];
+    if (cat?.modifiers.salaryDemandMultiplier) {
+      base *= cat.modifiers.salaryDemandMultiplier;
+    }
+  }
 
   const annualSalary = round2(
     Math.max(RATIONALIZED_CAP_RULES.LEAGUE_MINIMUM_SALARY, base)
@@ -376,6 +388,27 @@ export function deriveInitialCoachTraits(params: {
     pushUnique('DRESSING_ROOM_MOTIVATOR', 'Dekat dengan pemain dan mampu menjaga api semangat tim.');
   }
 
+  const catalogCoachId = pickCatalogCoachTraitId({
+    coachId,
+    name,
+    preferredTactic,
+    preferredPhilosophy,
+  });
+  const catalogCoachDef = MASTER_TRAIT_BY_ID[catalogCoachId];
+  if (
+    catalogCoachDef &&
+    !picked.some((t) => t.id === catalogCoachDef.id || t.name === catalogCoachDef.name)
+  ) {
+    picked.unshift({
+      id: catalogCoachDef.id,
+      name: catalogCoachDef.name,
+      polarity: inferMasterTraitPolarity(catalogCoachDef),
+      description: `${catalogCoachDef.description} ${catalogCoachDef.logicalConsequence}`,
+      acquiredSeason: 1,
+      acquiredReason: catalogCoachDef.canBeAcquiredTrigger,
+    });
+  }
+
   return picked.slice(0, 2);
 }
 
@@ -451,6 +484,28 @@ export function deriveInitialPlayerTraits(params: {
   }
   if (picked.length === 0 && h % 5 === 0) {
     pushUnique('INCONSISTENT', 'Performanya kadang meledak atau sedikit turun antarpekan.');
+  }
+
+  const catalogPlayerId = pickCatalogPlayerTraitId({
+    id,
+    name,
+    primaryPosition: pos,
+    overall,
+    age,
+  });
+  const catalogPlayerDef = MASTER_TRAIT_BY_ID[catalogPlayerId];
+  if (
+    catalogPlayerDef &&
+    !picked.some((t) => t.id === catalogPlayerDef.id || t.name === catalogPlayerDef.name)
+  ) {
+    picked.push({
+      id: catalogPlayerDef.id,
+      name: catalogPlayerDef.name,
+      polarity: inferMasterTraitPolarity(catalogPlayerDef),
+      description: `${catalogPlayerDef.description} ${catalogPlayerDef.logicalConsequence}`,
+      acquiredSeason: 1,
+      acquiredReason: catalogPlayerDef.canBeAcquiredTrigger,
+    });
   }
 
   return picked.slice(0, 2);
@@ -628,6 +683,29 @@ export function computeCoachTraitModifiers(params: {
     staminaDrainMult += 0.12;
   }
 
+  for (const t of coachTraits) {
+    const cat = MASTER_TRAIT_BY_ID[t.id];
+    if (!cat) continue;
+    const m = cat.modifiers;
+    if (m.xgAttackDelta) tacticalEffectivenessMult += m.xgAttackDelta * 0.45;
+    if (m.xgDefenseDelta) defensiveHoldMult += -m.xgDefenseDelta * 0.45;
+    if (m.cardRiskMultiplier) cardRiskMult *= m.cardRiskMultiplier;
+    if (m.staminaDrainMultiplier) staminaDrainMult *= m.staminaDrainMultiplier;
+    if (m.youthGrowthMultiplier) youthGrowthMult *= m.youthGrowthMultiplier;
+    if (m.bigMatchRatingBonus && isBigMatchOrDerby) {
+      tacticalEffectivenessMult += m.bigMatchRatingBonus * 0.08;
+      if (m.bigMatchRatingBonus > 0 && mediaPressToneHint === 'STANDARD') {
+        mediaPressToneHint = 'TACTICAL_PRAISE';
+      }
+    }
+    if (m.supporterMoodWeeklyDelta) {
+      postMatchSupporterExtraDelta += Math.round(m.supporterMoodWeeklyDelta);
+    }
+    if (m.boardTrustWeeklyDelta) {
+      postMatchBoardExtraDelta += Math.round(m.boardTrustWeeklyDelta);
+    }
+  }
+
   return {
     tacticalEffectivenessMult: round2(tacticalEffectivenessMult),
     lateGameBoostMult: round2(lateGameBoostMult),
@@ -698,6 +776,24 @@ export function computePlayerTraitModifiers(params: {
   }
   if (ids.has('HIGH_EGO')) {
     benchedMoralePenalty = -3;
+  }
+
+  for (const t of playerTraits) {
+    const cat = MASTER_TRAIT_BY_ID[t.id];
+    if (!cat) continue;
+    const m = cat.modifiers;
+    if (m.xgAttackDelta) shotConversionMult += m.xgAttackDelta * 0.65;
+    if (m.xgDefenseDelta) performanceMult += -m.xgDefenseDelta * 0.25;
+    if (m.bigMatchRatingBonus && isBigMatchOrDerby) {
+      performanceMult += m.bigMatchRatingBonus * 0.1;
+    }
+    if (m.staminaDrainMultiplier) staminaDrainMult *= m.staminaDrainMultiplier;
+    if (m.injuryRiskMultiplier) injuryRiskMult *= m.injuryRiskMultiplier;
+    if (m.cardRiskMultiplier) cardRiskMult *= m.cardRiskMultiplier;
+    if (m.youthGrowthMultiplier) trainingGrowthMult *= m.youthGrowthMultiplier;
+    if (m.salaryDemandMultiplier) {
+      contractWillingnessBonus += Math.round((1 - m.salaryDemandMultiplier) * 60);
+    }
   }
 
   return {

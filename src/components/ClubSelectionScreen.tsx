@@ -378,6 +378,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
                       <ClubBadge
                         clubId={club.id}
                         shortName={club.shortName}
+                        clubName={club.name}
                         size="lg"
                       />
                       <div className="min-w-0">

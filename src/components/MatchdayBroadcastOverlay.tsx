@@ -102,6 +102,7 @@ import {
   ensureClubAtmosphereState,
 } from '../engine/narrativeAdapter';
 import type { DynastyPlayerEntity } from '../types/dynasty';
+import { resolveMatchdayClubKits } from '../data/clubIdentityAndKitTheme';
 
 const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
 const MATCH_AUDIO_MODE_STORAGE_KEY = 'ecfm_match_audio_mode';
@@ -1007,6 +1008,22 @@ export const MatchdayBroadcastOverlay: React.FC<
   const awayShort = awayClub?.shortName ?? 'AWY';
   const homeName = homeClub?.name ?? matchResult.homeClubId;
   const awayName = awayClub?.name ?? matchResult.awayClubId;
+
+  const { homeKit, awayKit } = useMemo(
+    () =>
+      resolveMatchdayClubKits({
+        homeClub: homeClub ?? { id: matchResult.homeClubId, name: homeName },
+        awayClub: awayClub ?? { id: matchResult.awayClubId, name: awayName },
+      }),
+    [
+      homeClub,
+      awayClub,
+      matchResult.homeClubId,
+      matchResult.awayClubId,
+      homeName,
+      awayName,
+    ]
+  );
 
   const homeFoulsTotal =
     matchResult.homeFouls ?? matchResult.matchStats.home.fouls;
@@ -3011,6 +3028,7 @@ export const MatchdayBroadcastOverlay: React.FC<
               <ClubBadge
                 clubId={matchResult.homeClubId}
                 shortName={homeShort}
+                clubName={homeName}
                 size="sm"
               />
             </div>
@@ -3049,6 +3067,7 @@ export const MatchdayBroadcastOverlay: React.FC<
               <ClubBadge
                 clubId={matchResult.awayClubId}
                 shortName={awayShort}
+                clubName={awayName}
                 size="sm"
               />
               <span className="truncate font-display text-xs font-bold text-slate-100 sm:text-base">
@@ -3272,6 +3291,8 @@ export const MatchdayBroadcastOverlay: React.FC<
                 playbackSpeed={speed}
                 isExpandedView
                 showPlayerNames={showPitchPlayerNames}
+                homeKit={homeKit}
+                awayKit={awayKit}
               />
             </div>
           </div>
@@ -4375,11 +4396,22 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <ClubBadge
                         clubId={matchResult.homeClubId}
                         shortName={homeShort}
+                        clubName={homeName}
                         size="lg"
                       />
                       <div className="max-w-full truncate font-display text-sm font-bold text-slate-100 sm:text-lg">
                         {homeName}
                       </div>
+                      <span
+                        style={{
+                          backgroundColor: homeKit.bgHex,
+                          color: homeKit.textHex,
+                          borderColor: homeKit.trimHex,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold"
+                      >
+                        Jersey Kandang
+                      </span>
                       <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
                         <span className="rounded-md border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 font-mono font-bold text-emerald-300 tabular-nums">
                           {teamStandingsSummary.homeRank
@@ -4427,11 +4459,24 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <ClubBadge
                         clubId={matchResult.awayClubId}
                         shortName={awayShort}
+                        clubName={awayName}
                         size="lg"
                       />
                       <div className="max-w-full truncate font-display text-sm font-bold text-slate-100 sm:text-lg">
                         {awayName}
                       </div>
+                      <span
+                        style={{
+                          backgroundColor: awayKit.bgHex,
+                          color: awayKit.textHex,
+                          borderColor: awayKit.trimHex,
+                        }}
+                        className="inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[10px] font-bold"
+                      >
+                        {awayKit.isUsingAwayKit
+                          ? 'Jersey Tandang (Anti-Bentrok)'
+                          : 'Jersey Utama'}
+                      </span>
                       <div className="flex flex-wrap items-center justify-center gap-1.5 text-[11px]">
                         <span className="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono font-bold text-sky-300 tabular-nums">
                           {teamStandingsSummary.awayRank

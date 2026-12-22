@@ -16,6 +16,13 @@ import {
 } from '../engine/quantumEngine';
 import { ClubState, Fixture } from '../engine/seasonEngine';
 import { ClubBadge } from './ClubBadge';
+import {
+  aggregateClubLogicalTraitEffects,
+  collectClubActiveCatalogTraitIds,
+  deriveSupporterTraitsForClub,
+  inferMasterTraitPolarity,
+} from '../data/masterTraits100Catalog';
+import { getTraitPolarityClasses } from './TraitBadgeList';
 
 interface StadiumSupporterTabProps {
   gamerClub: ClubState;
@@ -107,6 +114,35 @@ export const StadiumSupporterTab: React.FC<StadiumSupporterTabProps> = ({
 
   const gamerFanRank =
     europeRanking.findIndex((r) => r.club.id === gamerClub.id) + 1;
+
+  const supporterTraits = useMemo(
+    () =>
+      deriveSupporterTraitsForClub({
+        id: gamerClub.id,
+        name: gamerClub.name,
+        supporterFanaticism: gamerProfile.fanaticismIndex,
+        marketTier: gamerClub.marketTier,
+      }),
+    [gamerClub.id, gamerClub.name, gamerClub.marketTier, gamerProfile.fanaticismIndex]
+  );
+
+  const aggregatedClubEffects = useMemo(() => {
+    const activeTraitIds = collectClubActiveCatalogTraitIds({
+      clubId: gamerClub.id,
+      clubName: gamerClub.name,
+      supporterFanaticism: gamerProfile.fanaticismIndex,
+      marketTier: gamerClub.marketTier,
+      presidentTraitIds: (gamerClub.presidentTraits ?? []).map((t) => t.id),
+    });
+    return aggregateClubLogicalTraitEffects({
+      club: {
+        id: gamerClub.id,
+        name: gamerClub.name,
+      },
+      startingEleven: [],
+      activeTraitIds,
+    });
+  }, [gamerClub, gamerProfile.fanaticismIndex]);
 
   return (
     <div className="space-y-5 pb-20 sm:pb-0">
@@ -213,6 +249,57 @@ export const StadiumSupporterTab: React.FC<StadiumSupporterTabProps> = ({
             <div className="text-[10px] text-slate-500">
               Tekanan suporter saat terpeleset
             </div>
+          </div>
+        </div>
+
+        {/* Trait Suporter Klub (SPT_01 - SPT_15) & Efek Logis */}
+        <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-extrabold uppercase tracking-wide text-orange-300">
+              Karakter &amp; Trait Tribun Suporter
+            </h3>
+            <span className="font-mono text-[10px] text-slate-400">
+              Bonus Kandang:{' '}
+              <strong className="text-emerald-300">
+                +{(aggregatedClubEffects.homeCrowdAdvantageBonus * 100).toFixed(1)}%
+              </strong>{' '}
+              · Komersial:{' '}
+              <strong className="text-amber-300">
+                {aggregatedClubEffects.commercialIncomeWeekly >= 0 ? '+' : ''}
+                €{aggregatedClubEffects.commercialIncomeWeekly.toFixed(2)}M/pekan
+              </strong>
+            </span>
+          </div>
+
+          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+            {supporterTraits.map((trait) => {
+              const polarity = inferMasterTraitPolarity(trait);
+              return (
+                <div
+                  key={trait.id}
+                  className="rounded-xl border border-slate-800/90 bg-slate-900/90 p-3 space-y-1.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <span
+                      className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${getTraitPolarityClasses(
+                        polarity
+                      )}`}
+                    >
+                      {trait.name}
+                    </span>
+                    <span className="text-[10px] text-slate-500">
+                      {trait.subCategory}
+                    </span>
+                  </div>
+                  <p className="text-[11px] leading-relaxed text-slate-300">
+                    {trait.description}
+                  </p>
+                  <p className="text-[10px] leading-snug text-sky-300">
+                    Dampak: {trait.logicalConsequence}
+                  </p>
+                </div>
+              );
+            })}
           </div>
         </div>
       </div>

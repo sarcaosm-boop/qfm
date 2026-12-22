@@ -114,7 +114,17 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
 
   return (
     <>
-      <header className="border-b border-slate-800/90 bg-slate-950/95 pt-[max(0.35rem,env(safe-area-inset-top))] backdrop-blur-md">
+      <header
+        className="border-b border-slate-800/90 bg-slate-950/95 pt-[max(0.35rem,env(safe-area-inset-top))] backdrop-blur-md"
+        style={
+          gamerClub
+            ? {
+                borderTop: '2px solid var(--club-primary, #10B981)',
+                boxShadow: 'inset 0 -1px 0 0 var(--club-accent, rgba(16,185,129,0.25))',
+              }
+            : undefined
+        }
+      >
         <div className="mx-auto flex h-12 max-w-[1200px] items-center justify-between gap-2 px-3 sm:px-6">
           {/* Left: 1 Baris Padat (Nama Klub • Bulan Pekan • Gaji) */}
           <div className="flex min-w-0 flex-1 items-center gap-2">
@@ -122,6 +132,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <ClubBadge
                 clubId={gamerClub.id}
                 shortName={gamerClub.shortName}
+                clubName={gamerClub.name}
                 size="sm"
               />
             ) : (

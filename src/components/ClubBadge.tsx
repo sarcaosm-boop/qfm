@@ -1,33 +1,47 @@
 // src/components/ClubBadge.tsx
 
 import React from 'react';
-import { getClubPalette } from '../utils/clubVisuals';
+import { ClubCrestLogo, type ClubCrestLogoProps } from './ClubCrestLogo';
 
 interface ClubBadgeProps {
   clubId: string;
   shortName: string;
-  size?: 'sm' | 'md' | 'lg';
+  clubName?: string;
+  primaryColor?: string;
+  secondaryColor?: string;
+  size?: 'sm' | 'md' | 'lg' | 'xl';
+  className?: string;
 }
+
+const BADGE_TO_CREST_SIZE: Record<
+  NonNullable<ClubBadgeProps['size']>,
+  NonNullable<ClubCrestLogoProps['size']>
+> = {
+  sm: 'sm',
+  md: 'md',
+  lg: 'lg',
+  xl: 'lg',
+};
 
 export const ClubBadge: React.FC<ClubBadgeProps> = ({
   clubId,
   shortName,
+  clubName,
+  primaryColor,
+  secondaryColor,
   size = 'md',
+  className = '',
 }) => {
-  const palette = getClubPalette(clubId);
-  const sizeClasses =
-    size === 'sm'
-      ? 'w-8 h-8 text-[11px]'
-      : size === 'lg'
-        ? 'w-12 h-12 text-sm'
-        : 'w-10 h-10 text-xs';
-
   return (
-    <div
-      className={`${sizeClasses} ${palette.bg} ${palette.border} ${palette.text} shrink-0 rounded-lg border font-display font-bold tracking-wider flex items-center justify-center uppercase select-none`}
-      aria-hidden="true"
-    >
-      {shortName.slice(0, 3)}
-    </div>
+    <ClubCrestLogo
+      club={{
+        id: clubId,
+        name: clubName || shortName || clubId,
+        primaryColor,
+        secondaryColor,
+      }}
+      size={BADGE_TO_CREST_SIZE[size]}
+      className={className}
+    />
   );
 };

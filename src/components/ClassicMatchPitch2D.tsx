@@ -6,6 +6,10 @@ import {
 } from '../engine/quantumEngine';
 import type { DynastyPlayerEntity } from '../types/dynasty';
 import type { LineupSlotAssignment } from '../engine/narrativeAdapter';
+import {
+  getReadableTextOnColor,
+  type ResolvedKitColors,
+} from '../data/clubIdentityAndKitTheme';
 
 export type MatchTimelineEventKind =
   | 'KICKOFF'
@@ -101,6 +105,8 @@ interface ClassicMatchPitch2DProps {
   playbackSpeed?: number;
   isExpandedView?: boolean;
   showPlayerNames?: boolean;
+  homeKit?: ResolvedKitColors;
+  awayKit?: ResolvedKitColors;
 }
 
 interface Vec2 {
@@ -726,6 +732,8 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
   playbackSpeed = 1,
   isExpandedView = false,
   showPlayerNames = true,
+  homeKit,
+  awayKit,
 }) => {
   const lastNormCoordsRef = useRef<{
     home: Record<string, Vec2>;
@@ -1789,11 +1797,38 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
       className={`w-full ${isExpandedView ? 'h-60 sm:h-72' : 'h-40 sm:h-48'} relative rounded-xl overflow-hidden border border-emerald-900/70 bg-emerald-950 shadow-inner select-none`}
     >
       <div className="absolute top-1.5 left-2 right-2 z-10 flex items-center justify-between pointer-events-none text-[10px] font-semibold">
-        <span className="px-2 py-0.5 rounded bg-sky-950/85 text-sky-200 border border-sky-700/50 truncate max-w-[46%]">
+        <span
+          style={
+            homeKit
+              ? {
+                  backgroundColor: homeKit.bgHex,
+                  color: homeKit.textHex,
+                  borderColor: homeKit.trimHex,
+                }
+              : undefined
+          }
+          className={`px-2 py-0.5 rounded border truncate max-w-[46%] shadow-sm ${
+            homeKit ? '' : 'bg-sky-950/85 text-sky-200 border-sky-700/50'
+          }`}
+        >
           {homeClubName} · {activeTactics.homeForm} ({activeTactics.homePhil})
         </span>
-        <span className="px-2 py-0.5 rounded bg-amber-950/85 text-amber-200 border border-amber-700/50 truncate max-w-[46%]">
-          {awayClubName} · {activeTactics.awayForm} ({activeTactics.awayPhil})
+        <span
+          style={
+            awayKit
+              ? {
+                  backgroundColor: awayKit.bgHex,
+                  color: awayKit.textHex,
+                  borderColor: awayKit.trimHex,
+                }
+              : undefined
+          }
+          className={`px-2 py-0.5 rounded border truncate max-w-[46%] shadow-sm ${
+            awayKit ? '' : 'bg-amber-950/85 text-amber-200 border-amber-700/50'
+          }`}
+        >
+          {awayClubName}
+          {awayKit?.isUsingAwayKit ? ' (Tandang)' : ''} · {activeTactics.awayForm} ({activeTactics.awayPhil})
         </span>
       </div>
 
@@ -1942,57 +1977,85 @@ export const ClassicMatchPitch2D: React.FC<ClassicMatchPitch2DProps> = ({
           opacity="0.85"
         />
 
-        {Array.from({ length: 11 }, (_, idx) => (
-          <g
-            key={`home-node-${idx}`}
-            ref={(el) => {
-              homeNodeRefs.current[idx] = el;
-            }}
-            transform="translate(100, 105)"
-          >
-            <circle
-              r="7.5"
-              fill={idx === 0 ? '#0284c7' : '#2563eb'}
-              stroke="#ffffff"
-              strokeWidth="1.5"
-            />
-            <text
-              y="2.7"
-              textAnchor="middle"
-              fill="#ffffff"
-              fontSize="7.5"
-              fontWeight="bold"
+        {Array.from({ length: 11 }, (_, idx) => {
+          const isGk = idx === 0;
+          const fillHex = isGk
+            ? homeKit?.accentHex ?? '#0284c7'
+            : homeKit?.bgHex ?? '#2563eb';
+          const strokeHex = isGk
+            ? homeKit?.bgHex ?? '#ffffff'
+            : homeKit?.trimHex ?? '#ffffff';
+          const numberHex = isGk
+            ? homeKit
+              ? getReadableTextOnColor(homeKit.accentHex)
+              : '#ffffff'
+            : homeKit?.textHex ?? '#ffffff';
+          return (
+            <g
+              key={`home-node-${idx}`}
+              ref={(el) => {
+                homeNodeRefs.current[idx] = el;
+              }}
+              transform="translate(100, 105)"
             >
-              {idx + 1}
-            </text>
-          </g>
-        ))}
+              <circle
+                r="7.5"
+                fill={fillHex}
+                stroke={strokeHex}
+                strokeWidth="1.6"
+              />
+              <text
+                y="2.7"
+                textAnchor="middle"
+                fill={numberHex}
+                fontSize="7.5"
+                fontWeight="bold"
+              >
+                {idx + 1}
+              </text>
+            </g>
+          );
+        })}
 
-        {Array.from({ length: 11 }, (_, idx) => (
-          <g
-            key={`away-node-${idx}`}
-            ref={(el) => {
-              awayNodeRefs.current[idx] = el;
-            }}
-            transform="translate(300, 105)"
-          >
-            <circle
-              r="7.5"
-              fill={idx === 0 ? '#d97706' : '#dc2626'}
-              stroke="#ffffff"
-              strokeWidth="1.5"
-            />
-            <text
-              y="2.7"
-              textAnchor="middle"
-              fill="#ffffff"
-              fontSize="7.5"
-              fontWeight="bold"
+        {Array.from({ length: 11 }, (_, idx) => {
+          const isGk = idx === 0;
+          const fillHex = isGk
+            ? awayKit?.accentHex ?? '#d97706'
+            : awayKit?.bgHex ?? '#dc2626';
+          const strokeHex = isGk
+            ? awayKit?.bgHex ?? '#ffffff'
+            : awayKit?.trimHex ?? '#ffffff';
+          const numberHex = isGk
+            ? awayKit
+              ? getReadableTextOnColor(awayKit.accentHex)
+              : '#ffffff'
+            : awayKit?.textHex ?? '#ffffff';
+          return (
+            <g
+              key={`away-node-${idx}`}
+              ref={(el) => {
+                awayNodeRefs.current[idx] = el;
+              }}
+              transform="translate(300, 105)"
             >
-              {idx + 1}
-            </text>
-          </g>
-        ))}
+              <circle
+                r="7.5"
+                fill={fillHex}
+                stroke={strokeHex}
+                strokeWidth="1.6"
+              />
+              <text
+                y="2.7"
+                textAnchor="middle"
+                fill={numberHex}
+                fontSize="7.5"
+                fontWeight="bold"
+              >
+                {idx + 1}
+              </text>
+            </g>
+          );
+        })}
 
         <g ref={activeActorLabelRef} transform="translate(200, 120)">
           <rect

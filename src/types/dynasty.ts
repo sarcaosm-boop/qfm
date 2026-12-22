@@ -110,6 +110,8 @@ export interface ClubEntity {
   id: string;
   name: string;
   shortName: string;
+  primaryColor?: string;
+  secondaryColor?: string;
   presidentName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
   presidentTraits?: DynamicTrait[];
   stadiumName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
