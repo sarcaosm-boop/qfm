@@ -35,6 +35,7 @@ import {
   type DynamicTrait,
   type TraitEvolutionEvent,
 } from './dynamicTraitsAndSalaryEngine';
+import { aggregateCatalogEffectsForIds } from '../data/masterTraits100Catalog';
 import type { ClubSeasonTraitTracking } from './seasonEngine';
 import {
   computePlayerRetirementProbability,
@@ -430,7 +431,11 @@ export function runLeagueAgingAndDevelopmentStep(params: {
     });
     const mentorSectors = new Set(
       club.roster
-        .filter((p) => (p.traits ?? []).some((t) => t.id === 'SENIOR_MENTOR'))
+        .filter((p) =>
+          (p.traits ?? []).some(
+            (t) => t.id === 'SENIOR_MENTOR' || t.id === 'PLT_37'
+          )
+        )
         .map((p) => getSectorGroup(p.primaryPosition))
     );
 
@@ -552,9 +557,13 @@ export function runLeagueAgingAndDevelopmentStep(params: {
       let ovrDelta = 0;
       let statusTag: PlayerProgressionReportItem['statusTag'] = 'STABIL';
 
+      const presYouthMult = aggregateCatalogEffectsForIds(
+        presTraits.map((t) => t.id)
+      ).youthGrowthMultiplier;
+
       if (nextAge <= 23 && oldOvr < player.potential) {
         const gap = player.potential - oldOvr;
-        const youthCoachFactor = nextAge <= 21 ? coachMod.youthGrowthMult : 1.0;
+        const youthCoachFactor = nextAge <= 21 ? coachMod.youthGrowthMult * presYouthMult : 1.0;
         const growthRate =
           0.26 *
           youthCoachFactor *

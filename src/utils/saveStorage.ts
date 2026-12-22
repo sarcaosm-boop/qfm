@@ -23,6 +23,11 @@ import {
   resolveClubMarketTier,
 } from '../engine/cbaCapAndDraftEngine';
 import { GameState, SaveSlotSummary } from '../types/game';
+import {
+  UNIFIED_HISTORY_LIMITS,
+  compactEventCooldownMap,
+  dedupeUniqueTraitCodes,
+} from '../engine/quantumPitchUnifiedIntegration';
 import { getClubAverageOvr } from './clubVisuals';
 import {
   offlineSaveStorage,
@@ -346,6 +351,61 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     lastWeekMediaDigest: parsed.lastWeekMediaDigest ?? null,
     lastAiTransferLogs: parsed.lastAiTransferLogs ?? [],
     committedMatchweekKeys: committedKeys,
+    conditionalEventState: parsed.conditionalEventState
+      ? {
+          activeChoiceEvent:
+            parsed.conditionalEventState.activeChoiceEvent ?? null,
+          resolvedChoiceOutcome:
+            parsed.conditionalEventState.resolvedChoiceOutcome ?? null,
+          activeInfoEvents: Array.isArray(
+            parsed.conditionalEventState.activeInfoEvents
+          )
+            ? parsed.conditionalEventState.activeInfoEvents
+            : [],
+          lastTriggeredWeekByEventId: compactEventCooldownMap(
+            parsed.conditionalEventState.lastTriggeredWeekByEventId &&
+              typeof parsed.conditionalEventState.lastTriggeredWeekByEventId ===
+                'object'
+              ? parsed.conditionalEventState.lastTriggeredWeekByEventId
+              : {},
+            typeof parsed.conditionalEventState.totalCalendarWeeksElapsed ===
+              'number'
+              ? parsed.conditionalEventState.totalCalendarWeeksElapsed
+              : Math.max(0, ((parsed.season ?? 1) - 1) * 52 + (parsed.currentWeek ?? 1))
+          ),
+          recentEventHistory: Array.isArray(
+            parsed.conditionalEventState.recentEventHistory
+          )
+            ? parsed.conditionalEventState.recentEventHistory.slice(
+                0,
+                UNIFIED_HISTORY_LIMITS.MAX_EVENT_HISTORY
+              )
+            : [],
+          totalCalendarWeeksElapsed:
+            typeof parsed.conditionalEventState.totalCalendarWeeksElapsed ===
+            'number'
+              ? parsed.conditionalEventState.totalCalendarWeeksElapsed
+              : Math.max(0, ((parsed.season ?? 1) - 1) * 52 + (parsed.currentWeek ?? 1)),
+        }
+      : {
+          activeChoiceEvent: null,
+          resolvedChoiceOutcome: null,
+          activeInfoEvents: [],
+          lastTriggeredWeekByEventId: {},
+          recentEventHistory: [],
+          totalCalendarWeeksElapsed: Math.max(
+            0,
+            ((parsed.season ?? 1) - 1) * 52 + (parsed.currentWeek ?? 1)
+          ),
+        },
+    publishedMediaNews: Array.isArray(parsed.publishedMediaNews)
+      ? parsed.publishedMediaNews.slice(0, UNIFIED_HISTORY_LIMITS.MAX_NEWS_FEED)
+      : [],
+    publishedMediaTemplateIds: Array.isArray(parsed.publishedMediaTemplateIds)
+      ? dedupeUniqueTraitCodes(parsed.publishedMediaTemplateIds).slice(
+          -UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS
+        )
+      : [],
     calendarState:
       parsed.calendarState ??
       (() => {
@@ -583,6 +643,27 @@ export function compactGameStateForStorage(state: GameState): GameState {
     draftState: compactedDraftState,
     lastTraitEvolutionEvents: state.lastTraitEvolutionEvents?.slice(-40),
     reserveLeagueState: compactedReserveState,
+    conditionalEventState: state.conditionalEventState
+      ? {
+          ...state.conditionalEventState,
+          lastTriggeredWeekByEventId: compactEventCooldownMap(
+            state.conditionalEventState.lastTriggeredWeekByEventId,
+            state.conditionalEventState.totalCalendarWeeksElapsed ??
+              Math.max(0, (state.season - 1) * 52 + state.currentWeek)
+          ),
+          recentEventHistory: (
+            state.conditionalEventState.recentEventHistory ?? []
+          ).slice(0, UNIFIED_HISTORY_LIMITS.MAX_EVENT_HISTORY),
+        }
+      : undefined,
+    publishedMediaNews: Array.isArray(state.publishedMediaNews)
+      ? state.publishedMediaNews.slice(0, UNIFIED_HISTORY_LIMITS.MAX_NEWS_FEED)
+      : [],
+    publishedMediaTemplateIds: Array.isArray(state.publishedMediaTemplateIds)
+      ? state.publishedMediaTemplateIds.slice(
+          -UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS
+        )
+      : [],
     leagueHistory: {
       ...state.leagueHistory,
       headToHeadHistory: dedupedH2hHistory,

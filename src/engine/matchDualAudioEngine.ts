@@ -6,10 +6,12 @@
 import { LiveMatchTimelineEvent } from './quantumEngine';
 import {
   buildExpressiveEnglishMatchLine,
+  MatchCommentaryEmotion,
   selectBestMaleEnglishVoice,
   setEnglishCommentaryMuted,
   speakExpressiveEnglishCommentary,
 } from './englishMaleCommentatorEngine';
+import type { CommentaryIntensity } from '../data/matchCommentary100Engine';
 
 export type MatchAudioPlaybackSpeed = 1 | 2 | 3;
 export type EnglishMatchCueType = Parameters<
@@ -22,6 +24,8 @@ export interface MatchAudioEventContext {
   clubName?: string;
   playerName?: string;
   englishCueType?: EnglishMatchCueType;
+  expressiveEnglishLine?: string;
+  commentaryIntensity?: CommentaryIntensity;
 }
 
 function sanitizeCommentaryForSpeech(rawText: string): string {
@@ -199,16 +203,49 @@ export class MatchDualAudioEngine {
       const playerName =
         context?.playerName || event.primaryPlayerName || 'The midfielder';
 
-      const { englishLine, emotion } = buildExpressiveEnglishMatchLine({
-        minute: event.minute,
-        eventType: resolvedCueType,
-        playerName,
-        clubName,
-        homeName,
-        awayName,
-        homeGoals: event.homeScoreAfter,
-        awayGoals: event.awayScoreAfter,
-      });
+      const customEnglishLine = context?.expressiveEnglishLine?.trim();
+      let englishLine: string;
+      let emotion: MatchCommentaryEmotion;
+
+      if (customEnglishLine) {
+        englishLine = customEnglishLine;
+        if (resolvedCueType === 'GOAL') {
+          emotion = 'EXCITED_GOAL';
+        } else if (resolvedCueType === 'FULLTIME') {
+          emotion = 'FULLTIME_VERDICT';
+        } else if (resolvedCueType === 'SAVE') {
+          emotion = 'DRAMATIC_SAVE';
+        } else if (
+          resolvedCueType === 'YELLOW_CARD' ||
+          resolvedCueType === 'RED_CARD'
+        ) {
+          emotion = 'CARD_CONTROVERSY';
+        } else if (context?.commentaryIntensity === 'CLIMAX') {
+          emotion = 'EXCITED_GOAL';
+        } else if (
+          context?.commentaryIntensity === 'HIGH' ||
+          resolvedCueType === 'KICKOFF' ||
+          resolvedCueType === 'MISS' ||
+          resolvedCueType === 'DRIBBLE_RUN'
+        ) {
+          emotion = 'TACTICAL_CHANCE';
+        } else {
+          emotion = 'CALM_BUILDUP';
+        }
+      } else {
+        const built = buildExpressiveEnglishMatchLine({
+          minute: event.minute,
+          eventType: resolvedCueType,
+          playerName,
+          clubName,
+          homeName,
+          awayName,
+          homeGoals: event.homeScoreAfter,
+          awayGoals: event.awayScoreAfter,
+        });
+        englishLine = built.englishLine;
+        emotion = built.emotion;
+      }
 
       setEnglishCommentaryMuted(false);
       speakExpressiveEnglishCommentary({

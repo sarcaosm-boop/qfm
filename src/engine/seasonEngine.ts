@@ -67,6 +67,10 @@ import {
   computePlayerTraitModifiers,
   type DynamicTrait,
 } from './dynamicTraitsAndSalaryEngine';
+import {
+  aggregateCatalogEffectsForIds,
+  collectClubActiveCatalogTraitIds,
+} from '../data/masterTraits100Catalog';
 
 export interface ClubSeasonTraitTracking {
   playerStats: Record<
@@ -3369,6 +3373,10 @@ export function buildClubSetupForMatch(params: {
     ),
     nextMatchHarmonyBonus: club.nextMatchHarmonyBonus ?? 0,
     nextMatchOvrTempBonus: club.nextMatchOvrTempBonus ?? 0,
+    presidentTraits: club.presidentTraits,
+    supporterFanaticism: club.supporterFanaticism,
+    supporterMood: club.atmosphere?.supporterMood,
+    marketTier: club.marketTier,
   };
 
   return prepareSymmetricClubMatchSetup({
@@ -4983,6 +4991,33 @@ export function commitMatchweekResultsToSeason(
           )
       );
 
+      const homeTraitEffects = aggregateCatalogEffectsForIds(
+        collectClubActiveCatalogTraitIds({
+          clubId: homeClub.id,
+          clubName: homeClub.name,
+          supporterFanaticism: homeClub.supporterFanaticism,
+          marketTier: homeClub.marketTier,
+          presidentTraitIds: (homeClub.presidentTraits ?? []).map((t) => t.id),
+          coachTraitIds: (homeCoach?.traits ?? []).map((t) => t.id),
+          startingElevenTraitIds: homeClub.startingXI.flatMap((pid) =>
+            (nextPlayers[pid]?.traits ?? []).map((t) => t.id)
+          ),
+        })
+      );
+      const awayTraitEffects = aggregateCatalogEffectsForIds(
+        collectClubActiveCatalogTraitIds({
+          clubId: awayClub.id,
+          clubName: awayClub.name,
+          supporterFanaticism: awayClub.supporterFanaticism,
+          marketTier: awayClub.marketTier,
+          presidentTraitIds: (awayClub.presidentTraits ?? []).map((t) => t.id),
+          coachTraitIds: (awayCoach?.traits ?? []).map((t) => t.id),
+          startingElevenTraitIds: awayClub.startingXI.flatMap((pid) =>
+            (nextPlayers[pid]?.traits ?? []).map((t) => t.id)
+          ),
+        })
+      );
+
       homeClub.finances = processWeeklyClubCashflow({
         finances: homeBaseFin,
         week: matchweek,
@@ -4996,6 +5031,7 @@ export function commitMatchweekResultsToSeason(
           resolveClubMarketTier(homeClub.initialOvrRank ?? 10),
         coachAnnualSalary: homeCoach?.annualSalary ?? 2.4,
         opponentName: awayClub.shortName ?? awayClub.name,
+        traitCommercialBonus: homeTraitEffects.commercialIncomeWeekly,
       });
 
       awayClub.finances = processWeeklyClubCashflow({
@@ -5011,7 +5047,44 @@ export function commitMatchweekResultsToSeason(
           resolveClubMarketTier(awayClub.initialOvrRank ?? 10),
         coachAnnualSalary: awayCoach?.annualSalary ?? 2.4,
         opponentName: homeClub.shortName ?? homeClub.name,
+        traitCommercialBonus: awayTraitEffects.commercialIncomeWeekly,
       });
+
+      // Terapkan dampak mingguan karakter klub pada atmosfer non-gamer (klub gamer diproses via wawancara pasca-laga)
+      for (const [clubItem, eff] of [
+        [homeClub, homeTraitEffects],
+        [awayClub, awayTraitEffects],
+      ] as const) {
+        if (!clubItem.isGamer && clubItem.atmosphere) {
+          clubItem.atmosphere = {
+            ...clubItem.atmosphere,
+            squadMorale: Math.round(
+              clamp(
+                clubItem.atmosphere.squadMorale +
+                  Math.max(-2, Math.min(2, Math.round(eff.moraleWeeklyDelta))),
+                15,
+                98
+              )
+            ),
+            boardConfidence: Math.round(
+              clamp(
+                clubItem.atmosphere.boardConfidence +
+                  Math.max(-2, Math.min(2, Math.round(eff.boardTrustWeeklyDelta))),
+                15,
+                98
+              )
+            ),
+            supporterMood: Math.round(
+              clamp(
+                clubItem.atmosphere.supporterMood +
+                  Math.max(-2, Math.min(2, Math.round(eff.supporterMoodWeeklyDelta))),
+                20,
+                98
+              )
+            ),
+          };
+        }
+      }
     }
 
     // Pembaruan H2H & OVR/Statistik/Disiplin Pemain dari hasil laga

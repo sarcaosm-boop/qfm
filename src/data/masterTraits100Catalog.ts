@@ -1210,7 +1210,7 @@ function hashString(input: string): number {
 }
 
 /**
- * Menurunkan 2-3 Trait Suporter (SPT_01 - SPT_15) secara deterministik per klub
+ * Menurunkan tepat 2 Trait Suporter (SPT_01 - SPT_15) secara deterministik per klub
  */
 export function deriveSupporterTraitsForClub(params: {
   id: string;
@@ -1247,11 +1247,16 @@ export function deriveSupporterTraitsForClub(params: {
     pushId('SPT_08');
   }
 
-  return picked.slice(0, 3);
+  if (picked.length < 2) {
+    pushId('SPT_06');
+    pushId('SPT_08');
+  }
+
+  return picked.slice(0, 2);
 }
 
 /**
- * Memilih 1 trait katalog 100 spesifik posisi/gaya untuk melengkapi profil pemain
+ * Memilih trait katalog 100 spesifik posisi/gaya untuk melengkapi profil pemain
  */
 export function pickCatalogPlayerTraitId(params: {
   id: string;
@@ -1288,6 +1293,71 @@ export function pickCatalogPlayerTraitId(params: {
 }
 
 /**
+ * Memilih 1-2 trait katalog PLT_* unik sesuai profil pemain
+ */
+export function pickCatalogPlayerTraitIds(params: {
+  id: string;
+  name: string;
+  primaryPosition: string;
+  overall: number;
+  age: number;
+  shooting?: number;
+  physical?: number;
+  aggression?: number;
+  yearsWithClub?: number;
+  potential?: number;
+}): string[] {
+  const h = hashString(`${params.id}:${params.name}`);
+  const primaryId = pickCatalogPlayerTraitId(params);
+  const picked: string[] = [primaryId];
+  const pushUnique = (tid: string) => {
+    if (MASTER_TRAIT_BY_ID[tid] && !picked.includes(tid)) {
+      picked.push(tid);
+    }
+  };
+
+  const pos = (params.primaryPosition || 'CM').toUpperCase();
+  const shooting = params.shooting ?? 65;
+  const physical = params.physical ?? 70;
+  const aggression = params.aggression ?? 60;
+  const yearsWithClub = params.yearsWithClub ?? 2;
+  const potential = params.potential ?? params.overall + 3;
+
+  if (
+    (pos === 'ST' || pos === 'CF' || pos === 'LW' || pos === 'RW' || pos === 'CAM') &&
+    shooting >= 80
+  ) {
+    pushUnique('PLT_13');
+  } else if (params.overall >= 84 && h % 2 === 0) {
+    pushUnique('PLT_35');
+  } else if (physical >= 82 && params.age <= 30 && h % 3 === 0) {
+    pushUnique('PLT_36');
+  } else if (params.age >= 28 && params.overall >= 80 && h % 4 === 1) {
+    pushUnique('PLT_34');
+  } else if (yearsWithClub >= 4 || (params.age >= 29 && h % 5 === 2)) {
+    pushUnique('PLT_40');
+  } else if (params.age <= 22 && potential - params.overall >= 7) {
+    pushUnique('PLT_37');
+  } else if (aggression >= 80 || (aggression >= 74 && h % 4 === 0)) {
+    pushUnique('PLT_41');
+  } else if (params.overall >= 83 && yearsWithClub <= 2 && h % 7 === 0) {
+    pushUnique('PLT_45');
+  } else if (params.age >= 29 && physical <= 65 && h % 5 === 0) {
+    pushUnique('PLT_42');
+  } else if (params.overall >= 82 && params.age <= 27 && h % 9 === 0) {
+    pushUnique('PLT_43');
+  } else if (params.overall >= 78 && h % 2 === 1) {
+    const bonusPool =
+      pos === 'GK'
+        ? ['PLT_30', 'PLT_33', 'PLT_34', 'PLT_37']
+        : ['PLT_34', 'PLT_35', 'PLT_36', 'PLT_37', 'PLT_39', 'PLT_40'];
+    pushUnique(bonusPool[h % bonusPool.length]);
+  }
+
+  return picked.slice(0, 2);
+}
+
+/**
  * Memilih trait katalog 100 spesifik pelatih
  */
 export function pickCatalogCoachTraitId(params: {
@@ -1309,6 +1379,136 @@ export function pickCatalogCoachTraitId(params: {
 }
 
 /**
+ * Memilih tepat 2 trait katalog COT_* unik sesuai profil pelatih
+ */
+export function pickCatalogCoachTraitIds(params: {
+  coachId: string;
+  name: string;
+  tacticalRating?: number;
+  playerDevelopment?: number;
+  preferredTactic?: string;
+  preferredPhilosophy?: string;
+  aggressionRating?: number;
+}): string[] {
+  const h = hashString(`${params.coachId}:${params.name}`);
+  const primaryId = pickCatalogCoachTraitId(params);
+  const picked: string[] = [primaryId];
+  const pushUnique = (tid: string) => {
+    if (MASTER_TRAIT_BY_ID[tid] && !picked.includes(tid)) {
+      picked.push(tid);
+    }
+  };
+
+  if ((params.tacticalRating ?? 78) >= 84 || h % 4 === 0) {
+    pushUnique('COT_12');
+  }
+  if ((params.playerDevelopment ?? 76) >= 82 || h % 5 === 1) {
+    pushUnique('COT_05');
+  }
+  if ((params.aggressionRating ?? 55) >= 74 || h % 7 === 0) {
+    pushUnique('COT_19');
+  }
+
+  const secondaryPool = [
+    'COT_07',
+    'COT_08',
+    'COT_10',
+    'COT_11',
+    'COT_12',
+    'COT_13',
+    'COT_14',
+    'COT_15',
+    'COT_16',
+    'COT_17',
+    'COT_20',
+  ];
+  let idx = h % secondaryPool.length;
+  while (picked.length < 2) {
+    pushUnique(secondaryPool[idx % secondaryPool.length]);
+    idx += 1;
+  }
+
+  return picked.slice(0, 2);
+}
+
+/**
+ * Memilih trait katalog 100 spesifik Presiden Klub (PRT_01 - PRT_20)
+ */
+export function pickCatalogPresidentTraitId(params: {
+  clubId: string;
+  presidentName: string;
+  marketTier?: string;
+  fanaticism?: number;
+}): string {
+  const { clubId, presidentName, marketTier = 'MID_TABLE', fanaticism = 75 } = params;
+  const h = hashString(`${clubId}:${presidentName}`);
+
+  if (marketTier === 'ELITE') {
+    const pool = ['PRT_01', 'PRT_04', 'PRT_07', 'PRT_10', 'PRT_15', 'PRT_16'];
+    return pool[h % pool.length];
+  }
+  if (marketTier === 'CONTENDER') {
+    const pool =
+      fanaticism >= 85
+        ? ['PRT_05', 'PRT_08', 'PRT_10', 'PRT_13', 'PRT_14']
+        : ['PRT_04', 'PRT_06', 'PRT_09', 'PRT_14', 'PRT_16'];
+    return pool[h % pool.length];
+  }
+  if (marketTier === 'CHALLENGER') {
+    const pool = ['PRT_02', 'PRT_03', 'PRT_06', 'PRT_08', 'PRT_11', 'PRT_12'];
+    return pool[h % pool.length];
+  }
+  const midPool = ['PRT_02', 'PRT_03', 'PRT_06', 'PRT_09', 'PRT_11', 'PRT_12', 'PRT_13', 'PRT_14'];
+  return midPool[h % midPool.length];
+}
+
+/**
+ * Memilih tepat 2 trait katalog PRT_* unik sesuai profil Presiden Klub
+ */
+export function pickCatalogPresidentTraitIds(params: {
+  clubId: string;
+  presidentName: string;
+  marketTier?: string;
+  fanaticism?: number;
+}): string[] {
+  const { clubId, presidentName, marketTier = 'MID_TABLE', fanaticism = 75 } = params;
+  const h = hashString(`${clubId}:${presidentName}:p2`);
+  const primaryId = pickCatalogPresidentTraitId(params);
+  const picked: string[] = [primaryId];
+  const pushUnique = (tid: string) => {
+    if (MASTER_TRAIT_BY_ID[tid] && !picked.includes(tid)) {
+      picked.push(tid);
+    }
+  };
+
+  if (marketTier === 'ELITE') {
+    const secondPool =
+      fanaticism >= 88
+        ? ['PRT_10', 'PRT_17', 'PRT_15', 'PRT_04']
+        : ['PRT_12', 'PRT_07', 'PRT_16', 'PRT_11'];
+    pushUnique(secondPool[h % secondPool.length]);
+  } else if (marketTier === 'CONTENDER') {
+    const secondPool = ['PRT_03', 'PRT_02', 'PRT_06', 'PRT_12', 'PRT_14'];
+    pushUnique(secondPool[h % secondPool.length]);
+  } else if (marketTier === 'CHALLENGER') {
+    const secondPool = ['PRT_02', 'PRT_03', 'PRT_08', 'PRT_09', 'PRT_19'];
+    pushUnique(secondPool[h % secondPool.length]);
+  } else {
+    const secondPool = ['PRT_06', 'PRT_09', 'PRT_11', 'PRT_13', 'PRT_17'];
+    pushUnique(secondPool[h % secondPool.length]);
+  }
+
+  const fallbackPool = ['PRT_06', 'PRT_09', 'PRT_11', 'PRT_12', 'PRT_14'];
+  let idx = h % fallbackPool.length;
+  while (picked.length < 2) {
+    pushUnique(fallbackPool[idx % fallbackPool.length]);
+    idx += 1;
+  }
+
+  return picked.slice(0, 2);
+}
+
+/**
  * Mengumpulkan semua ID trait aktif klub (pemain XI, pelatih, presiden, suporter)
  * termasuk pemetaan otomatis dari trait lama ke katalog 100
  */
@@ -1320,6 +1520,7 @@ export function collectClubActiveCatalogTraitIds(params: {
   presidentTraitIds?: string[];
   coachTraitIds?: string[];
   startingElevenTraitIds?: string[];
+  includeSupporterTraits?: boolean;
 }): string[] {
   const unique = new Set<string>();
   const addId = (rawId: string) => {
@@ -1335,27 +1536,26 @@ export function collectClubActiveCatalogTraitIds(params: {
   for (const id of params.coachTraitIds ?? []) addId(id);
   for (const id of params.startingElevenTraitIds ?? []) addId(id);
 
-  const supporterTraits = deriveSupporterTraitsForClub({
-    id: params.clubId,
-    name: params.clubName,
-    supporterFanaticism: params.supporterFanaticism,
-    marketTier: params.marketTier,
-  });
-  for (const st of supporterTraits) unique.add(st.id);
+  if (params.includeSupporterTraits !== false) {
+    const supporterTraits = deriveSupporterTraitsForClub({
+      id: params.clubId,
+      name: params.clubName,
+      supporterFanaticism: params.supporterFanaticism,
+      marketTier: params.marketTier,
+    });
+    for (const st of supporterTraits) unique.add(st.id);
+  }
 
   return Array.from(unique);
 }
 
 /**
- * PENGHITUNG AKUMULASI KONSEKUENSI LOGIS DARI SELURUH TRAIT AKTIF KLUB
+ * Agregasi ringan efek logis berdasarkan daftar ID trait (tanpa membutuhkan array pemain penuh)
  */
-export function aggregateClubLogicalTraitEffects(params: {
-  club: Pick<ClubEntity, 'id' | 'name'>;
-  startingEleven: DynastyPlayerEntity[];
-  activeTraitIds: string[]; // Gabungan trait pemain inti, pelatih, presiden, & suporter
-}): Required<LogicalTraitModifiers> {
-  const { activeTraitIds } = params;
-  const traitMap = new Map(MASTER_100_TRAITS_CATALOG.map((t) => [t.id, t]));
+export function aggregateCatalogEffectsForIds(
+  activeTraitIds: string[]
+): Required<LogicalTraitModifiers> {
+  const traitMap = MASTER_TRAIT_BY_ID;
 
   const totals: Required<LogicalTraitModifiers> = {
     xgAttackDelta: 0,
@@ -1379,8 +1579,8 @@ export function aggregateClubLogicalTraitEffects(params: {
 
   for (const rawId of activeTraitIds) {
     const def =
-      traitMap.get(rawId) ??
-      traitMap.get(LEGACY_TO_MASTER_TRAIT_ID[rawId] ?? '');
+      traitMap[rawId] ??
+      traitMap[LEGACY_TO_MASTER_TRAIT_ID[rawId] ?? ''];
     if (!def) continue;
     const m = def.modifiers;
 
@@ -1410,11 +1610,25 @@ export function aggregateClubLogicalTraitEffects(params: {
   totals.passAccuracyDelta = Math.max(-8, Math.min(12, totals.passAccuracyDelta));
   totals.dribbleSuccessDelta = Math.max(-8, Math.min(12, totals.dribbleSuccessDelta));
   totals.tackleWinDelta = Math.max(-8, Math.min(12, totals.tackleWinDelta));
+  totals.setPieceBonus = Math.max(-10, Math.min(25, totals.setPieceBonus));
   totals.staminaDrainMultiplier = Math.max(0.75, Math.min(1.30, totals.staminaDrainMultiplier));
   totals.injuryRiskMultiplier = Math.max(0.65, Math.min(1.45, totals.injuryRiskMultiplier));
   totals.cardRiskMultiplier = Math.max(0.65, Math.min(1.50, totals.cardRiskMultiplier));
   totals.youthGrowthMultiplier = Math.max(0.80, Math.min(1.50, totals.youthGrowthMultiplier));
   totals.salaryDemandMultiplier = Math.max(0.82, Math.min(1.25, totals.salaryDemandMultiplier));
+  totals.commercialIncomeWeekly = Math.max(-0.4, Math.min(1.2, totals.commercialIncomeWeekly));
+  totals.homeCrowdAdvantageBonus = Math.max(-0.08, Math.min(0.12, totals.homeCrowdAdvantageBonus));
 
   return totals;
+}
+
+/**
+ * PENGHITUNG AKUMULASI KONSEKUENSI LOGIS DARI SELURUH TRAIT AKTIF KLUB
+ */
+export function aggregateClubLogicalTraitEffects(params: {
+  club: Pick<ClubEntity, 'id' | 'name'>;
+  startingEleven: DynastyPlayerEntity[];
+  activeTraitIds: string[]; // Gabungan trait pemain inti, pelatih, presiden, & suporter
+}): Required<LogicalTraitModifiers> {
+  return aggregateCatalogEffectsForIds(params.activeTraitIds);
 }

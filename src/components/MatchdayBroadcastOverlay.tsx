@@ -103,6 +103,10 @@ import {
 } from '../engine/narrativeAdapter';
 import type { DynastyPlayerEntity } from '../types/dynasty';
 import { resolveMatchdayClubKits } from '../data/clubIdentityAndKitTheme';
+import {
+  NEWS_TOPIC_CATEGORY_LABEL,
+  type PublishedMediaNewsItem,
+} from '../data/mediaNews100Catalog';
 
 const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
 const MATCH_AUDIO_MODE_STORAGE_KEY = 'ecfm_match_audio_mode';
@@ -143,6 +147,7 @@ interface MatchdayBroadcastOverlayProps {
   preMatchPlayers?: Record<string, Player>;
   gamerClubId?: string;
   weeklyMediaDigest?: WeeklyLeagueMediaDigest;
+  publishedMediaNews?: PublishedMediaNewsItem[];
   triggeredQuantumEvents?: TriggeredQuantumSeasonEvent[];
   fixtures?: Fixture[];
   pauseSignal?: number;
@@ -623,6 +628,7 @@ export const MatchdayBroadcastOverlay: React.FC<
   preMatchPlayers,
   gamerClubId,
   weeklyMediaDigest,
+  publishedMediaNews = [],
   triggeredQuantumEvents,
   fixtures,
   pauseSignal,
@@ -1845,6 +1851,9 @@ export const MatchdayBroadcastOverlay: React.FC<
       coachTraits: userCoachTraits,
       presidentTraits: userPresidentTraits,
       isLeadingAtHalfTime,
+      clubId: userClubObj?.id,
+      supporterFanaticism: userClubObj?.supporterFanaticism,
+      marketTier: userClubObj?.marketTier,
     });
   }, [
     liveEntries,
@@ -1855,9 +1864,12 @@ export const MatchdayBroadcastOverlay: React.FC<
     isUserHome,
     homeRoster,
     awayRoster,
+    userClubObj?.id,
     userClubObj?.name,
     userClubObj?.coachId,
     userClubObj?.presidentTraits,
+    userClubObj?.supporterFanaticism,
+    userClubObj?.marketTier,
     coaches,
     oppClubObj?.name,
     homeName,
@@ -2519,6 +2531,8 @@ export const MatchdayBroadcastOverlay: React.FC<
       clubName: activeSideName,
       playerName: actorName,
       englishCueType,
+      expressiveEnglishLine: entry.expressiveCommentaryEn ?? entry.voiceCueEn,
+      commentaryIntensity: entry.commentaryIntensity,
     });
   }, [
     phase,
@@ -3176,6 +3190,102 @@ export const MatchdayBroadcastOverlay: React.FC<
             />
           </div>
 
+          {/* Strip Momentum, Energi Stadion & Mental Lawan (360px-friendly) */}
+          {(() => {
+            const snap =
+              latestEntry?.liveMomentumSnapshot ??
+              matchResult.liveMomentumState ??
+              null;
+            if (!snap) return null;
+            const bal = Math.max(-50, Math.min(50, snap.userMomentum));
+            const crowd = Math.max(15, Math.min(100, snap.stadiumEnergy));
+            const composure = Math.max(20, Math.min(100, snap.opponentComposure));
+            const userShort = isUserHome ? homeShort : awayShort;
+            const oppShort = isUserHome ? awayShort : homeShort;
+            const momLeader =
+              bal >= 8 ? userShort : bal <= -8 ? oppShort : 'Seimbang';
+            const momPct = Math.round(((bal + 50) / 100) * 100);
+            const momTone =
+              bal >= 8
+                ? 'text-emerald-300'
+                : bal <= -8
+                  ? 'text-rose-300'
+                  : 'text-slate-300';
+            return (
+              <div className="mx-auto mt-1.5 grid max-w-4xl grid-cols-3 gap-1.5 text-[10px]">
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-semibold text-slate-400">
+                      Momentum
+                    </span>
+                    <span
+                      className={`truncate font-mono font-bold tabular-nums ${momTone}`}
+                    >
+                      {momLeader}
+                      {Math.abs(bal) >= 8 ? ` ${bal > 0 ? `+${bal}` : bal}` : ''}
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-200 ${
+                        bal >= 8
+                          ? 'bg-emerald-400'
+                          : bal <= -8
+                            ? 'bg-rose-400'
+                            : 'bg-slate-400'
+                      }`}
+                      style={{ width: `${momPct}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-semibold text-slate-400">
+                      Energi Stadion
+                    </span>
+                    <span className="shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                      {crowd}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className="h-full rounded-full bg-amber-400 transition-all duration-200"
+                      style={{ width: `${crowd}%` }}
+                    />
+                  </div>
+                </div>
+
+                <div className="rounded-lg border border-slate-800/90 bg-slate-950/85 px-2 py-1">
+                  <div className="flex items-center justify-between gap-1">
+                    <span className="truncate font-semibold text-slate-400">
+                      Mental Lawan
+                    </span>
+                    <span
+                      className={`shrink-0 font-mono font-bold tabular-nums ${
+                        composure <= 45
+                          ? 'text-rose-300'
+                          : composure >= 75
+                            ? 'text-sky-300'
+                            : 'text-slate-200'
+                      }`}
+                    >
+                      {composure}%
+                    </span>
+                  </div>
+                  <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                    <div
+                      className={`h-full rounded-full transition-all duration-200 ${
+                        composure <= 45 ? 'bg-rose-400' : 'bg-sky-400'
+                      }`}
+                      style={{ width: `${composure}%` }}
+                    />
+                  </div>
+                </div>
+              </div>
+            );
+          })()}
+
           {/* Panel Lipat Detail Laga (Tersembunyi secara default, tertutup otomatis saat siaran dilanjutkan) */}
           {showLiveDetails && (
             <div className="mx-auto mt-2 max-w-4xl space-y-2 rounded-xl border border-slate-700/90 bg-slate-950/95 p-3 text-xs">
@@ -3455,6 +3565,16 @@ export const MatchdayBroadcastOverlay: React.FC<
                           </span>
                         )}
                       </p>
+                      {!isActiveTypingCard && entry.expressiveCommentaryEn && (
+                        <p className="text-[11px] italic leading-snug text-amber-200/85">
+                          &ldquo;{entry.expressiveCommentaryEn}&rdquo;
+                        </p>
+                      )}
+                      {!isActiveTypingCard && entry.consequenceNote && (
+                        <div className="inline-block rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200/90">
+                          {entry.consequenceNote}
+                        </div>
+                      )}
                     </div>
                   );
                 }
@@ -3557,6 +3677,33 @@ export const MatchdayBroadcastOverlay: React.FC<
                           </span>
                         )}
                       </p>
+                      {!isActiveTypingCard && entry.expressiveCommentaryEn && (
+                        <p className="text-[11px] italic leading-snug text-amber-200/80">
+                          &ldquo;{entry.expressiveCommentaryEn}&rdquo;
+                        </p>
+                      )}
+                      {!isActiveTypingCard && entry.consequenceNote && (
+                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
+                          <span className="rounded-md border border-slate-700/80 bg-slate-950/75 px-2 py-0.5 text-[10px] font-medium text-slate-300">
+                            {entry.consequenceNote}
+                          </span>
+                          {typeof entry.momentumDelta === 'number' &&
+                            entry.momentumDelta !== 0 && (
+                              <span
+                                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                                  entry.momentumDelta > 0
+                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                }`}
+                              >
+                                Momentum{' '}
+                                {entry.momentumDelta > 0
+                                  ? `+${entry.momentumDelta} ${isUserHome ? homeShort : awayShort}`
+                                  : `+${Math.abs(entry.momentumDelta)} ${isUserHome ? awayShort : homeShort}`}
+                              </span>
+                            )}
+                        </div>
+                      )}
                     </div>
                   </div>
                 );
@@ -5264,6 +5411,48 @@ export const MatchdayBroadcastOverlay: React.FC<
                         )}
                       </div>
                     )}
+
+                    {/* Liputan Media Klub & Konsekuensi Logis Pasca Laga */}
+                    {publishedMediaNews.length > 0 && (
+                      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/95 p-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                            <Newspaper className="h-3.5 w-3.5 shrink-0" />
+                            <span>Liputan Media &amp; Dampak Klub</span>
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {publishedMediaNews.slice(0, 2).length} Artikel Terbaru
+                          </span>
+                        </div>
+                        <div className="space-y-2">
+                          {publishedMediaNews.slice(0, 2).map((art) => (
+                            <article
+                              key={art.id}
+                              className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/80 p-3"
+                            >
+                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                                <span className="rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold uppercase tracking-wide text-amber-200">
+                                  {art.outletLabel}
+                                </span>
+                                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-semibold text-slate-300">
+                                  {NEWS_TOPIC_CATEGORY_LABEL[art.category] ??
+                                    'Sorotan Media'}
+                                </span>
+                              </div>
+                              <h4 className="font-display text-xs font-extrabold leading-snug text-white break-words sm:text-sm">
+                                {art.headline}
+                              </h4>
+                              <p className="whitespace-normal break-words text-[11px] leading-relaxed text-slate-300">
+                                {art.body}
+                              </p>
+                              <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/25 px-2.5 py-1.5 text-[11px] font-semibold leading-snug text-emerald-200 break-words">
+                                {art.consequenceNote}
+                              </div>
+                            </article>
+                          ))}
+                        </div>
+                      </div>
+                    )}
                   </div>
                 )}
               </div>
@@ -5278,7 +5467,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setPostMatchSubTab('PRESS_CONF');
                       setPhase('MEDIA_SOCIAL');
                     }}
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-amber-300"
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-amber-300"
                   >
                     <span>Lanjut ke Konferensi Pers →</span>
                   </button>
@@ -5295,7 +5484,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setPressOptionHint(false);
                     }}
                     disabled={!draftPressOptionId}
-                    className={`inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold transition-colors ${
+                    className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold transition-colors ${
                       draftPressOptionId
                         ? 'bg-emerald-500 text-slate-950 shadow-lg hover:bg-emerald-400'
                         : 'cursor-not-allowed border border-slate-700 bg-slate-800/80 text-slate-400'
@@ -5307,7 +5496,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={handleFinishMatchdayWithAtmosphere}
-                    className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400"
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400"
                   >
                     <span>Selesai &amp; Kembali ke Persiapan Laga →</span>
                   </button>

@@ -825,8 +825,8 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
       {showTacticsPanel && (
       <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="space-y-1.5">
-            <div className="flex flex-wrap items-center gap-2.5">
+          <div className="min-w-0 flex-1 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="text-xs text-slate-400">Pelatih:</span>
               <span className="font-display text-sm font-bold text-slate-100">
                 {coach.name}

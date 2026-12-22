@@ -79,6 +79,7 @@ export interface DynastyPlayer {
   potential: number; // 55 - 99
   stamina: number;
   contract: PlayerContract;
+  marketValue?: number;
   traits?: DynamicTrait[];
 }
 
@@ -569,6 +570,10 @@ export function toDynastyPlayerEntity(player: Player): DynastyPlayerEntity {
       hasTeamOption: false,
       isTwoWay: false,
     },
+    marketValue:
+      typeof enriched.marketValue === 'number'
+        ? enriched.marketValue
+        : undefined,
     traits: enriched.traits ?? [],
   };
 }
@@ -980,7 +985,7 @@ export function enrichPlayerBaselineFields<
   );
 
   const traits =
-    Array.isArray(player.traits)
+    Array.isArray(player.traits) && player.traits.length > 0
       ? player.traits.map((t) => ({ ...t }))
       : deriveInitialPlayerTraits({
           id: player.id,
@@ -1093,26 +1098,23 @@ export function evaluateClubCapStatus(
 }
 
 export function ensureExtendedClubFinances(
-  finances: ClubFinancialSheet
+  finances?: Partial<ClubFinancialSheet>
 ): ExtendedClubFinancialSheet {
+  const f = finances ?? {};
   return {
-    ...finances,
-    treasuryCash: round2(finances.treasuryCash ?? 30),
-    deadCapPenalty: round2(finances.deadCapPenalty ?? 0),
+    ...f,
+    treasuryCash: round2(f.treasuryCash ?? 30),
+    deadCapPenalty: round2(f.deadCapPenalty ?? 0),
     mleRemaining: round2(
-      finances.mleRemaining ?? CBA_CONSTANTS.MLE_NON_TAXPAYER
+      f.mleRemaining ?? CBA_CONSTANTS.MLE_NON_TAXPAYER
     ),
-    draftPicks: Array.isArray(finances.draftPicks) ? finances.draftPicks : [],
-    seasonTicketRevenue: round2(finances.seasonTicketRevenue ?? 0),
-    seasonCommercialRevenue: round2(finances.seasonCommercialRevenue ?? 0),
-    seasonPrizeAndTaxShare: round2(finances.seasonPrizeAndTaxShare ?? 0),
-    ledgerHistory: Array.isArray(finances.ledgerHistory)
-      ? finances.ledgerHistory
-      : [],
-    isHardCappedAtFirstApron: Boolean(finances.isHardCappedAtFirstApron),
-    stretchedDeadCapNextSeason: round2(
-      finances.stretchedDeadCapNextSeason ?? 0
-    ),
+    draftPicks: Array.isArray(f.draftPicks) ? f.draftPicks : [],
+    seasonTicketRevenue: round2(f.seasonTicketRevenue ?? 0),
+    seasonCommercialRevenue: round2(f.seasonCommercialRevenue ?? 0),
+    seasonPrizeAndTaxShare: round2(f.seasonPrizeAndTaxShare ?? 0),
+    ledgerHistory: Array.isArray(f.ledgerHistory) ? f.ledgerHistory : [],
+    isHardCappedAtFirstApron: Boolean(f.isHardCappedAtFirstApron),
+    stretchedDeadCapNextSeason: round2(f.stretchedDeadCapNextSeason ?? 0),
   };
 }
 
@@ -1144,6 +1146,7 @@ export function processWeeklyClubCashflow(params: {
   marketTier: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
   coachAnnualSalary: number;
   opponentName: string;
+  traitCommercialBonus?: number;
 }): ExtendedClubFinancialSheet {
   const {
     finances,
@@ -1153,6 +1156,7 @@ export function processWeeklyClubCashflow(params: {
     marketTier,
     coachAnnualSalary,
     opponentName,
+    traitCommercialBonus = 0,
   } = params;
 
   const clampedFanSupport = Math.max(0, Math.min(100, fanSupportIndex));
@@ -1169,7 +1173,10 @@ export function processWeeklyClubCashflow(params: {
     MID_TABLE: 0.4,
     CHALLENGER: 0.3,
   };
-  const commercialIncome = commercialByTier[marketTier];
+  const clampedTraitCommercial = Math.max(-0.35, Math.min(1.1, traitCommercialBonus));
+  const commercialIncome = round2(
+    Math.max(0.05, commercialByTier[marketTier] + clampedTraitCommercial)
+  );
   const weeklyCoachCost = round2(coachAnnualSalary / 38);
 
   const netWeeklyCash = round2(ticketIncome + commercialIncome - weeklyCoachCost);
@@ -1183,7 +1190,10 @@ export function processWeeklyClubCashflow(params: {
     },
     {
       week,
-      label: `Sponsor Mingguan (${marketTier}) - Gaji Pelatih`,
+      label:
+        Math.abs(clampedTraitCommercial) >= 0.05
+          ? `Sponsor Mingguan (${marketTier} + Karakter Klub) - Gaji Pelatih`
+          : `Sponsor Mingguan (${marketTier}) - Gaji Pelatih`,
       amount: round2(commercialIncome - weeklyCoachCost),
     },
   ];

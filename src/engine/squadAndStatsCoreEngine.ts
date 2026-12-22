@@ -9,6 +9,7 @@ import {
   DynastyPlayerEntity,
   TacticalPosition,
 } from '../types/dynasty';
+import { getMasterTraitById } from '../data/masterTraits100Catalog';
 
 export const UNIFIED_SQUAD_CAP = {
   FIRST_TEAM_MAX: 25,
@@ -142,13 +143,27 @@ export function generatePositionalMatchTechnicalStats(params: {
   else if (['ST', 'CF'].includes(pos)) basePassAttempts = 24;
   else if (pos === 'GK') basePassAttempts = 26;
 
+  let traitPassDelta = 0;
+  let traitDribbleDelta = 0;
+  let traitTackleDelta = 0;
+  for (const t of player.traits ?? []) {
+    const def = getMasterTraitById(t.id);
+    if (!def) continue;
+    traitPassDelta += def.modifiers.passAccuracyDelta ?? 0;
+    traitDribbleDelta += def.modifiers.dribbleSuccessDelta ?? 0;
+    traitTackleDelta += def.modifiers.tackleWinDelta ?? 0;
+  }
+
   const passesAttempted = Math.max(
     4,
     Math.round((basePassAttempts + noise * 0.7) * minFactor)
   );
   const passSuccessRate = Math.max(
     0.58,
-    Math.min(0.96, 0.64 + (attrs.passing / 100) * 0.28 + noise * 0.003)
+    Math.min(
+      0.96,
+      0.64 + (attrs.passing / 100) * 0.28 + noise * 0.003 + traitPassDelta * 0.008
+    )
   );
   const passesCompleted = Math.min(
     passesAttempted,
@@ -167,7 +182,7 @@ export function generatePositionalMatchTechnicalStats(params: {
   );
   const dribbleSuccessRate = Math.max(
     0.35,
-    Math.min(0.92, 0.42 + (attrs.dribbling / 100) * 0.42)
+    Math.min(0.92, 0.42 + (attrs.dribbling / 100) * 0.42 + traitDribbleDelta * 0.01)
   );
   const dribblesCompleted = Math.min(
     dribblesAttempted,
@@ -182,7 +197,13 @@ export function generatePositionalMatchTechnicalStats(params: {
 
   const tacklesAndInterceptions = Math.max(
     0,
-    Math.round((baseDefActions + (attrs.defending - 65) * 0.06 + (noise % 3)) * minFactor)
+    Math.round(
+      (baseDefActions +
+        (attrs.defending - 65) * 0.06 +
+        (noise % 3) +
+        traitTackleDelta * 0.15) *
+        minFactor
+    )
   );
 
   const shotsOnTarget =

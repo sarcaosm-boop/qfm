@@ -108,12 +108,14 @@ import {
 } from './engine/cbaCapAndDraftEngine';
 import { generateYouthPotentialMediaSpotlights } from './data/pressAndMediaScoutingEngine';
 import {
+  ConditionalEventHistoryItem,
   DashboardTab,
   DraftSlot,
   DraftTransactionLog,
   EnrichedSeasonAwards,
   GameState,
   SaveSlotSummary,
+  WeeklyConditionalEventState,
 } from './types/game';
 import { getClubAverageOvr, getPositionLine } from './utils/clubVisuals';
 import { getQualitativePotentialLabel } from './utils/scoutingLabel';
@@ -271,9 +273,252 @@ import {
 import { ReserveLeagueSubTab } from './components/ReserveLeagueSubTab';
 import SplashScreen from './components/SplashScreen';
 import { applyClubThemeToDocument } from './data/clubIdentityAndKitTheme';
+import {
+  UNIFIED_HISTORY_LIMITS,
+  applyEventConsequenceToClub,
+  executeUnifiedWeeklyProgression,
+  type PublishedMediaNewsItem,
+} from './engine/quantumPitchUnifiedIntegration';
+import type { ClubFinancialSheet } from './engine/cbaCapAndDraftEngine';
 
 const CLUB_ATMOSPHERE_STORAGE_KEY = 'ecfm_club_atmosphere_v1';
 const CBA_STATE_STORAGE_KEY = 'ecfm_cba_state_v1';
+
+function computeTrailingResultStreak(
+  recentForm: Array<{ result: 'W' | 'D' | 'L' }> | undefined,
+  target: 'W' | 'L'
+): number {
+  if (!recentForm || recentForm.length === 0) return 0;
+  let streak = 0;
+  for (let i = recentForm.length - 1; i >= 0; i--) {
+    if (recentForm[i]?.result === target) {
+      streak += 1;
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
+function applyClubEntityChangesToGameState(params: {
+  baseState: GameState;
+  gamerClubId: string;
+  updatedClubEntity: ClubEntity;
+}): {
+  nextClubs: Record<string, ClubState>;
+  nextPlayers: Record<string, Player>;
+  nextAtmosphere: ClubAtmosphereState;
+  updatedFinances: ReturnType<typeof ensureExtendedClubFinances>;
+} {
+  const { baseState, gamerClubId, updatedClubEntity } = params;
+  const nextPlayers: Record<string, Player> = { ...baseState.players };
+  for (const dp of updatedClubEntity.roster) {
+    const existing = nextPlayers[dp.id];
+    if (!existing) continue;
+    nextPlayers[dp.id] = {
+      ...existing,
+      stamina: dp.stamina,
+      baseOvr: dp.overall,
+      overall: dp.overall,
+      marketValue: dp.marketValue ?? existing.marketValue,
+      injuredMatchesRemaining: dp.injuryMatchesRemaining,
+      injuryWeeks: dp.injuryMatchesRemaining,
+      injuryMatchesRemaining: dp.injuryMatchesRemaining,
+    };
+  }
+  const nextAtmosphere = ensureClubAtmosphereState(updatedClubEntity.atmosphere);
+  const updatedFinances = ensureExtendedClubFinances(updatedClubEntity.finances);
+  const prevClub = baseState.clubs[gamerClubId];
+  const nextClubs: Record<string, ClubState> = {
+    ...baseState.clubs,
+    ...(prevClub
+      ? {
+          [gamerClubId]: {
+            ...prevClub,
+            finances: updatedFinances,
+            atmosphere: nextAtmosphere,
+            reserveAcademyRoster:
+              updatedClubEntity.reserveAcademyRoster ??
+              prevClub.reserveAcademyRoster,
+          },
+        }
+      : {}),
+  };
+
+  return {
+    nextClubs,
+    nextPlayers,
+    nextAtmosphere,
+    updatedFinances,
+  };
+}
+
+function runUnifiedWeeklyProgressionInApp(params: {
+  gameState: GameState;
+  gamerClubId: string;
+  activeCalendar: SeasonCalendarState;
+  activeFinances?: ClubFinancialSheet;
+  activeAtmosphere?: ClubAtmosphereState;
+  opponentName?: string;
+  userGoals?: number;
+  opponentGoals?: number;
+  newsCount?: number;
+  incrementTotalWeeksElapsed?: boolean;
+}): {
+  nextState: GameState;
+  nextAtmosphere: ClubAtmosphereState;
+  updatedFinances: ReturnType<typeof ensureExtendedClubFinances>;
+  updatedRoster: DynastyPlayerEntity[];
+  publishedNewsItems: PublishedMediaNewsItem[];
+} {
+  const {
+    gameState,
+    gamerClubId,
+    activeCalendar,
+    activeFinances,
+    activeAtmosphere,
+    opponentName,
+    userGoals,
+    opponentGoals,
+    newsCount = 2,
+    incrementTotalWeeksElapsed = true,
+  } = params;
+
+  const targetClub = gameState.clubs[gamerClubId];
+  if (!targetClub) {
+    return {
+      nextState: gameState,
+      nextAtmosphere: ensureClubAtmosphereState(activeAtmosphere),
+      updatedFinances: ensureExtendedClubFinances(activeFinances),
+      updatedRoster: [],
+      publishedNewsItems: [],
+    };
+  }
+
+  const coach =
+    gameState.coaches[targetClub.coachId] ?? Object.values(gameState.coaches)[0];
+  const baseEntity = toClubEntity({
+    club: targetClub,
+    coach,
+    players: gameState.players,
+    seasonYear: gameState.season,
+  });
+  const workingEntity: ClubEntity = {
+    ...baseEntity,
+    finances: ensureExtendedClubFinances(activeFinances ?? baseEntity.finances),
+    atmosphere: ensureClubAtmosphereState(
+      activeAtmosphere ?? baseEntity.atmosphere
+    ),
+  };
+
+  const calInfo = getCalendarWeekInfo(activeCalendar.currentWeekOfYear);
+  const standings = computeLeagueStandings(gameState.clubs, gameState.fixtures);
+  const leagueRank = standings.find((r) => r.clubId === gamerClubId)?.rank ?? 10;
+  const winStreak = computeTrailingResultStreak(targetClub.recentForm, 'W');
+  const lossStreak = computeTrailingResultStreak(targetClub.recentForm, 'L');
+
+  const prevEventState = gameState.conditionalEventState;
+  const prevTotalWeeks =
+    prevEventState?.totalCalendarWeeksElapsed ??
+    Math.max(0, (gameState.season - 1) * 52);
+  const nextTotalWeeks = prevTotalWeeks + (incrementTotalWeeksElapsed ? 1 : 0);
+
+  const unified = executeUnifiedWeeklyProgression({
+    userClub: workingEntity,
+    opponentName,
+    userGoals,
+    opponentGoals,
+    leagueRank,
+    calendarWeek: activeCalendar.currentWeekOfYear,
+    totalWeeksElapsed: nextTotalWeeks,
+    winStreak,
+    lossStreak,
+    isTransferWindowOpen: calInfo.isTransferWindowOpen,
+    lastTriggeredWeekByEventId:
+      prevEventState?.lastTriggeredWeekByEventId ?? {},
+    publishedNewsTemplateIds: gameState.publishedMediaTemplateIds ?? [],
+    existingNewsFeed: gameState.publishedMediaNews ?? [],
+    newsCount,
+  });
+
+  const newHistory: ConditionalEventHistoryItem[] = unified.triggeredInfoEvents.map(
+    (infoEv) => ({
+      eventId: infoEv.eventId,
+      kind: 'INFO' as const,
+      title: infoEv.title,
+      summary: infoEv.autoOutcomeSummary ?? infoEv.renderedDescription,
+      calendarWeek: activeCalendar.currentWeekOfYear,
+      seasonYear: activeCalendar.seasonYear,
+    })
+  );
+
+  const synced = applyClubEntityChangesToGameState({
+    baseState: gameState,
+    gamerClubId,
+    updatedClubEntity: unified.updatedClub,
+  });
+
+  const nextConditionalEventState: WeeklyConditionalEventState = {
+    activeChoiceEvent: unified.pendingChoiceEvent,
+    resolvedChoiceOutcome: null,
+    activeInfoEvents: unified.triggeredInfoEvents,
+    lastTriggeredWeekByEventId: unified.nextLastTriggeredWeekByEventId,
+    recentEventHistory: [
+      ...newHistory,
+      ...(prevEventState?.recentEventHistory ?? []),
+    ].slice(0, UNIFIED_HISTORY_LIMITS.MAX_EVENT_HISTORY),
+    totalCalendarWeeksElapsed: nextTotalWeeks,
+  };
+
+  const nextDigest =
+    gameState.lastWeekMediaDigest && unified.publishedNewsItems.length > 0
+      ? {
+          ...gameState.lastWeekMediaDigest,
+          newsArticles: [
+            ...unified.publishedNewsItems.map((art) => ({
+              id: art.id,
+              categoryBadge: 'KABAR KLUB ANDA' as const,
+              outletName: art.outletLabel,
+              headline: art.headline,
+              summary: `${art.body} ${art.consequenceNote}`,
+              relatedClubNames: [targetClub.name],
+              isImportant: true,
+            })),
+            ...gameState.lastWeekMediaDigest.newsArticles,
+          ],
+        }
+      : gameState.lastWeekMediaDigest;
+
+  return {
+    nextState: {
+      ...gameState,
+      clubs: synced.nextClubs,
+      players: synced.nextPlayers,
+      conditionalEventState: nextConditionalEventState,
+      lastWeekMediaDigest: nextDigest,
+      publishedMediaNews: unified.nextNewsFeed,
+      publishedMediaTemplateIds: unified.nextPublishedNewsTemplateIds,
+    },
+    nextAtmosphere: synced.nextAtmosphere,
+    updatedFinances: synced.updatedFinances,
+    updatedRoster: unified.updatedClub.roster,
+    publishedNewsItems: unified.publishedNewsItems,
+  };
+}
+
+function evaluateAndApplyWeeklyConditionalEvents(params: {
+  gameState: GameState;
+  gamerClubId: string;
+  activeCalendar: SeasonCalendarState;
+  activeFinances?: ClubFinancialSheet;
+  activeAtmosphere?: ClubAtmosphereState;
+  incrementTotalWeeksElapsed?: boolean;
+}) {
+  return runUnifiedWeeklyProgressionInApp({
+    ...params,
+    newsCount: 0,
+  });
+}
 
 function createInitialState(): GameState {
   const db = createInitialGameDatabase();
@@ -1616,6 +1861,8 @@ export function App() {
         careerStartMode: 'INAUGURAL_DRAFT',
         inauguralDraftSession: activeSession,
         calendarState: createInitialSeasonCalendar(2026),
+        publishedMediaNews: [],
+        publishedMediaTemplateIds: [],
       };
 
       setState(nextState);
@@ -1703,7 +1950,7 @@ export function App() {
       return nextStore;
     });
 
-    const nextState: GameState = {
+    const baseNextState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: 1,
@@ -1720,14 +1967,49 @@ export function App() {
       inauguralDraftSession: null,
       calendarState: createInitialSeasonCalendar(2026),
       reserveLeagueState: reserveLeague,
+      conditionalEventState: undefined,
+      publishedMediaNews: [],
+      publishedMediaTemplateIds: [],
     };
 
-    setState(nextState);
+    const evaluatedInitial = evaluateAndApplyWeeklyConditionalEvents({
+      gameState: baseNextState,
+      gamerClubId: chosen.id,
+      activeCalendar: baseNextState.calendarState!,
+      activeFinances: freshCba.finances,
+      activeAtmosphere: ensureClubAtmosphereState(nextClubs[chosen.id]?.atmosphere),
+      incrementTotalWeeksElapsed: true,
+    });
+    setClubAtmosphere(evaluatedInitial.nextAtmosphere);
+    offlineSaveStorage.save(
+      CLUB_ATMOSPHERE_STORAGE_KEY,
+      evaluatedInitial.nextAtmosphere
+    );
+    setCbaStore((prevStore) => {
+      const updated = {
+        ...prevStore,
+        [chosen.id]: {
+          ...freshCba,
+          finances: evaluatedInitial.updatedFinances,
+          roster:
+            evaluatedInitial.updatedRoster.length > 0
+              ? evaluatedInitial.updatedRoster.map((p) => ({
+                  ...p,
+                  position: p.primaryPosition,
+                }))
+              : freshCba.roster,
+        },
+      };
+      offlineSaveStorage.save(CBA_STATE_STORAGE_KEY, updated);
+      return updated;
+    });
+
+    setState(evaluatedInitial.nextState);
     setTutorialSession(
       createInteractiveTutorialSession(tutorialChoice, 'ORIGINAL_ROSTERS')
     );
     setActiveTab('HOME');
-    void persistOfflineCareerSnapshot(nextState);
+    void persistOfflineCareerSnapshot(evaluatedInitial.nextState);
     notify(
       'success',
       `${chosen.name} siap memulai Musim 1 di bawah Batas Gaji Liga (€${CBA_CONSTANTS.SOFT_SALARY_CAP.toFixed(0)}M).`
@@ -1967,7 +2249,7 @@ export function App() {
     }
 
     const fixtures = generate38WeekSchedule(Object.keys(nextClubs));
-    const nextState: GameState = {
+    const baseNextState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: 1,
@@ -1983,9 +2265,52 @@ export function App() {
       careerStartMode: 'INAUGURAL_DRAFT',
       calendarState: createInitialSeasonCalendar(2026),
       reserveLeagueState: reserveLeague,
+      conditionalEventState: undefined,
+      publishedMediaNews: [],
+      publishedMediaTemplateIds: [],
     };
 
-    setState(nextState);
+    const evaluatedInitial = evaluateAndApplyWeeklyConditionalEvents({
+      gameState: baseNextState,
+      gamerClubId: gamerClub.id,
+      activeCalendar: baseNextState.calendarState!,
+      activeFinances: userEntity
+        ? ensureExtendedClubFinances(userEntity.finances)
+        : undefined,
+      activeAtmosphere: ensureClubAtmosphereState(
+        nextClubs[gamerClub.id]?.atmosphere
+      ),
+      incrementTotalWeeksElapsed: true,
+    });
+    setClubAtmosphere(evaluatedInitial.nextAtmosphere);
+    offlineSaveStorage.save(
+      CLUB_ATMOSPHERE_STORAGE_KEY,
+      evaluatedInitial.nextAtmosphere
+    );
+    if (userEntity) {
+      setCbaStore((prevStore) => {
+        const curr = prevStore[userEntity.id];
+        if (!curr) return prevStore;
+        const nextStore = {
+          ...prevStore,
+          [userEntity.id]: {
+            ...curr,
+            finances: evaluatedInitial.updatedFinances,
+            roster:
+              evaluatedInitial.updatedRoster.length > 0
+                ? evaluatedInitial.updatedRoster.map((p) => ({
+                    ...p,
+                    position: p.primaryPosition,
+                  }))
+                : curr.roster,
+          },
+        };
+        offlineSaveStorage.save(CBA_STATE_STORAGE_KEY, nextStore);
+        return nextStore;
+      });
+    }
+
+    setState(evaluatedInitial.nextState);
     setActiveTab('HOME');
     setTutorialSession((prev) => {
       if (!prev.isEnabled || !prev.isActive) return prev;
@@ -1995,7 +2320,7 @@ export function App() {
         : prev;
     });
     setPostDraftSummaryModal(summary);
-    void persistOfflineCareerSnapshot(nextState);
+    void persistOfflineCareerSnapshot(evaluatedInitial.nextState);
     notify(
       'success',
       `${gamerClub.name} siap memulai Pra-Musim dengan ${summary.firstTeamCount} pemain utama & ${summary.reserveAcademyCount} pemain Tim Cadangan & Akademi hasil auto-draft!`
@@ -3302,18 +3627,58 @@ export function App() {
       },
     };
 
-    const nextState: GameState = {
+    const baseNextState: GameState = {
       ...state,
       clubs: nextClubs,
       players: nextPlayers,
       calendarState: adv.updatedCalendar,
     };
 
+    const unifiedProgress = runUnifiedWeeklyProgressionInApp({
+      gameState: baseNextState,
+      gamerClubId: gamerClub.id,
+      activeCalendar: adv.updatedCalendar,
+      activeFinances: updatedGamerFinances,
+      activeAtmosphere: nextAtmosphere,
+      newsCount: 2,
+      incrementTotalWeeksElapsed: true,
+    });
+
+    setClubAtmosphere(unifiedProgress.nextAtmosphere);
+    offlineSaveStorage.save(
+      CLUB_ATMOSPHERE_STORAGE_KEY,
+      unifiedProgress.nextAtmosphere
+    );
+    updateGamerCba((prev) => ({
+      ...prev,
+      finances: unifiedProgress.updatedFinances,
+      roster: prev.roster.map((dp) => {
+        const synced = unifiedProgress.updatedRoster.find((r) => r.id === dp.id);
+        return synced
+          ? {
+              ...dp,
+              stamina: synced.stamina,
+              overall: synced.overall,
+              marketValue: synced.marketValue ?? dp.marketValue,
+              injuryMatchesRemaining: synced.injuryMatchesRemaining,
+            }
+          : dp;
+      }),
+    }));
+
+    const nextState = unifiedProgress.nextState;
+
     if (
       adv.shouldTriggerOffseasonWizard &&
       dashboardHudMetrics.isSeasonFinished
     ) {
-      if (launchOffseasonDynastyWizard(nextState, gamerClub.id, nextAtmosphere)) {
+      if (
+        launchOffseasonDynastyWizard(
+          nextState,
+          gamerClub.id,
+          unifiedProgress.nextAtmosphere
+        )
+      ) {
         return;
       }
     }
@@ -3321,6 +3686,115 @@ export function App() {
     setState(nextState);
     void persistOfflineCareerSnapshot(nextState);
     notify('success', adv.weekEventBanner);
+  };
+
+  const handleResolveConditionalChoiceEvent = (optionId: 'A' | 'B' | 'C') => {
+    if (!gamerClub || !activeCbaState) return;
+    const eventState = state.conditionalEventState;
+    const activeEvent = eventState?.activeChoiceEvent;
+    if (!activeEvent || !activeEvent.options) return;
+    const chosenOption = activeEvent.options.find((o) => o.id === optionId);
+    if (!chosenOption) return;
+
+    const coach =
+      state.coaches[gamerClub.coachId] ?? Object.values(state.coaches)[0];
+    const baseEntity = toClubEntity({
+      club: gamerClub,
+      coach,
+      players: state.players,
+      seasonYear: state.season,
+    });
+    const currentEntity: ClubEntity = {
+      ...baseEntity,
+      finances: ensureExtendedClubFinances(activeCbaState.finances),
+      atmosphere: ensureClubAtmosphereState(clubAtmosphere),
+    };
+
+    const mutatedEntity = applyEventConsequenceToClub({
+      club: currentEntity,
+      effect: chosenOption.effect,
+      targetPlayerId: activeEvent.targetPlayerId,
+      eventTitle: activeEvent.title,
+      ledgerWeek: activeCalendarState.currentWeekOfYear,
+    });
+
+    const synced = applyClubEntityChangesToGameState({
+      baseState: state,
+      gamerClubId: gamerClub.id,
+      updatedClubEntity: mutatedEntity,
+    });
+
+    setClubAtmosphere(synced.nextAtmosphere);
+    offlineSaveStorage.save(CLUB_ATMOSPHERE_STORAGE_KEY, synced.nextAtmosphere);
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      finances: synced.updatedFinances,
+      roster: prev.roster.map((dp) => {
+        const updatedPlayer = mutatedEntity.roster.find((r) => r.id === dp.id);
+        return updatedPlayer
+          ? {
+              ...dp,
+              stamina: updatedPlayer.stamina,
+              overall: updatedPlayer.overall,
+              marketValue: updatedPlayer.marketValue ?? dp.marketValue,
+              injuryMatchesRemaining: updatedPlayer.injuryMatchesRemaining,
+            }
+          : dp;
+      }),
+    }));
+
+    const historyEntry: ConditionalEventHistoryItem = {
+      eventId: activeEvent.eventId,
+      kind: 'CHOICE',
+      title: activeEvent.title,
+      summary: `${chosenOption.label} — ${chosenOption.outcomeSummary}`,
+      calendarWeek: activeCalendarState.currentWeekOfYear,
+      seasonYear: activeCalendarState.seasonYear,
+    };
+
+    const nextState: GameState = {
+      ...state,
+      clubs: synced.nextClubs,
+      players: synced.nextPlayers,
+      conditionalEventState: {
+        activeChoiceEvent: null,
+        resolvedChoiceOutcome: {
+          eventId: activeEvent.eventId,
+          title: activeEvent.title,
+          chosenLabel: chosenOption.label,
+          outcomeSummary: chosenOption.outcomeSummary,
+        },
+        activeInfoEvents: eventState?.activeInfoEvents ?? [],
+        lastTriggeredWeekByEventId:
+          eventState?.lastTriggeredWeekByEventId ?? {},
+        recentEventHistory: [
+          historyEntry,
+          ...(eventState?.recentEventHistory ?? []),
+        ].slice(0, 30),
+        totalCalendarWeeksElapsed:
+          eventState?.totalCalendarWeeksElapsed ??
+          Math.max(0, (state.season - 1) * 52 + state.currentWeek),
+      },
+    };
+
+    setState(nextState);
+    void persistOfflineCareerSnapshot(nextState);
+    notify('success', 'Keputusan klub berhasil diterapkan.');
+  };
+
+  const handleDismissConditionalOutcome = () => {
+    const eventState = state.conditionalEventState;
+    if (!eventState || !eventState.resolvedChoiceOutcome) return;
+    const nextState: GameState = {
+      ...state,
+      conditionalEventState: {
+        ...eventState,
+        resolvedChoiceOutcome: null,
+      },
+    };
+    setState(nextState);
+    void persistOfflineCareerSnapshot(nextState);
   };
 
   // ============================================================================
@@ -3853,10 +4327,54 @@ export function App() {
         calendarState: advancedCalendar,
         reserveLeagueState: reserveSync.updatedReserveLeague,
       };
-      const nextState = applyPeriodicMatchBlockTraitEvolution(
+      const traitEvolvedState = applyPeriodicMatchBlockTraitEvolution(
         rawNextState,
         bundle.matchweek
       );
+      let nextState = traitEvolvedState;
+      if (bundle.gamerClubId && advancedCalendar) {
+        const gamerRes = bundle.weekResults.find(
+          (r) =>
+            r.homeClubId === bundle.gamerClubId ||
+            r.awayClubId === bundle.gamerClubId
+        );
+        const isHomeGamer = gamerRes?.homeClubId === bundle.gamerClubId;
+        const opponentId = gamerRes
+          ? isHomeGamer
+            ? gamerRes.awayClubId
+            : gamerRes.homeClubId
+          : undefined;
+        const unifiedAfterSim = runUnifiedWeeklyProgressionInApp({
+          gameState: traitEvolvedState,
+          gamerClubId: bundle.gamerClubId,
+          activeCalendar: advancedCalendar,
+          activeFinances:
+            traitEvolvedState.clubs[bundle.gamerClubId]?.finances,
+          activeAtmosphere:
+            traitEvolvedState.clubs[bundle.gamerClubId]?.atmosphere,
+          opponentName: opponentId
+            ? traitEvolvedState.clubs[opponentId]?.name
+            : undefined,
+          userGoals: gamerRes
+            ? isHomeGamer
+              ? gamerRes.homeGoals
+              : gamerRes.awayGoals
+            : undefined,
+          opponentGoals: gamerRes
+            ? isHomeGamer
+              ? gamerRes.awayGoals
+              : gamerRes.homeGoals
+            : undefined,
+          newsCount: 2,
+          incrementTotalWeeksElapsed: true,
+        });
+        nextState = unifiedAfterSim.nextState;
+        setClubAtmosphere(unifiedAfterSim.nextAtmosphere);
+        offlineSaveStorage.save(
+          CLUB_ATMOSPHERE_STORAGE_KEY,
+          unifiedAfterSim.nextAtmosphere
+        );
+      }
 
       void persistOfflineCareerSnapshot(nextState);
       return nextState;
@@ -4178,6 +4696,85 @@ export function App() {
             ? gamerEvoEvents
             : rawNextState.lastTraitEvolutionEvents,
       };
+    }
+
+    if (bundle.gamerClubId && nextCalendarAfterMatch) {
+      const baseGamerFinances = committedGamerFinances
+        ? ensureExtendedClubFinances({
+            ...(activeCbaState?.finances ??
+              nextState.clubs[bundle.gamerClubId]?.finances),
+            treasuryCash: committedGamerFinances.treasuryCash,
+            seasonTicketRevenue: committedGamerFinances.seasonTicketRevenue,
+            seasonCommercialRevenue:
+              committedGamerFinances.seasonCommercialRevenue,
+            seasonPrizeAndTaxShare:
+              committedGamerFinances.seasonPrizeAndTaxShare,
+            ledgerHistory: committedGamerFinances.ledgerHistory,
+          })
+        : activeCbaState?.finances ??
+          nextState.clubs[bundle.gamerClubId]?.finances;
+
+      const gamerRes =
+        bundle.gamerResult ??
+        bundle.weekResults.find(
+          (r) =>
+            r.homeClubId === bundle.gamerClubId ||
+            r.awayClubId === bundle.gamerClubId
+        );
+      const isHomeGamer = gamerRes?.homeClubId === bundle.gamerClubId;
+      const opponentId = gamerRes
+        ? isHomeGamer
+          ? gamerRes.awayClubId
+          : gamerRes.homeClubId
+        : undefined;
+
+      const unifiedAfterMatch = runUnifiedWeeklyProgressionInApp({
+        gameState: nextState,
+        gamerClubId: bundle.gamerClubId,
+        activeCalendar: nextCalendarAfterMatch,
+        activeFinances: baseGamerFinances,
+        activeAtmosphere: resolvedGamerAtmosphere,
+        opponentName: opponentId
+          ? nextState.clubs[opponentId]?.name
+          : undefined,
+        userGoals: gamerRes
+          ? isHomeGamer
+            ? gamerRes.homeGoals
+            : gamerRes.awayGoals
+          : undefined,
+        opponentGoals: gamerRes
+          ? isHomeGamer
+            ? gamerRes.awayGoals
+            : gamerRes.homeGoals
+          : undefined,
+        newsCount: 2,
+        incrementTotalWeeksElapsed: true,
+      });
+
+      nextState = unifiedAfterMatch.nextState;
+      setClubAtmosphere(unifiedAfterMatch.nextAtmosphere);
+      offlineSaveStorage.save(
+        CLUB_ATMOSPHERE_STORAGE_KEY,
+        unifiedAfterMatch.nextAtmosphere
+      );
+      updateGamerCba((prev) => ({
+        ...prev,
+        finances: unifiedAfterMatch.updatedFinances,
+        roster: prev.roster.map((dp) => {
+          const synced = unifiedAfterMatch.updatedRoster.find(
+            (r) => r.id === dp.id
+          );
+          return synced
+            ? {
+                ...dp,
+                stamina: synced.stamina,
+                overall: synced.overall,
+                marketValue: synced.marketValue ?? dp.marketValue,
+                injuryMatchesRemaining: synced.injuryMatchesRemaining,
+              }
+            : dp;
+        }),
+      }));
     }
 
     setState(nextState);
@@ -7195,7 +7792,7 @@ export function App() {
       wizard.nextSeasonYear
     );
 
-    const nextState: GameState = {
+    const baseNewSeasonState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: wizard.nextSeasonYear,
@@ -7225,10 +7822,42 @@ export function App() {
         2025 + Math.max(1, wizard.nextSeasonYear)
       ),
     };
+
+    const evaluatedNewSeason = evaluateAndApplyWeeklyConditionalEvents({
+      gameState: baseNewSeasonState,
+      gamerClubId: gamerClub.id,
+      activeCalendar: baseNewSeasonState.calendarState!,
+      activeFinances: userEntity
+        ? ensureExtendedClubFinances(userEntity.finances)
+        : undefined,
+      activeAtmosphere: ensureClubAtmosphereState(
+        nextClubs[gamerClub.id]?.atmosphere
+      ),
+      incrementTotalWeeksElapsed: true,
+    });
+    setClubAtmosphere(evaluatedNewSeason.nextAtmosphere);
+    offlineSaveStorage.save(
+      CLUB_ATMOSPHERE_STORAGE_KEY,
+      evaluatedNewSeason.nextAtmosphere
+    );
+    if (userEntity) {
+      updateGamerCba((prev) => ({
+        ...prev,
+        finances: evaluatedNewSeason.updatedFinances,
+        roster:
+          evaluatedNewSeason.updatedRoster.length > 0
+            ? evaluatedNewSeason.updatedRoster.map((p) => ({
+                ...p,
+                position: p.primaryPosition,
+              }))
+            : prev.roster,
+      }));
+    }
+
     setOffseasonAuditIssues([]);
-    setState(nextState);
+    setState(evaluatedNewSeason.nextState);
     setActiveTab('HOME');
-    void persistOfflineCareerSnapshot(nextState);
+    void persistOfflineCareerSnapshot(evaluatedNewSeason.nextState);
     notify(
       'success',
       `Musim ${wizard.nextSeasonYear} resmi dimulai! Jadwal 38 pekan baru telah dirilis.`
@@ -7300,6 +7929,13 @@ export function App() {
           <FlashNewsTicker
             onOpenAllTipsModal={() => setFyiModalOpen(true)}
             extraFlashItems={[
+              ...(state.conditionalEventState?.activeInfoEvents ?? [])
+                .slice(0, 2)
+                .map((infoEv) => ({
+                  id: `info_ev_${infoEv.eventId}_${state.currentWeek}`,
+                  badge: 'AGENDA KLUB',
+                  text: `${infoEv.title} — ${infoEv.autoOutcomeSummary ?? infoEv.renderedDescription}`,
+                })),
               ...(clubAtmosphere.lastCoachTipNote
                 ? [
                     {
@@ -7610,14 +8246,22 @@ export function App() {
                   nextMatch={homeMatchCard}
                   atmosphere={clubAtmosphere}
                   latestDigest={state.lastWeekMediaDigest ?? null}
+                  publishedMediaNews={state.publishedMediaNews ?? []}
                   traitEvolutionEvents={state.lastTraitEvolutionEvents}
                   calendarState={activeCalendarState}
+                  conditionalEventState={state.conditionalEventState}
                   avgStamina={dashboardHudMetrics.avgStamina}
                   treasuryCash={activeCbaState?.finances.treasuryCash}
                   rosterQuotaLabel={`${gamerCapReport?.activeRosterCount ?? 25}/25 (+${(gamerClub.reserveAcademyRoster ?? []).length}/25)`}
                   activeHighlightId={activeTutorialHighlightId}
                   onConfigureCamp={handleConfigurePreseasonCamp}
                   onAdvanceCalendarWeek={handleAdvanceCalendarWeek}
+                  onResolveConditionalChoice={
+                    handleResolveConditionalChoiceEvent
+                  }
+                  onDismissConditionalOutcome={
+                    handleDismissConditionalOutcome
+                  }
                   onGoToMatchPrep={() => {
                     setActiveTab('SQUAD');
                     setSquadSubTab('LINEUP');
@@ -8332,6 +8976,7 @@ export function App() {
           preMatchPlayers={activeMatchdayBroadcast.preMatchPlayers}
           gamerClubId={activeMatchdayBroadcast.gamerClubId}
           weeklyMediaDigest={activeMatchdayBroadcast.weeklyMediaDigest}
+          publishedMediaNews={state.publishedMediaNews ?? []}
           triggeredQuantumEvents={activeMatchdayBroadcast.triggeredQuantumEvents}
           fixtures={state.fixtures}
           pauseSignal={broadcastPauseSignal}

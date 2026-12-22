@@ -25,6 +25,10 @@ import {
   selectContextualPressTemplate,
   type PressChoiceOption,
 } from '../data/pressAndMediaScoutingEngine';
+import {
+  aggregateCatalogEffectsForIds,
+  collectClubActiveCatalogTraitIds,
+} from '../data/masterTraits100Catalog';
 
 export type GameLifecyclePhase =
   | 'PERSIAPAN_LINEUP'
@@ -563,6 +567,9 @@ export function buildPostMatchMediaPackage(params: {
   coachTraits?: DynamicTrait[];
   presidentTraits?: DynamicTrait[];
   isLeadingAtHalfTime?: boolean;
+  clubId?: string;
+  supporterFanaticism?: number;
+  marketTier?: string;
 }): PostMatchMediaPackage {
   const {
     userClubName,
@@ -586,6 +593,9 @@ export function buildPostMatchMediaPackage(params: {
     coachTraits = [],
     presidentTraits = [],
     isLeadingAtHalfTime = false,
+    clubId = userClubName,
+    supporterFanaticism,
+    marketTier,
   } = params;
 
   const userSide = isUserHome ? 'HOME' : 'AWAY';
@@ -601,7 +611,12 @@ export function buildPostMatchMediaPackage(params: {
     isHomeMatch: isUserHome,
   });
   const impatientOwnerPenalty =
-    !isWin && presidentTraits.some((t) => t.id === 'IMPATIENT_OWNER') ? -2 : 0;
+    !isWin &&
+    presidentTraits.some(
+      (t) => t.id === 'IMPATIENT_OWNER' || t.id === 'PRT_17'
+    )
+      ? -2
+      : 0;
 
   // Tekanan finansial direksi apabila beban gaji melewati ambang pajak gaji (€100M) namun tim gagal menang
   const luxuryTaxBoardPenalty =
@@ -610,9 +625,27 @@ export function buildPostMatchMediaPackage(params: {
     totalCapPayroll > CBA_CONSTANTS.LUXURY_TAX_LINE
       ? -2
       : 0;
+  const infraCatalogMods = aggregateCatalogEffectsForIds(
+    collectClubActiveCatalogTraitIds({
+      clubId,
+      clubName: userClubName,
+      supporterFanaticism,
+      marketTier,
+      presidentTraitIds: presidentTraits.map((t) => t.id),
+    })
+  );
+
   const traitBoardDelta =
-    coachTraitMod.postMatchBoardExtraDelta + impatientOwnerPenalty;
-  const traitSupporterDelta = coachTraitMod.postMatchSupporterExtraDelta;
+    coachTraitMod.postMatchBoardExtraDelta +
+    impatientOwnerPenalty +
+    Math.max(-2, Math.min(2, Math.round(infraCatalogMods.boardTrustWeeklyDelta)));
+  const traitSupporterDelta =
+    coachTraitMod.postMatchSupporterExtraDelta +
+    Math.max(-2, Math.min(2, Math.round(infraCatalogMods.supporterMoodWeeklyDelta)));
+  const traitMoraleDelta = Math.max(
+    -2,
+    Math.min(2, Math.round(infraCatalogMods.moraleWeeklyDelta))
+  );
   const coachPressNote =
     coachTraitMod.mediaPressToneHint === 'VOLATILE_CONTROVERSY'
       ? ' Sikap meledak-ledak pelatih di tepi lapangan ikut menjadi sorotan media.'
@@ -696,7 +729,7 @@ export function buildPostMatchMediaPackage(params: {
   let category: PostMatchMediaPackage['category'] = 'REGULER';
   let headline = '';
   let subheadline = '';
-  let baseMoraleDelta = isWin ? 5 : isDraw ? 0 : -4;
+  let baseMoraleDelta = (isWin ? 5 : isDraw ? 0 : -4) + traitMoraleDelta;
   let baseBoardDelta = (isWin ? 4 : isDraw ? 0 : -3) + luxuryTaxBoardPenalty + traitBoardDelta;
   let baseSupporterDelta = (isWin ? 5 : isDraw ? 0 : -3) + traitSupporterDelta;
 

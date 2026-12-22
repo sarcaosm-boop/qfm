@@ -32,6 +32,11 @@ import type {
 import type { TraitEvolutionEvent } from '../engine/dynamicTraitsAndSalaryEngine';
 import type { SeasonCalendarState } from '../engine/footballCalendarEngine';
 import type { ReserveLeagueState } from '../engine/reserveAcademyEngine';
+import type {
+  ConditionalEventKind,
+  ResolvedTriggeredEvent,
+} from '../data/conditionalEvents100Engine';
+import type { PublishedMediaNewsItem } from '../data/mediaNews100Catalog';
 
 export type {
   TacticalPosition,
@@ -189,4 +194,32 @@ export interface GameState {
   lastTraitEvolutionEvents?: TraitEvolutionEvent[];
   calendarState?: SeasonCalendarState;
   reserveLeagueState?: ReserveLeagueState;
+  conditionalEventState?: WeeklyConditionalEventState;
+  publishedMediaNews?: PublishedMediaNewsItem[];
+  publishedMediaTemplateIds?: string[];
+}
+
+export interface ConditionalEventHistoryItem {
+  eventId: string;
+  kind: ConditionalEventKind;
+  title: string;
+  summary: string;
+  calendarWeek: number;
+  seasonYear: number;
+}
+
+export interface ConditionalChoiceOutcomeCard {
+  eventId: string;
+  title: string;
+  chosenLabel: string;
+  outcomeSummary: string;
+}
+
+export interface WeeklyConditionalEventState {
+  activeChoiceEvent: ResolvedTriggeredEvent | null;
+  resolvedChoiceOutcome: ConditionalChoiceOutcomeCard | null;
+  activeInfoEvents: ResolvedTriggeredEvent[];
+  lastTriggeredWeekByEventId: Record<string, number>;
+  recentEventHistory: ConditionalEventHistoryItem[];
+  totalCalendarWeeksElapsed: number;
 }

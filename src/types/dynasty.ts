@@ -90,6 +90,7 @@ export interface DynastyPlayerEntity {
 
   // Struktur Kontrak NBA-Style CBA
   contract: PlayerContract;
+  marketValue?: number; // € Juta
   traits?: DynamicTrait[];
 }
 

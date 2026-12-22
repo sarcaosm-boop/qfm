@@ -12,8 +12,9 @@ import {
 import {
   MASTER_TRAIT_BY_ID,
   inferMasterTraitPolarity,
-  pickCatalogCoachTraitId,
-  pickCatalogPlayerTraitId,
+  pickCatalogCoachTraitIds,
+  pickCatalogPlayerTraitIds,
+  pickCatalogPresidentTraitIds,
 } from '../data/masterTraits100Catalog';
 
 export type TraitPolarity = 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
@@ -277,8 +278,25 @@ function stableSeedHash(input: string): number {
   return Math.abs(h);
 }
 
+export function buildDynamicTraitFromCatalog(
+  traitId: string,
+  seasonYear = 1,
+  customReason?: string
+): DynamicTrait | null {
+  const def = MASTER_TRAIT_BY_ID[traitId];
+  if (!def) return null;
+  return {
+    id: def.id,
+    name: def.name,
+    polarity: inferMasterTraitPolarity(def),
+    description: def.description,
+    acquiredSeason: seasonYear,
+    acquiredReason: customReason ?? def.canBeAcquiredTrigger,
+  };
+}
+
 /**
- * Menurunkan sifat awal Presiden Klub secara deterministik & realistis sesuai profil klub
+ * Menurunkan tepat 2 trait katalog PRT_* awal Presiden Klub secara deterministik sesuai profil klub
  */
 export function deriveInitialPresidentTraits(params: {
   clubId: string;
@@ -287,52 +305,25 @@ export function deriveInitialPresidentTraits(params: {
   fanaticism?: number;
 }): DynamicTrait[] {
   const { clubId, presidentName, marketTier = 'MID_TABLE', fanaticism = 72 } = params;
-  const h = stableSeedHash(`${clubId}:${presidentName}`);
-  const picked: DynamicTrait[] = [];
-  const pushUnique = (id: string, reason: string) => {
-    const base = PRESIDENT_TRAIT_CATALOG[id];
-    if (!base || picked.some((t) => t.id === id)) return;
-    picked.push({ ...base, acquiredSeason: 1, acquiredReason: reason });
-  };
+  const catalogIds = pickCatalogPresidentTraitIds({
+    clubId,
+    presidentName,
+    marketTier,
+    fanaticism,
+  });
 
-  if (marketTier === 'ELITE') {
-    pushUnique('TROPHY_HUNTER', 'Standar ambisi juara klub papan atas.');
-    if (h % 3 === 0 || fanaticism >= 88) {
-      pushUnique('IMPATIENT_OWNER', 'Tekanan tinggi mengejar trofi setiap musim.');
-    } else {
-      pushUnique('CLUB_TRADITIONALIST', 'Menjaga warisan gaya main dan sejarah klub.');
-    }
-  } else if (marketTier === 'CONTENDER') {
-    if (h % 2 === 0) {
-      pushUnique('TROPHY_HUNTER', 'Bertekad menembus jajaran juara liga.');
-      pushUnique('CLUB_TRADITIONALIST', 'Menuntut keselarasan dengan DNA klub.');
-    } else {
-      pushUnique('YOUTH_PATRON', 'Menyeimbangkan prestasi dengan orbitan akademi.');
-      pushUnique('FISCAL_HAWK', 'Menjaga pertumbuhan skuad tetap sehat secara finansial.');
-    }
-  } else if (marketTier === 'MID_TABLE') {
-    if (h % 3 === 0) {
-      pushUnique('FISCAL_HAWK', 'Disiplin menjaga arus kas dan struktur gaji klub.');
-    } else if (h % 3 === 1) {
-      pushUnique('CLUB_TRADITIONALIST', 'Mengutamakan kestabilan identitas klub.');
-    } else {
-      pushUnique('YOUTH_PATRON', 'Mengandalkan pembinaan talenta muda U-21.');
-    }
-    if (h % 5 === 0) {
-      pushUnique('IMPATIENT_OWNER', 'Mendesak lonjakan peringkat ke zona Eropa.');
-    }
-  } else {
-    pushUnique('YOUTH_PATRON', 'Fondasi klub bertumpu pada perkembangan talenta muda.');
-    if (h % 2 === 0) {
-      pushUnique('FISCAL_HAWK', 'Wajib menjaga efisiensi biaya di bawah batas aman.');
+  const picked: DynamicTrait[] = [];
+  for (const tid of catalogIds) {
+    const built = buildDynamicTraitFromCatalog(tid, 1);
+    if (built && !picked.some((t) => t.id === built.id)) {
+      picked.push(built);
     }
   }
-
-  return picked;
+  return picked.slice(0, 2);
 }
 
 /**
- * Menurunkan sifat awal Pelatih secara deterministik sesuai profil taktik & rating
+ * Menurunkan tepat 2 trait katalog COT_* awal Pelatih secara deterministik sesuai profil taktik & rating
  */
 export function deriveInitialCoachTraits(params: {
   coachId: string;
@@ -343,77 +334,28 @@ export function deriveInitialCoachTraits(params: {
   preferredPhilosophy?: string;
   aggressionRating?: number;
 }): DynamicTrait[] {
-  const {
-    coachId,
-    name,
-    tacticalRating = 78,
-    playerDevelopment = 76,
-    preferredTactic = '',
-    preferredPhilosophy = '',
-    aggressionRating = 55,
-  } = params;
-  const h = stableSeedHash(`${coachId}:${name}`);
-  const tacticLower = `${preferredTactic} ${preferredPhilosophy}`.toLowerCase();
-  const picked: DynamicTrait[] = [];
-  const pushUnique = (id: string, reason: string) => {
-    const base = COACH_TRAIT_CATALOG[id];
-    if (!base || picked.some((t) => t.id === id)) return;
-    picked.push({ ...base, acquiredSeason: 1, acquiredReason: reason });
-  };
-
-  if (tacticalRating >= 84 || h % 4 === 0) {
-    pushUnique('BIG_MATCH_TACTICIAN', 'Rekam jejak kuat menyiapkan strategi partai besar.');
-  }
-  if (playerDevelopment >= 82 || h % 5 === 1) {
-    pushUnique('YOUTH_DEVELOPER', 'Terkenal piawai mengorbitkan bakat muda U-21.');
-  }
-  if (
-    tacticLower.includes('park') ||
-    tacticLower.includes('counter') ||
-    tacticLower.includes('catenaccio') ||
-    tacticLower.includes('defens')
-  ) {
-    pushUnique('DEFENSIVE_PRAGMATIST', 'Mengutamakan organisasi blok pertahanan rapat.');
-  } else if (
-    tacticLower.includes('gegen') ||
-    tacticLower.includes('high') ||
-    tacticLower.includes('press') ||
-    tacticLower.includes('total')
-  ) {
-    pushUnique('HIGH_INTENSITY_TRAINER', 'Menuntut intensitas pressing dan fisik tinggi.');
-  }
-  if (aggressionRating >= 74 || h % 7 === 0) {
-    pushUnique('TEMPERAMENTAL', 'Ekspresif dan berapi-api di pinggir lapangan.');
-  } else if (picked.length === 0 || h % 3 === 1) {
-    pushUnique('DRESSING_ROOM_MOTIVATOR', 'Dekat dengan pemain dan mampu menjaga api semangat tim.');
-  }
-
-  const catalogCoachId = pickCatalogCoachTraitId({
-    coachId,
-    name,
-    preferredTactic,
-    preferredPhilosophy,
+  const catalogIds = pickCatalogCoachTraitIds({
+    coachId: params.coachId,
+    name: params.name,
+    tacticalRating: params.tacticalRating,
+    playerDevelopment: params.playerDevelopment,
+    preferredTactic: params.preferredTactic,
+    preferredPhilosophy: params.preferredPhilosophy,
+    aggressionRating: params.aggressionRating,
   });
-  const catalogCoachDef = MASTER_TRAIT_BY_ID[catalogCoachId];
-  if (
-    catalogCoachDef &&
-    !picked.some((t) => t.id === catalogCoachDef.id || t.name === catalogCoachDef.name)
-  ) {
-    picked.unshift({
-      id: catalogCoachDef.id,
-      name: catalogCoachDef.name,
-      polarity: inferMasterTraitPolarity(catalogCoachDef),
-      description: `${catalogCoachDef.description} ${catalogCoachDef.logicalConsequence}`,
-      acquiredSeason: 1,
-      acquiredReason: catalogCoachDef.canBeAcquiredTrigger,
-    });
-  }
 
+  const picked: DynamicTrait[] = [];
+  for (const tid of catalogIds) {
+    const built = buildDynamicTraitFromCatalog(tid, 1);
+    if (built && !picked.some((t) => t.id === built.id)) {
+      picked.push(built);
+    }
+  }
   return picked.slice(0, 2);
 }
 
 /**
- * Menurunkan sifat awal Pemain secara deterministik sesuai usia, posisi, OVR, dan atribut
+ * Menurunkan 1-2 trait katalog PLT_* awal Pemain secara deterministik sesuai usia, posisi, OVR, dan atribut
  */
 export function deriveInitialPlayerTraits(params: {
   id: string;
@@ -427,87 +369,26 @@ export function deriveInitialPlayerTraits(params: {
   yearsWithClub?: number;
   potential?: number;
 }): DynamicTrait[] {
-  const {
-    id,
-    name,
-    age,
-    overall,
-    primaryPosition,
-    shooting = 65,
-    physical = 70,
-    aggression = 60,
-    yearsWithClub = 2,
-    potential = overall + 3,
-  } = params;
-
-  const h = stableSeedHash(`${id}:${name}`);
-  const pos = primaryPosition.toUpperCase();
-  const picked: DynamicTrait[] = [];
-  const pushUnique = (traitId: string, reason: string) => {
-    const base = PLAYER_TRAIT_CATALOG[traitId];
-    if (!base || picked.some((t) => t.id === traitId)) return;
-    picked.push({ ...base, acquiredSeason: 1, acquiredReason: reason });
-  };
-
-  if ((pos === 'ST' || pos === 'CF' || pos === 'LW' || pos === 'RW' || pos === 'CAM') && shooting >= 80) {
-    pushUnique('CLINICAL_FINISHER', 'Akurasi penyelesaian akhir di atas rata-rata liga.');
-  }
-  if (overall >= 85 && h % 2 === 0) {
-    pushUnique('BIG_GAME_PLAYER', 'Terbiasa tampil menentukan dalam laga bertekanan tinggi.');
-  }
-  if (physical >= 82 && age <= 30 && h % 3 === 0) {
-    pushUnique('ENGINE_STAMINA', 'Daya jelajah dan ketahanan fisik luar biasa.');
-  }
-  if (age >= 28 && overall >= 80 && h % 4 === 1) {
-    pushUnique('NATURAL_LEADER', 'Sosok panutan dan vokal mengarahkan rekan setim.');
-  }
-  if (yearsWithClub >= 4 || (age >= 29 && h % 6 === 2)) {
-    pushUnique('CLUB_LOYALIST', 'Memiliki ikatan emosional kuat bersama klub.');
-  }
-  if (age >= 30 && overall >= 76 && h % 3 === 2) {
-    pushUnique('SENIOR_MENTOR', 'Berpengalaman membimbing pemain muda di posisinya.');
-  }
-  if (age <= 22 && potential - overall >= 7 && h % 3 === 0) {
-    pushUnique('MODEL_PRO', 'Disiplin berlatih untuk memaksimalkan potensi karier.');
-  }
-  if (aggression >= 83 || (aggression >= 76 && h % 4 === 0)) {
-    pushUnique('HOT_HEADED', 'Gaya bermain keras yang sering memancing gesekan di lapangan.');
-  }
-  if (overall >= 83 && yearsWithClub <= 2 && h % 7 === 0) {
-    pushUnique('MERCENARY', 'Sangat selektif menuntut paket gaji tertinggi di negosiasi.');
-  }
-  if (age >= 29 && physical <= 65 && h % 5 === 0) {
-    pushUnique('INJURY_PRONE', 'Riwayat kelelahan otot saat jadwal padat.');
-  }
-  if (overall >= 82 && age <= 27 && h % 11 === 0) {
-    pushUnique('HIGH_EGO', 'Berharap selalu menjadi pilihan utama di starting XI.');
-  }
-  if (picked.length === 0 && h % 5 === 0) {
-    pushUnique('INCONSISTENT', 'Performanya kadang meledak atau sedikit turun antarpekan.');
-  }
-
-  const catalogPlayerId = pickCatalogPlayerTraitId({
-    id,
-    name,
-    primaryPosition: pos,
-    overall,
-    age,
+  const catalogIds = pickCatalogPlayerTraitIds({
+    id: params.id,
+    name: params.name,
+    primaryPosition: params.primaryPosition.toUpperCase(),
+    overall: params.overall,
+    age: params.age,
+    shooting: params.shooting,
+    physical: params.physical,
+    aggression: params.aggression,
+    yearsWithClub: params.yearsWithClub,
+    potential: params.potential,
   });
-  const catalogPlayerDef = MASTER_TRAIT_BY_ID[catalogPlayerId];
-  if (
-    catalogPlayerDef &&
-    !picked.some((t) => t.id === catalogPlayerDef.id || t.name === catalogPlayerDef.name)
-  ) {
-    picked.push({
-      id: catalogPlayerDef.id,
-      name: catalogPlayerDef.name,
-      polarity: inferMasterTraitPolarity(catalogPlayerDef),
-      description: `${catalogPlayerDef.description} ${catalogPlayerDef.logicalConsequence}`,
-      acquiredSeason: 1,
-      acquiredReason: catalogPlayerDef.canBeAcquiredTrigger,
-    });
-  }
 
+  const picked: DynamicTrait[] = [];
+  for (const tid of catalogIds) {
+    const built = buildDynamicTraitFromCatalog(tid, 1);
+    if (built && !picked.some((t) => t.id === built.id)) {
+      picked.push(built);
+    }
+  }
   return picked.slice(0, 2);
 }
 
@@ -546,24 +427,29 @@ export function evaluatePresidentDecisionApproval(params: {
     actionType === 'EXCEED_LUXURY_TAX' ||
     projectedPayrollAfter > RATIONALIZED_CAP_RULES.LUXURY_TAX_THRESHOLD
   ) {
-    if (traitIds.has('FISCAL_HAWK')) {
+    if (traitIds.has('FISCAL_HAWK') || traitIds.has('PRT_02') || traitIds.has('PRT_19')) {
       return {
         approved: false,
         boardConfidenceDelta: -3,
-        presidentMessage: `Presiden ${presidentName} (Akuntan Ketat) menolak transaksi ini karena total gaji melewati ambang pajak kemewahan €100,0 Juta.`,
+        presidentMessage: `Presiden ${presidentName} menolak transaksi ini karena total gaji melewati ambang pajak kemewahan €100,0 Juta.`,
       };
     }
-    if (traitIds.has('TROPHY_HUNTER')) {
+    if (traitIds.has('TROPHY_HUNTER') || traitIds.has('PRT_01') || traitIds.has('PRT_04')) {
       return {
         approved: true,
         boardConfidenceDelta: 2,
-        presidentMessage: `Presiden ${presidentName} (Pemburu Gelar Ambisius) menyetujui pengeluaran ekstra demi mengejar trofi musim ini.`,
+        presidentMessage: `Presiden ${presidentName} menyetujui pengeluaran ekstra demi menjaga ambisi dan daya tarik komersial klub.`,
       };
     }
   }
 
   if (actionType === 'SIGN_STAR_PLAYER' && playerOverall >= 84) {
-    if (traitIds.has('TROPHY_HUNTER')) {
+    if (
+      traitIds.has('TROPHY_HUNTER') ||
+      traitIds.has('PRT_01') ||
+      traitIds.has('PRT_04') ||
+      traitIds.has('PRT_20')
+    ) {
       return {
         approved: true,
         boardConfidenceDelta: 4,
@@ -573,7 +459,12 @@ export function evaluatePresidentDecisionApproval(params: {
   }
 
   if (actionType === 'SIGN_VETERAN_EXPENSIVE' && playerAge >= 31) {
-    if (traitIds.has('YOUTH_PATRON') || traitIds.has('FISCAL_HAWK')) {
+    if (
+      traitIds.has('YOUTH_PATRON') ||
+      traitIds.has('FISCAL_HAWK') ||
+      traitIds.has('PRT_02') ||
+      traitIds.has('PRT_03')
+    ) {
       return {
         approved: false,
         boardConfidenceDelta: -2,
@@ -583,14 +474,14 @@ export function evaluatePresidentDecisionApproval(params: {
   }
 
   if (actionType === 'SELL_KEY_PLAYER' && playerOverall >= 82) {
-    if (traitIds.has('TROPHY_HUNTER')) {
+    if (traitIds.has('TROPHY_HUNTER') || traitIds.has('PRT_01') || traitIds.has('PRT_15')) {
       return {
         approved: false,
         boardConfidenceDelta: -4,
         presidentMessage: `Presiden ${presidentName} memblokir penjualan pemain kunci (OVR ${playerOverall}) karena klub sedang berburu prestasi.`,
       };
     }
-    if (traitIds.has('FISCAL_HAWK')) {
+    if (traitIds.has('FISCAL_HAWK') || traitIds.has('PRT_02') || traitIds.has('PRT_19')) {
       return {
         approved: true,
         boardConfidenceDelta: 4,
@@ -600,11 +491,11 @@ export function evaluatePresidentDecisionApproval(params: {
   }
 
   if (actionType === 'PROMOTE_ACADEMY_U21') {
-    if (traitIds.has('YOUTH_PATRON')) {
+    if (traitIds.has('YOUTH_PATRON') || traitIds.has('PRT_03')) {
       return {
         approved: true,
         boardConfidenceDelta: 4,
-        presidentMessage: `Presiden ${presidentName} (Pembina Akademi) sangat mendukung promosi talenta muda ke tim utama.`,
+        presidentMessage: `Presiden ${presidentName} sangat mendukung promosi talenta muda ke tim utama.`,
       };
     }
   }
@@ -665,11 +556,19 @@ export function computeCoachTraitModifiers(params: {
     lateGameBoostMult += 0.04;
     if (mediaPressToneHint === 'STANDARD') mediaPressToneHint = 'CALM_SHIELD';
   }
+  if (ids.has('COT_07') || ids.has('COT_09')) {
+    lateGameBoostMult += 0.04;
+  }
+  if ((ids.has('COT_07') || ids.has('COT_13')) && mediaPressToneHint === 'STANDARD') {
+    mediaPressToneHint = 'CALM_SHIELD';
+  }
   if (ids.has('TEMPERAMENTAL')) {
     tacticalEffectivenessMult += 0.02;
     cardRiskMult += 0.22;
     mediaPressToneHint = 'VOLATILE_CONTROVERSY';
     postMatchBoardExtraDelta -= 1;
+  } else if (ids.has('COT_19')) {
+    mediaPressToneHint = 'VOLATILE_CONTROVERSY';
   }
   if (ids.has('YOUTH_DEVELOPER')) {
     youthGrowthMult += 0.30;
@@ -774,7 +673,7 @@ export function computePlayerTraitModifiers(params: {
   if (ids.has('MERCENARY')) {
     contractWillingnessBonus -= 10;
   }
-  if (ids.has('HIGH_EGO')) {
+  if (ids.has('HIGH_EGO') || ids.has('PLT_43')) {
     benchedMoralePenalty = -3;
   }
 
@@ -869,29 +768,39 @@ export function evaluateDynamicTraitEvolution(params: {
 
   if (
     presidentTrackingStats.consecutiveProfitableCompliantSeasons >= 2 &&
-    !hasPresTrait('FISCAL_HAWK')
+    !hasPresTrait('FISCAL_HAWK') &&
+    !hasPresTrait('PRT_02')
   ) {
-    const trait = {
-      ...PRESIDENT_TRAIT_CATALOG.FISCAL_HAWK,
-      acquiredSeason: seasonYear,
-      acquiredReason: 'Menjaga efisiensi anggaran dan arus kas sehat 2 musim beruntun.',
-    };
+    const trait =
+      buildDynamicTraitFromCatalog(
+        'PRT_02',
+        seasonYear,
+        'Menjaga efisiensi anggaran dan arus kas sehat 2 musim beruntun.'
+      ) ?? {
+        ...PRESIDENT_TRAIT_CATALOG.FISCAL_HAWK,
+        acquiredSeason: seasonYear,
+        acquiredReason: 'Menjaga efisiensi anggaran dan arus kas sehat 2 musim beruntun.',
+      };
     nextPresTraits.push(trait);
     evolutionEvents.push({
       entityKind: 'PRESIDENT',
       entityName: club.presidentName,
       changeType: 'GAINED',
       trait,
-      reasonText: trait.acquiredReason,
+      reasonText: trait.acquiredReason ?? trait.description,
     });
   }
 
   if (
     presidentTrackingStats.seasonsAboveBoardTarget >= 2 &&
-    hasPresTrait('IMPATIENT_OWNER')
+    (hasPresTrait('IMPATIENT_OWNER') || hasPresTrait('PRT_17'))
   ) {
-    const lost = nextPresTraits.find((t) => t.id === 'IMPATIENT_OWNER')!;
-    nextPresTraits = nextPresTraits.filter((t) => t.id !== 'IMPATIENT_OWNER');
+    const lost = nextPresTraits.find(
+      (t) => t.id === 'IMPATIENT_OWNER' || t.id === 'PRT_17'
+    )!;
+    nextPresTraits = nextPresTraits.filter(
+      (t) => t.id !== 'IMPATIENT_OWNER' && t.id !== 'PRT_17'
+    );
     evolutionEvents.push({
       entityKind: 'PRESIDENT',
       entityName: club.presidentName,
@@ -907,48 +816,64 @@ export function evaluateDynamicTraitEvolution(params: {
 
   if (
     coachTrackingStats.winsVsEliteClubs >= 3 &&
-    !hasCoachTrait('BIG_MATCH_TACTICIAN')
+    !hasCoachTrait('BIG_MATCH_TACTICIAN') &&
+    !hasCoachTrait('COT_12')
   ) {
-    const trait = {
-      ...COACH_TRAIT_CATALOG.BIG_MATCH_TACTICIAN,
-      acquiredSeason: seasonYear,
-      acquiredReason: 'Meraih 3 kemenangan taktis atas klub papan atas.',
-    };
+    const trait =
+      buildDynamicTraitFromCatalog(
+        'COT_12',
+        seasonYear,
+        'Meraih 3 kemenangan taktis atas klub papan atas.'
+      ) ?? {
+        ...COACH_TRAIT_CATALOG.BIG_MATCH_TACTICIAN,
+        acquiredSeason: seasonYear,
+        acquiredReason: 'Meraih 3 kemenangan taktis atas klub papan atas.',
+      };
     nextCoachTraits.push(trait);
     evolutionEvents.push({
       entityKind: 'COACH',
       entityName: club.coach?.name || 'Pelatih Kepala',
       changeType: 'GAINED',
       trait,
-      reasonText: trait.acquiredReason,
+      reasonText: trait.acquiredReason ?? trait.description,
     });
   }
 
   if (
     coachTrackingStats.aggressivePressResponsesCount >= 4 &&
-    !hasCoachTrait('TEMPERAMENTAL')
+    !hasCoachTrait('TEMPERAMENTAL') &&
+    !hasCoachTrait('COT_19')
   ) {
-    const trait = {
-      ...COACH_TRAIT_CATALOG.TEMPERAMENTAL,
-      acquiredSeason: seasonYear,
-      acquiredReason: 'Sering melontarkan pernyataan keras di hadapan media.',
-    };
+    const trait =
+      buildDynamicTraitFromCatalog(
+        'COT_19',
+        seasonYear,
+        'Sering melontarkan pernyataan keras di hadapan media.'
+      ) ?? {
+        ...COACH_TRAIT_CATALOG.TEMPERAMENTAL,
+        acquiredSeason: seasonYear,
+        acquiredReason: 'Sering melontarkan pernyataan keras di hadapan media.',
+      };
     nextCoachTraits.push(trait);
     evolutionEvents.push({
       entityKind: 'COACH',
       entityName: club.coach?.name || 'Pelatih Kepala',
       changeType: 'GAINED',
       trait,
-      reasonText: trait.acquiredReason,
+      reasonText: trait.acquiredReason ?? trait.description,
     });
   }
 
   if (
     coachTrackingStats.calmPressResponsesStreak >= 5 &&
-    hasCoachTrait('TEMPERAMENTAL')
+    (hasCoachTrait('TEMPERAMENTAL') || hasCoachTrait('COT_19'))
   ) {
-    const lost = nextCoachTraits.find((t) => t.id === 'TEMPERAMENTAL')!;
-    nextCoachTraits = nextCoachTraits.filter((t) => t.id !== 'TEMPERAMENTAL');
+    const lost = nextCoachTraits.find(
+      (t) => t.id === 'TEMPERAMENTAL' || t.id === 'COT_19'
+    )!;
+    nextCoachTraits = nextCoachTraits.filter(
+      (t) => t.id !== 'TEMPERAMENTAL' && t.id !== 'COT_19'
+    );
     evolutionEvents.push({
       entityKind: 'COACH',
       entityName: club.coach?.name || 'Pelatih Kepala',
@@ -971,99 +896,147 @@ export function evaluateDynamicTraitEvolution(params: {
     const hasTrait = (id: string) => currentList.some((t) => t.id === id);
     const stats = playerTrackingStats[player.id];
 
-    // Kemunculan Trait Baru
-    if (stats?.bigMatchGoals >= 3 && !hasTrait('BIG_GAME_PLAYER')) {
-      const trait = {
-        ...PLAYER_TRAIT_CATALOG.BIG_GAME_PLAYER,
-        acquiredSeason: seasonYear,
-        acquiredReason: 'Mencetak 3 gol krusial di pertandingan besar.',
-      };
+    // Kemunculan Trait Baru (menggunakan Katalog 100 PLT_*)
+    if (
+      stats?.bigMatchGoals >= 3 &&
+      !hasTrait('BIG_GAME_PLAYER') &&
+      !hasTrait('PLT_35')
+    ) {
+      const trait =
+        buildDynamicTraitFromCatalog(
+          'PLT_35',
+          seasonYear,
+          'Mencetak 3 gol krusial di pertandingan besar.'
+        ) ?? {
+          ...PLAYER_TRAIT_CATALOG.BIG_GAME_PLAYER,
+          acquiredSeason: seasonYear,
+          acquiredReason: 'Mencetak 3 gol krusial di pertandingan besar.',
+        };
       currentList.push(trait);
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
         changeType: 'GAINED',
         trait,
-        reasonText: trait.acquiredReason,
+        reasonText: trait.acquiredReason ?? trait.description,
       });
     }
 
     if (
       stats &&
       (stats.seasonRedCards >= 2 || stats.seasonYellowCards >= 6) &&
-      !hasTrait('HOT_HEADED')
+      !hasTrait('HOT_HEADED') &&
+      !hasTrait('PLT_41')
     ) {
-      const trait = {
-        ...PLAYER_TRAIT_CATALOG.HOT_HEADED,
-        acquiredSeason: seasonYear,
-        acquiredReason: 'Akumulasi pelanggaran keras dan kartu sepanjang musim.',
-      };
+      const trait =
+        buildDynamicTraitFromCatalog(
+          'PLT_41',
+          seasonYear,
+          'Akumulasi pelanggaran keras dan kartu sepanjang musim.'
+        ) ?? {
+          ...PLAYER_TRAIT_CATALOG.HOT_HEADED,
+          acquiredSeason: seasonYear,
+          acquiredReason: 'Akumulasi pelanggaran keras dan kartu sepanjang musim.',
+        };
       currentList.push(trait);
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
         changeType: 'GAINED',
         trait,
-        reasonText: trait.acquiredReason,
+        reasonText: trait.acquiredReason ?? trait.description,
       });
     }
 
-    if (stats && stats.seasonInjuries >= 3 && !hasTrait('INJURY_PRONE')) {
-      const trait = {
-        ...PLAYER_TRAIT_CATALOG.INJURY_PRONE,
-        acquiredSeason: seasonYear,
-        acquiredReason: 'Mengalami 3 cedera berbeda dalam satu musim.',
-      };
+    if (
+      stats &&
+      stats.seasonInjuries >= 3 &&
+      !hasTrait('INJURY_PRONE') &&
+      !hasTrait('PLT_42')
+    ) {
+      const trait =
+        buildDynamicTraitFromCatalog(
+          'PLT_42',
+          seasonYear,
+          'Mengalami 3 cedera berbeda dalam satu musim.'
+        ) ?? {
+          ...PLAYER_TRAIT_CATALOG.INJURY_PRONE,
+          acquiredSeason: seasonYear,
+          acquiredReason: 'Mengalami 3 cedera berbeda dalam satu musim.',
+        };
       currentList.push(trait);
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
         changeType: 'GAINED',
         trait,
-        reasonText: trait.acquiredReason,
+        reasonText: trait.acquiredReason ?? trait.description,
       });
     }
 
-    if (player.contract.yearsWithClub >= 4 && !hasTrait('CLUB_LOYALIST')) {
-      const trait = {
-        ...PLAYER_TRAIT_CATALOG.CLUB_LOYALIST,
-        acquiredSeason: seasonYear,
-        acquiredReason: 'Mengabdi selama 4 musim penuh bersama klub.',
-      };
+    if (
+      player.contract.yearsWithClub >= 4 &&
+      !hasTrait('CLUB_LOYALIST') &&
+      !hasTrait('PLT_40')
+    ) {
+      const trait =
+        buildDynamicTraitFromCatalog(
+          'PLT_40',
+          seasonYear,
+          'Mengabdi selama 4 musim penuh bersama klub.'
+        ) ?? {
+          ...PLAYER_TRAIT_CATALOG.CLUB_LOYALIST,
+          acquiredSeason: seasonYear,
+          acquiredReason: 'Mengabdi selama 4 musim penuh bersama klub.',
+        };
       currentList.push(trait);
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
         changeType: 'GAINED',
         trait,
-        reasonText: trait.acquiredReason,
+        reasonText: trait.acquiredReason ?? trait.description,
       });
     }
 
     if (
       player.age >= 30 &&
       (player.seasonStats?.appearances ?? 0) >= 15 &&
-      !hasTrait('SENIOR_MENTOR')
+      !hasTrait('SENIOR_MENTOR') &&
+      !hasTrait('PLT_37')
     ) {
-      const trait = {
-        ...PLAYER_TRAIT_CATALOG.SENIOR_MENTOR,
-        acquiredSeason: seasonYear,
-        acquiredReason: 'Menjadi panutan berpengalaman bagi pemain muda di ruang ganti.',
-      };
+      const trait =
+        buildDynamicTraitFromCatalog(
+          'PLT_37',
+          seasonYear,
+          'Menjadi panutan berpengalaman bagi pemain muda di ruang ganti.'
+        ) ?? {
+          ...PLAYER_TRAIT_CATALOG.SENIOR_MENTOR,
+          acquiredSeason: seasonYear,
+          acquiredReason: 'Menjadi panutan berpengalaman bagi pemain muda di ruang ganti.',
+        };
       currentList.push(trait);
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
         changeType: 'GAINED',
         trait,
-        reasonText: trait.acquiredReason,
+        reasonText: trait.acquiredReason ?? trait.description,
       });
     }
 
     // Hilangnya Trait Lama karena Perubahan Perilaku / Kondisi
-    if (stats && stats.cleanCardStreakMatches >= 15 && hasTrait('HOT_HEADED')) {
-      const lost = currentList.find((t) => t.id === 'HOT_HEADED')!;
-      currentList = currentList.filter((t) => t.id !== 'HOT_HEADED');
+    if (
+      stats &&
+      stats.cleanCardStreakMatches >= 15 &&
+      (hasTrait('HOT_HEADED') || hasTrait('PLT_41'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'HOT_HEADED' || t.id === 'PLT_41'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'HOT_HEADED' && t.id !== 'PLT_41'
+      );
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
@@ -1073,9 +1046,17 @@ export function evaluateDynamicTraitEvolution(params: {
       });
     }
 
-    if (stats && stats.injuryFreeStreakMatches >= 20 && hasTrait('INJURY_PRONE')) {
-      const lost = currentList.find((t) => t.id === 'INJURY_PRONE')!;
-      currentList = currentList.filter((t) => t.id !== 'INJURY_PRONE');
+    if (
+      stats &&
+      stats.injuryFreeStreakMatches >= 20 &&
+      (hasTrait('INJURY_PRONE') || hasTrait('PLT_42'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'INJURY_PRONE' || t.id === 'PLT_42'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'INJURY_PRONE' && t.id !== 'PLT_42'
+      );
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,
@@ -1088,10 +1069,14 @@ export function evaluateDynamicTraitEvolution(params: {
     if (
       stats &&
       stats.consecutiveStartsWithHighMorale >= 10 &&
-      hasTrait('HIGH_EGO')
+      (hasTrait('HIGH_EGO') || hasTrait('PLT_43'))
     ) {
-      const lost = currentList.find((t) => t.id === 'HIGH_EGO')!;
-      currentList = currentList.filter((t) => t.id !== 'HIGH_EGO');
+      const lost = currentList.find(
+        (t) => t.id === 'HIGH_EGO' || t.id === 'PLT_43'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'HIGH_EGO' && t.id !== 'PLT_43'
+      );
       evolutionEvents.push({
         entityKind: 'PLAYER',
         entityName: player.name,

@@ -6,8 +6,11 @@ import {
   BookOpen,
   Building2,
   Calendar,
+  CheckCircle2,
   Compass,
   Flame,
+  Info,
+  MessageSquareWarning,
   Newspaper,
   Smile,
   Swords,
@@ -18,13 +21,26 @@ import {
 } from 'lucide-react';
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
 import type { ClubState, WeeklyLeagueMediaDigest } from '../engine/seasonEngine';
-import type { TraitEvolutionEvent } from '../engine/dynamicTraitsAndSalaryEngine';
+import type {
+  DynamicTrait,
+  TraitEvolutionEvent,
+} from '../engine/dynamicTraitsAndSalaryEngine';
+import {
+  deriveSupporterTraitsForClub,
+  inferMasterTraitPolarity,
+} from '../data/masterTraits100Catalog';
 import {
   TRAINING_CAMP_CATALOG,
   getCalendarWeekInfo,
   type SeasonCalendarState,
   type TrainingCampLocationId,
 } from '../engine/footballCalendarEngine';
+import { CONDITIONAL_EVENT_CATEGORY_LABEL } from '../data/conditionalEvents100Engine';
+import {
+  NEWS_TOPIC_CATEGORY_LABEL,
+  type PublishedMediaNewsItem,
+} from '../data/mediaNews100Catalog';
+import type { WeeklyConditionalEventState } from '../types/game';
 import { ClubBadge } from './ClubBadge';
 import { TraitBadgeList } from './TraitBadgeList';
 
@@ -43,8 +59,10 @@ interface HomeDashboardTabProps {
   } | null;
   atmosphere: ClubAtmosphereState;
   latestDigest?: WeeklyLeagueMediaDigest | null;
+  publishedMediaNews?: PublishedMediaNewsItem[];
   traitEvolutionEvents?: TraitEvolutionEvent[];
   calendarState?: SeasonCalendarState;
+  conditionalEventState?: WeeklyConditionalEventState;
   avgStamina?: number;
   treasuryCash?: number;
   rosterQuotaLabel?: string;
@@ -54,6 +72,8 @@ interface HomeDashboardTabProps {
     durationWeeks: number
   ) => void;
   onAdvanceCalendarWeek?: () => void;
+  onResolveConditionalChoice?: (optionId: 'A' | 'B' | 'C') => void;
+  onDismissConditionalOutcome?: () => void;
   onGoToMatchPrep: () => void;
   onEnterOffseason: () => void;
   onOpenBeginnerGuide?: () => void;
@@ -76,14 +96,18 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
   nextMatch,
   atmosphere,
   latestDigest,
+  publishedMediaNews = [],
   traitEvolutionEvents,
   calendarState,
+  conditionalEventState,
   avgStamina,
   treasuryCash,
   rosterQuotaLabel,
   activeHighlightId = null,
   onConfigureCamp,
   onAdvanceCalendarWeek,
+  onResolveConditionalChoice,
+  onDismissConditionalOutcome,
   onGoToMatchPrep,
   onEnterOffseason,
   onOpenBeginnerGuide,
@@ -94,6 +118,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
     useState<TrainingCampLocationId>('HIGH_ALTITUDE_MOUNTAIN');
   const [campDuration, setCampDuration] = useState<number>(2);
   const [isCampPickerOpen, setIsCampPickerOpen] = useState<boolean>(false);
+  const [showAllMediaNews, setShowAllMediaNews] = useState<boolean>(false);
 
   useEffect(() => {
     if (activeHighlightId === 'home-primary-action-card') {
@@ -108,7 +133,10 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
     ? Math.max(1, Math.min(3, 34 - calendarState.currentWeekOfYear))
     : 3;
 
-  const mediaArticles = latestDigest?.newsArticles ?? [];
+  const publishedNewsIds = new Set(publishedMediaNews.map((a) => a.id));
+  const mediaArticles = (latestDigest?.newsArticles ?? []).filter(
+    (a) => !publishedNewsIds.has(a.id)
+  );
   const fallbackHeadline = isSeasonFinished
     ? `Musim ${season} telah berakhir. Saatnya evaluasi akhir musim dan susun skuad baru.`
     : calendarInfo && !calendarInfo.hasLeagueMatch
@@ -129,18 +157,27 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
           ] as const
         ).map((tab) => {
           const active = homeSubTab === tab.id;
+          const hasPendingChoice =
+            tab.id === 'AGENDA' &&
+            Boolean(conditionalEventState?.activeChoiceEvent);
           return (
             <button
               key={tab.id}
               type="button"
               onClick={() => setHomeSubTab(tab.id)}
-              className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+              className={`relative min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                 active
                   ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                   : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
               }`}
             >
-              {tab.label}
+              <span>{tab.label}</span>
+              {hasPendingChoice && (
+                <span
+                  aria-label="Keputusan menunggu"
+                  className="ml-1 inline-block h-2 w-2 rounded-full bg-amber-300 align-middle"
+                />
+              )}
             </button>
           );
         })}
@@ -405,6 +442,127 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
             ) : null}
           </section>
 
+          {/* PERISTIWA & KEPUTUSAN MANAJER (EVENT PILIHAN) */}
+          {conditionalEventState?.activeChoiceEvent &&
+            onResolveConditionalChoice && (
+              <section className="space-y-3 rounded-2xl border border-amber-500/45 bg-slate-900/95 p-3.5 shadow-md">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                    <MessageSquareWarning className="h-3.5 w-3.5 shrink-0" />
+                    <span>Keputusan Manajer</span>
+                  </div>
+                  <span className="rounded-md border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+                    {CONDITIONAL_EVENT_CATEGORY_LABEL[
+                      conditionalEventState.activeChoiceEvent.category
+                    ] ?? 'Agenda Klub'}
+                  </span>
+                </div>
+
+                <div>
+                  <h3 className="font-display text-sm font-extrabold leading-snug text-white">
+                    {conditionalEventState.activeChoiceEvent.title}
+                  </h3>
+                  <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                    {
+                      conditionalEventState.activeChoiceEvent
+                        .renderedDescription
+                    }
+                  </p>
+                </div>
+
+                <div className="space-y-2">
+                  {(
+                    conditionalEventState.activeChoiceEvent.options ?? []
+                  ).map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => onResolveConditionalChoice(opt.id)}
+                      className="flex min-h-[48px] w-full items-start gap-2.5 rounded-xl border border-slate-700 bg-slate-950/80 px-3 py-3 text-left text-xs font-semibold leading-snug text-slate-100 transition-all hover:border-amber-400/70 hover:bg-slate-800 active:scale-[0.99]"
+                    >
+                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-amber-500/40 bg-amber-500/15 font-mono text-[10px] font-extrabold text-amber-300">
+                        {opt.id}
+                      </span>
+                      <span className="min-w-0 flex-1 break-words">
+                        {opt.label}
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+          {/* NARASI HASIL KEPUTUSAN MANAJER */}
+          {!conditionalEventState?.activeChoiceEvent &&
+            conditionalEventState?.resolvedChoiceOutcome && (
+              <section className="space-y-2 rounded-2xl border border-emerald-500/40 bg-emerald-950/25 p-3.5">
+                <div className="flex items-start justify-between gap-2">
+                  <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                    <CheckCircle2 className="h-3.5 w-3.5 shrink-0" />
+                    <span>Keputusan Diterapkan</span>
+                  </div>
+                  {onDismissConditionalOutcome && (
+                    <button
+                      type="button"
+                      onClick={onDismissConditionalOutcome}
+                      className="min-h-[32px] rounded-lg border border-emerald-500/35 bg-slate-900/80 px-2.5 text-[10px] font-bold text-emerald-200 hover:bg-slate-800"
+                    >
+                      Tutup
+                    </button>
+                  )}
+                </div>
+                <h3 className="font-display text-xs font-extrabold text-white sm:text-sm">
+                  {conditionalEventState.resolvedChoiceOutcome.title}
+                </h3>
+                <p className="text-[11px] font-semibold text-emerald-200/90">
+                  Pilihan: {conditionalEventState.resolvedChoiceOutcome.chosenLabel}
+                </p>
+                <p className="text-xs leading-relaxed text-slate-200">
+                  {conditionalEventState.resolvedChoiceOutcome.outcomeSummary}
+                </p>
+              </section>
+            )}
+
+          {/* EVENT INFORMASI OTOMATIS PEKAN INI (MAKS 2 KARTU RINGKAS) */}
+          {conditionalEventState &&
+            conditionalEventState.activeInfoEvents.length > 0 && (
+              <section className="space-y-2">
+                <div className="flex items-center gap-1.5 px-1 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                  <Info className="h-3.5 w-3.5 shrink-0" />
+                  <span>Laporan Otomatis Pekan Ini</span>
+                </div>
+                <div className="space-y-2">
+                  {conditionalEventState.activeInfoEvents
+                    .slice(0, 2)
+                    .map((infoEv) => (
+                      <article
+                        key={infoEv.eventId}
+                        className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <h4 className="font-display text-xs font-extrabold leading-snug text-white sm:text-sm">
+                            {infoEv.title}
+                          </h4>
+                          <span className="rounded-md border border-sky-500/30 bg-sky-500/10 px-2 py-0.5 text-[10px] font-bold text-sky-200">
+                            {CONDITIONAL_EVENT_CATEGORY_LABEL[
+                              infoEv.category
+                            ] ?? 'Info Klub'}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                          {infoEv.renderedDescription}
+                        </p>
+                        {infoEv.autoOutcomeSummary && (
+                          <div className="mt-2 rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[11px] font-semibold leading-relaxed text-emerald-200">
+                            {infoEv.autoOutcomeSummary}
+                          </div>
+                        )}
+                      </article>
+                    ))}
+                </div>
+              </section>
+            )}
+
           {(onOpenBeginnerGuide || onStartInteractiveTutorial) && (
             <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
               {onOpenBeginnerGuide && (
@@ -535,6 +693,35 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
             </section>
           )}
 
+          {(() => {
+            const supporterTraits: DynamicTrait[] = deriveSupporterTraitsForClub({
+              id: gamerClub.id,
+              name: gamerClub.name,
+              supporterFanaticism: gamerClub.supporterFanaticism,
+              marketTier: gamerClub.marketTier,
+            }).map((def) => ({
+              id: def.id,
+              name: def.name,
+              polarity: inferMasterTraitPolarity(def),
+              description: def.description,
+              acquiredReason: def.canBeAcquiredTrigger,
+            }));
+            if (supporterTraits.length === 0) return null;
+            return (
+              <section className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                    Karakter Suporter Klub
+                  </span>
+                  <span className="truncate text-xs font-bold text-white">
+                    {gamerClub.stadiumName || 'Basis Suporter'}
+                  </span>
+                </div>
+                <TraitBadgeList traits={supporterTraits} variant="compact" />
+              </section>
+            );
+          })()}
+
           {atmosphere.lastCoachTipNote && (
             <section className="rounded-2xl border border-emerald-500/30 bg-emerald-950/20 p-3.5 text-xs leading-relaxed text-emerald-100">
               <div className="mb-1 text-[10px] font-extrabold uppercase tracking-wide text-emerald-300">
@@ -605,7 +792,64 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
             </section>
           )}
 
-          {mediaArticles.length === 0 ? (
+          {publishedMediaNews.length > 0 && (
+            <section className="space-y-2">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                  <Newspaper className="h-3.5 w-3.5 shrink-0" />
+                  <span>Sorotan Media &amp; Dampak Klub</span>
+                </span>
+                <span className="font-mono text-[10px] text-slate-400">
+                  {publishedMediaNews.length} Berita
+                </span>
+              </div>
+              {(showAllMediaNews
+                ? publishedMediaNews.slice(0, 40)
+                : publishedMediaNews.slice(0, 10)
+              ).map((art) => (
+                <article
+                  key={art.id}
+                  className="space-y-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                    <span className="rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold uppercase tracking-wide text-amber-200">
+                      {art.outletLabel}
+                    </span>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="rounded bg-slate-800 px-1.5 py-0.5 font-semibold text-slate-300">
+                        {NEWS_TOPIC_CATEGORY_LABEL[art.category] ?? 'Berita Klub'}
+                      </span>
+                      <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-mono text-slate-400">
+                        Mgg {art.week}
+                      </span>
+                    </div>
+                  </div>
+                  <h3 className="font-display text-xs font-extrabold leading-snug text-white break-words sm:text-sm">
+                    {art.headline}
+                  </h3>
+                  <p className="text-[11px] leading-relaxed text-slate-300 break-words">
+                    {art.body}
+                  </p>
+                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[11px] font-semibold leading-snug text-emerald-200 break-words">
+                    {art.consequenceNote}
+                  </div>
+                </article>
+              ))}
+              {publishedMediaNews.length > 10 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllMediaNews((v) => !v)}
+                  className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:border-amber-400/50 hover:text-amber-200"
+                >
+                  {showAllMediaNews
+                    ? 'Tampilkan 10 Berita Terbaru'
+                    : `Lihat Semua Arsip Berita (${Math.min(40, publishedMediaNews.length)})`}
+                </button>
+              )}
+            </section>
+          )}
+
+          {mediaArticles.length === 0 && publishedMediaNews.length === 0 ? (
             <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4">
               <div className="mb-1 flex items-center gap-1.5 text-[10px] font-bold uppercase tracking-wide text-amber-300">
                 <Newspaper className="h-3.5 w-3.5" />
@@ -642,6 +886,38 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
               </article>
             ))
           )}
+
+          {conditionalEventState &&
+            conditionalEventState.recentEventHistory.length > 0 && (
+              <section className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5">
+                <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                  <Info className="h-3.5 w-3.5 shrink-0" />
+                  <span>Riwayat Peristiwa Klub</span>
+                </div>
+                <div className="space-y-2">
+                  {conditionalEventState.recentEventHistory
+                    .slice(0, 8)
+                    .map((item, idx) => (
+                      <div
+                        key={`${item.eventId}-${item.seasonYear}-${item.calendarWeek}-${idx}`}
+                        className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5"
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <span className="text-xs font-extrabold text-white">
+                            {item.title}
+                          </span>
+                          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-300">
+                            {item.kind === 'CHOICE' ? 'Keputusan' : 'Otomatis'} • Mgg {item.calendarWeek}
+                          </span>
+                        </div>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
+                          {item.summary}
+                        </p>
+                      </div>
+                    ))}
+                </div>
+              </section>
+            )}
         </div>
       )}
     </div>
