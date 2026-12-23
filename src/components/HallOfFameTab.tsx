@@ -493,6 +493,52 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                   </div>
                 </div>
               </div>
+
+              {activeArchive.awards.ballonDorTop5 &&
+                activeArchive.awards.ballonDorTop5.length > 0 && (
+                  <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 sm:p-5 space-y-3">
+                    <div className="flex items-center justify-between">
+                      <h3 className="font-display text-sm font-bold text-amber-300">
+                        5 Besar Ballon d&apos;Or Musim {activeArchive.season}
+                      </h3>
+                      <span className="text-[11px] text-slate-400">
+                        Skor Performa Terpadu
+                      </span>
+                    </div>
+                    <div className="divide-y divide-slate-800/70">
+                      {activeArchive.awards.ballonDorTop5.map((cand, idx) => (
+                        <div
+                          key={`${cand.playerId}-${idx}`}
+                          className="flex items-center justify-between gap-2 py-2 text-xs"
+                        >
+                          <div className="flex min-w-0 items-center gap-2.5">
+                            <span
+                              className={`w-6 shrink-0 font-mono font-extrabold ${
+                                idx === 0 ? 'text-amber-300' : 'text-slate-400'
+                              }`}
+                            >
+                              #{idx + 1}
+                            </span>
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-slate-100">
+                                {cand.playerName}{' '}
+                                <span className="text-[10px] font-normal text-slate-400">
+                                  ({cand.primaryPos})
+                                </span>
+                              </div>
+                              <div className="truncate text-[10px] text-slate-400">
+                                {cand.clubName} · {cand.statLine}
+                              </div>
+                            </div>
+                          </div>
+                          <span className="shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                            {cand.indexScore}
+                          </span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
             </>
           )}
         </div>
@@ -670,7 +716,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                 </div>
                 {milestones.length === 0 ? (
                   <p className="text-xs text-slate-500">
-                    Belum ada hat-trick, performa rating 9.6+, atau kemenangan selisih 4+ gol yang tercatat.
+                    Belum ada penghargaan akhir musim, hat-trick, performa rating 9.6+, atau kemenangan selisih 4+ gol yang tercatat.
                   </p>
                 ) : (
                   <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">

@@ -36,7 +36,10 @@ import {
   type TraitEvolutionEvent,
 } from './dynamicTraitsAndSalaryEngine';
 import { aggregateCatalogEffectsForIds } from '../data/masterTraits100Catalog';
-import type { ClubSeasonTraitTracking } from './seasonEngine';
+import type {
+  ClubSeasonTraitTracking,
+  SeasonAwardsResult,
+} from './seasonEngine';
 import {
   computePlayerRetirementProbability,
   evolveReservePlayerProportional,
@@ -59,6 +62,7 @@ export interface SeasonAwardsSummary {
   rookieOfTheYear: { playerName: string; clubName: string; avgRating: number };
   goldenBoot: { playerName: string; clubName: string; goals: number };
   goldenGlove: { playerName: string; clubName: string; cleanSheets: number };
+  fullAwards?: SeasonAwardsResult;
 }
 
 export interface PlayerProgressionReportItem {
@@ -165,60 +169,119 @@ export function startOffseasonSettlement(params: {
   completedSeasonYear: number;
   clubsOrderedByFinalStandings: ClubEntity[]; // Indeks 0 = Juara (Rank 1) ... Indeks 19 = Rank 20
   userClubId: string;
+  canonicalAwards?: SeasonAwardsResult;
 }): {
   updatedClubs: ClubEntity[];
   wizardState: OffseasonWizardState;
 } {
-  const { completedSeasonYear, clubsOrderedByFinalStandings, userClubId } =
-    params;
+  const {
+    completedSeasonYear,
+    clubsOrderedByFinalStandings,
+    userClubId,
+    canonicalAwards,
+  } = params;
   const nextSeasonYear = completedSeasonYear + 1;
 
-  // A. Hitung Penghargaan Akhir Musim dari Statistik Seluruh Pemain Liga
+  // A. Hitung Penghargaan Akhir Musim (utamakan canonicalAwards agar 100% sinkron dengan Hall of Fame)
   let bestPlayer = { playerName: '-', clubName: '-', avgRating: 0, score: -1 };
   let bestRookie = { playerName: '-', clubName: '-', avgRating: 0, score: -1 };
-  let topScorer = { playerName: '-', clubName: '-', goals: -1 };
-  let topKeeper = { playerName: '-', clubName: '-', cleanSheets: -1 };
+  let topScorer = { playerName: '-', clubName: '-', goals: -1, per90: -1 };
+  let topKeeper = { playerName: '-', clubName: '-', cleanSheets: -1, apps: -1 };
 
-  clubsOrderedByFinalStandings.forEach((club, rankIdx) => {
-    const rankBonus = (20 - rankIdx) * 0.04;
-    for (const p of club.roster) {
-      const apps = p.seasonStats?.appearances ?? 0;
-      const rating = p.seasonStats?.averageRating ?? 6.5;
-      const goals = p.seasonStats?.goals ?? 0;
-      const cs = p.seasonStats?.cleanSheets ?? 0;
-
-      if (apps >= 15) {
-        const mvpScore = rating + rankBonus + goals * 0.02;
-        if (mvpScore > bestPlayer.score) {
-          bestPlayer = {
-            playerName: p.name,
-            clubName: club.name,
-            avgRating: round2(rating),
-            score: mvpScore,
-          };
-        }
-        if (p.age <= 21 && mvpScore > bestRookie.score) {
-          bestRookie = {
-            playerName: p.name,
-            clubName: club.name,
-            avgRating: round2(rating),
-            score: mvpScore,
-          };
+  if (canonicalAwards) {
+    const findAvgRatingFromEntity = (playerId: string): number => {
+      for (const c of clubsOrderedByFinalStandings) {
+        const p = c.roster.find((r) => r.id === playerId);
+        if (p && (p.seasonStats?.appearances ?? 0) > 0) {
+          return round2(p.seasonStats?.averageRating ?? 6.5);
         }
       }
+      return 0;
+    };
+    bestPlayer = {
+      playerName: canonicalAwards.ballonDor.playerName,
+      clubName: canonicalAwards.ballonDor.clubName,
+      avgRating: findAvgRatingFromEntity(canonicalAwards.ballonDor.playerId),
+      score: Number(canonicalAwards.ballonDor.metricValue) || 0,
+    };
+    bestRookie = {
+      playerName: canonicalAwards.youngPlayerOfSeason.playerName,
+      clubName: canonicalAwards.youngPlayerOfSeason.clubName,
+      avgRating: findAvgRatingFromEntity(
+        canonicalAwards.youngPlayerOfSeason.playerId
+      ),
+      score: Number(canonicalAwards.youngPlayerOfSeason.metricValue) || 0,
+    };
+    topScorer = {
+      playerName: canonicalAwards.goldenBoot.playerName,
+      clubName: canonicalAwards.goldenBoot.clubName,
+      goals: Number(canonicalAwards.goldenBoot.metricValue) || 0,
+      per90: 0,
+    };
+    topKeeper = {
+      playerName: canonicalAwards.goldenGlove.playerName,
+      clubName: canonicalAwards.goldenGlove.clubName,
+      cleanSheets: Number(canonicalAwards.goldenGlove.metricValue) || 0,
+      apps: canonicalAwards.goldenGlove.appearances ?? 0,
+    };
+  } else {
+    clubsOrderedByFinalStandings.forEach((club, rankIdx) => {
+      const rankBonus = (20 - rankIdx) * 0.04;
+      for (const p of club.roster) {
+        const apps = p.seasonStats?.appearances ?? 0;
+        const rating = apps > 0 ? p.seasonStats?.averageRating ?? 6.0 : 0;
+        const goals = p.seasonStats?.goals ?? 0;
+        const cs = p.seasonStats?.cleanSheets ?? 0;
+        const mins = Math.max(apps * 80, 1);
 
-      if (goals > topScorer.goals) {
-        topScorer = { playerName: p.name, clubName: club.name, goals };
+        if (apps >= 15) {
+          const mvpScore = rating + rankBonus + goals * 0.02;
+          if (mvpScore > bestPlayer.score) {
+            bestPlayer = {
+              playerName: p.name,
+              clubName: club.name,
+              avgRating: round2(rating),
+              score: mvpScore,
+            };
+          }
+          if (p.age <= 21 && mvpScore > bestRookie.score) {
+            bestRookie = {
+              playerName: p.name,
+              clubName: club.name,
+              avgRating: round2(rating),
+              score: mvpScore,
+            };
+          }
+        }
+
+        const per90 = (goals * 90) / mins;
+        if (
+          goals > topScorer.goals ||
+          (goals === topScorer.goals && apps >= 15 && per90 > topScorer.per90)
+        ) {
+          topScorer = {
+            playerName: p.name,
+            clubName: club.name,
+            goals,
+            per90,
+          };
+        }
+        if (
+          p.primaryPosition === 'GK' &&
+          apps >= 10 &&
+          (cs > topKeeper.cleanSheets ||
+            (cs === topKeeper.cleanSheets && apps > topKeeper.apps))
+        ) {
+          topKeeper = {
+            playerName: p.name,
+            clubName: club.name,
+            cleanSheets: cs,
+            apps,
+          };
+        }
       }
-      if (p.primaryPosition === 'GK' && cs > topKeeper.cleanSheets) {
-        topKeeper = {
-          playerName: p.name,
-          clubName: club.name,
-          cleanSheets: cs,
-        };
-      }
-    }
-  });
+    });
+  }
 
   // B. Penyelesaian Keuangan Seluruh 20 Klub (TV Prize + Pembagian Luxury Tax Pool)
   const capSnapshots = clubsOrderedByFinalStandings.map((club, idx) => {
@@ -365,8 +428,14 @@ export function startOffseasonSettlement(params: {
       currentStep: 'FINANCE_AND_AWARDS',
       awardsSummary: {
         seasonYear: completedSeasonYear,
-        championClubId: champion?.id ?? userClubId,
-        championClubName: champion?.name ?? '-',
+        championClubId:
+          canonicalAwards?.clubAwards.champion.clubId ||
+          champion?.id ||
+          userClubId,
+        championClubName:
+          canonicalAwards?.clubAwards.champion.clubName ||
+          champion?.name ||
+          '-',
         playerOfTheSeason: {
           playerName: bestPlayer.playerName,
           clubName: bestPlayer.clubName,
@@ -387,6 +456,7 @@ export function startOffseasonSettlement(params: {
           clubName: topKeeper.clubName,
           cleanSheets: Math.max(0, topKeeper.cleanSheets),
         },
+        fullAwards: canonicalAwards,
       },
       userFinancialSummary: userSummary,
       userProgressionLogs: [],

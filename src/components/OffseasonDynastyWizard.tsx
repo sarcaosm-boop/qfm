@@ -210,53 +210,137 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                   Penghargaan Musim {wizardState.completedSeasonYear}
                 </h2>
               </div>
-              <dl className="mt-3 space-y-2.5 text-xs">
+              <dl className="mt-3 space-y-2 text-xs">
                 <div className="flex items-center justify-between gap-2 rounded-xl border border-amber-500/25 bg-amber-950/20 px-3 py-2">
                   <dt className="font-semibold text-amber-200">Juara Liga</dt>
                   <dd className="text-right font-bold text-white">
                     {wizardState.awardsSummary.championClubName}
                   </dd>
                 </div>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
-                  <dt className="text-slate-400">Pemain Terbaik</dt>
-                  <dd className="text-right font-semibold text-white">
-                    {wizardState.awardsSummary.playerOfTheSeason.playerName}{' '}
-                    <span className="text-slate-400">
-                      ({wizardState.awardsSummary.playerOfTheSeason.clubName} •{' '}
-                      {wizardState.awardsSummary.playerOfTheSeason.avgRating.toFixed(
-                        2
-                      )}
-                      )
-                    </span>
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
-                  <dt className="text-slate-400">Rookie Terbaik</dt>
-                  <dd className="text-right font-semibold text-white">
-                    {wizardState.awardsSummary.rookieOfTheYear.playerName}{' '}
-                    <span className="text-slate-400">
-                      ({wizardState.awardsSummary.rookieOfTheYear.clubName})
-                    </span>
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
-                  <dt className="text-slate-400">Sepatu Emas</dt>
-                  <dd className="text-right font-semibold text-white">
-                    {wizardState.awardsSummary.goldenBoot.playerName}{' '}
-                    <span className="text-emerald-300">
-                      ({wizardState.awardsSummary.goldenBoot.goals} gol)
-                    </span>
-                  </dd>
-                </div>
-                <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
-                  <dt className="text-slate-400">Sarung Tangan Emas</dt>
-                  <dd className="text-right font-semibold text-white">
-                    {wizardState.awardsSummary.goldenGlove.playerName}{' '}
-                    <span className="text-sky-300">
-                      ({wizardState.awardsSummary.goldenGlove.cleanSheets} nirbobol)
-                    </span>
-                  </dd>
-                </div>
+                {wizardState.awardsSummary.fullAwards ? (
+                  <>
+                    {[
+                      {
+                        label: "Ballon d'Or",
+                        award: wizardState.awardsSummary.fullAwards.ballonDor,
+                        valCls: 'text-amber-300',
+                      },
+                      {
+                        label: 'Sepatu Emas',
+                        award: wizardState.awardsSummary.fullAwards.goldenBoot,
+                        valCls: 'text-emerald-300',
+                      },
+                      {
+                        label: 'Playmaker Terbaik',
+                        award: wizardState.awardsSummary.fullAwards.playmaker,
+                        valCls: 'text-sky-300',
+                      },
+                      {
+                        label: 'Sarung Tangan Emas',
+                        award: wizardState.awardsSummary.fullAwards.goldenGlove,
+                        valCls: 'text-teal-300',
+                      },
+                      {
+                        label: 'Bek Terbaik',
+                        award:
+                          wizardState.awardsSummary.fullAwards.defenderOfSeason,
+                        valCls: 'text-indigo-300',
+                      },
+                      {
+                        label: 'Gelandang Terbaik',
+                        award:
+                          wizardState.awardsSummary.fullAwards
+                            .midfielderOfSeason,
+                        valCls: 'text-violet-300',
+                      },
+                      {
+                        label: 'Pemain Muda Terbaik',
+                        award:
+                          wizardState.awardsSummary.fullAwards
+                            .youngPlayerOfSeason,
+                        valCls: 'text-lime-300',
+                      },
+                    ].map(({ label, award, valCls }) => (
+                      <div
+                        key={label}
+                        className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2"
+                      >
+                        <dt className="text-slate-400">{label}</dt>
+                        <dd className="text-right font-semibold text-white">
+                          {award.playerName}{' '}
+                          <span className="text-slate-400">
+                            ({award.clubName})
+                          </span>{' '}
+                          <span className={`font-mono ${valCls}`}>
+                            · {award.metricValue} {award.metricLabel}
+                          </span>
+                        </dd>
+                      </div>
+                    ))}
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <dt className="text-slate-400">Pelatih Terbaik</dt>
+                      <dd className="text-right font-semibold text-white">
+                        {
+                          wizardState.awardsSummary.fullAwards.managerOfSeason
+                            .coachName
+                        }{' '}
+                        <span className="text-rose-300">
+                          (
+                          {
+                            wizardState.awardsSummary.fullAwards.managerOfSeason
+                              .clubName
+                          }
+                          )
+                        </span>
+                      </dd>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <dt className="text-slate-400">Pemain Terbaik</dt>
+                      <dd className="text-right font-semibold text-white">
+                        {wizardState.awardsSummary.playerOfTheSeason.playerName}{' '}
+                        <span className="text-slate-400">
+                          ({wizardState.awardsSummary.playerOfTheSeason.clubName}{' '}
+                          •{' '}
+                          {wizardState.awardsSummary.playerOfTheSeason.avgRating.toFixed(
+                            2
+                          )}
+                          )
+                        </span>
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <dt className="text-slate-400">Rookie Terbaik</dt>
+                      <dd className="text-right font-semibold text-white">
+                        {wizardState.awardsSummary.rookieOfTheYear.playerName}{' '}
+                        <span className="text-slate-400">
+                          ({wizardState.awardsSummary.rookieOfTheYear.clubName})
+                        </span>
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <dt className="text-slate-400">Sepatu Emas</dt>
+                      <dd className="text-right font-semibold text-white">
+                        {wizardState.awardsSummary.goldenBoot.playerName}{' '}
+                        <span className="text-emerald-300">
+                          ({wizardState.awardsSummary.goldenBoot.goals} gol)
+                        </span>
+                      </dd>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-3 py-2">
+                      <dt className="text-slate-400">Sarung Tangan Emas</dt>
+                      <dd className="text-right font-semibold text-white">
+                        {wizardState.awardsSummary.goldenGlove.playerName}{' '}
+                        <span className="text-sky-300">
+                          ({wizardState.awardsSummary.goldenGlove.cleanSheets}{' '}
+                          nirbobol)
+                        </span>
+                      </dd>
+                    </div>
+                  </>
+                )}
               </dl>
             </div>
 
@@ -338,6 +422,101 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               )}
             </div>
           </div>
+
+          {wizardState.awardsSummary.fullAwards && (() => {
+            const full = wizardState.awardsSummary.fullAwards;
+            return (
+              <div className="space-y-3">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+                  {[
+                    { title: 'Serangan Terbaik', item: full.clubAwards.bestAttack },
+                    { title: 'Pertahanan Terbaik', item: full.clubAwards.bestDefense },
+                    { title: 'Fair Play Award', item: full.clubAwards.fairPlay },
+                    { title: 'Kejutan Musim Ini', item: full.clubAwards.overachiever },
+                  ].map(({ title, item }) => (
+                    <div
+                      key={title}
+                      className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 text-xs"
+                    >
+                      <div className="text-[10px] font-bold uppercase text-amber-300">
+                        {title}
+                      </div>
+                      <div className="mt-1 truncate font-bold text-white">
+                        {item.clubName}
+                      </div>
+                      <div className="text-[11px] text-slate-400">
+                        {item.metricText}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  {full.ballonDorTop5.length > 0 && (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wide text-amber-300">
+                        5 Besar Ballon d&apos;Or
+                      </h3>
+                      <div className="divide-y divide-slate-800/70">
+                        {full.ballonDorTop5.map((cand, idx) => (
+                          <div
+                            key={`${cand.playerId}-${idx}`}
+                            className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                          >
+                            <div className="min-w-0">
+                              <div className="truncate font-semibold text-white">
+                                <span className="mr-1.5 font-mono text-slate-400">
+                                  #{idx + 1}
+                                </span>
+                                {cand.playerName}{' '}
+                                <span className="text-[10px] text-slate-400">
+                                  ({cand.primaryPos})
+                                </span>
+                              </div>
+                              <div className="truncate text-[10px] text-slate-400">
+                                {cand.clubName} · {cand.statLine}
+                              </div>
+                            </div>
+                            <span className="shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                              {cand.indexScore}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  {full.teamOfTheSeason.length > 0 && (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2">
+                      <h3 className="text-xs font-extrabold uppercase tracking-wide text-emerald-300">
+                        Team of the Season (Best XI)
+                      </h3>
+                      <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                        {full.teamOfTheSeason.map((slot, idx) => (
+                          <div
+                            key={`${slot.playerId}-${idx}`}
+                            className="flex items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px]"
+                          >
+                            <div className="min-w-0 truncate">
+                              <span className="mr-1.5 font-mono text-[10px] font-bold text-sky-300">
+                                {slot.primaryPos}
+                              </span>
+                              <span className="font-semibold text-slate-100">
+                                {slot.playerName}
+                              </span>
+                            </div>
+                            <span className="shrink-0 font-mono text-[10px] font-bold text-emerald-300 tabular-nums">
+                              {slot.avgRating.toFixed(2)}
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              </div>
+            );
+          })()}
 
           <div className="flex justify-end">
             <button

@@ -175,6 +175,38 @@ export interface EnrichedSeasonAwards {
   playmaker: EnrichedAwardCard;
   goldenGlove: EnrichedAwardCard;
   ballonDor: EnrichedAwardCard;
+  defenderOfSeason?: EnrichedAwardCard;
+  midfielderOfSeason?: EnrichedAwardCard;
+  youngPlayerOfSeason?: EnrichedAwardCard;
+  managerOfSeason?: {
+    coachId: string;
+    coachName: string;
+    clubId: string;
+    clubName: string;
+    rank: number;
+    pts: number;
+    rating: number;
+    detail: string;
+  };
+  teamOfTheSeason?: Array<{
+    roleLine: 'GK' | 'DEF' | 'MID' | 'FWD';
+    playerId: string;
+    playerName: string;
+    clubId: string;
+    clubName: string;
+    shortName: string;
+    primaryPos: PositionCode;
+    avgRating: number;
+    statSummary: string;
+  }>;
+  clubAwards?: {
+    champion: { clubId: string; clubName: string; shortName: string; metricText: string };
+    runnerUp: { clubId: string; clubName: string; shortName: string; metricText: string };
+    bestAttack: { clubId: string; clubName: string; shortName: string; metricText: string };
+    bestDefense: { clubId: string; clubName: string; shortName: string; metricText: string };
+    fairPlay: { clubId: string; clubName: string; shortName: string; metricText: string };
+    overachiever: { clubId: string; clubName: string; shortName: string; metricText: string };
+  };
   ballonDorTop5: EnrichedBallonDorCandidate[];
 }
 

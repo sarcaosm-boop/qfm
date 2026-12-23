@@ -322,6 +322,79 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
           </div>
         </div>
 
+        {/* Career Totals & Earned Awards */}
+        {(() => {
+          const ca = player.careerAwards;
+          const awardBadges = [
+            { label: "Ballon d'Or", count: ca?.ballonDor ?? 0, cls: 'border-amber-500/40 bg-amber-950/30 text-amber-200' },
+            { label: 'Sepatu Emas', count: ca?.goldenBoot ?? 0, cls: 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200' },
+            { label: 'Playmaker', count: ca?.playmaker ?? 0, cls: 'border-sky-500/40 bg-sky-950/30 text-sky-200' },
+            { label: 'Sarung Tangan Emas', count: ca?.goldenGlove ?? 0, cls: 'border-teal-500/40 bg-teal-950/30 text-teal-200' },
+            { label: 'Bek Terbaik', count: ca?.defenderOfSeason ?? 0, cls: 'border-indigo-500/40 bg-indigo-950/30 text-indigo-200' },
+            { label: 'Gelandang Terbaik', count: ca?.midfielderOfSeason ?? 0, cls: 'border-violet-500/40 bg-violet-950/30 text-violet-200' },
+            { label: 'Pemain Muda', count: ca?.youngPlayerOfSeason ?? 0, cls: 'border-lime-500/40 bg-lime-950/30 text-lime-200' },
+            { label: 'Best XI', count: ca?.teamOfTheSeason ?? 0, cls: 'border-slate-600 bg-slate-800/70 text-slate-200' },
+          ].filter((b) => b.count > 0);
+          const hasCareerTotals =
+            (player.careerApps ?? 0) > 0 || awardBadges.length > 0;
+          if (!hasCareerTotals) return null;
+          return (
+            <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-950/70 p-3 space-y-2.5">
+              <div className="text-xs font-bold text-slate-200">
+                Rekam Jejak Karier &amp; Penghargaan
+              </div>
+              <div className="grid grid-cols-5 gap-1.5 text-center text-[11px]">
+                <div className="rounded-lg bg-slate-900/80 py-1.5">
+                  <div className="text-[9px] text-slate-400">Main</div>
+                  <div className="font-mono font-bold text-slate-100 tabular-nums">
+                    {player.careerApps ?? player.seasonApps ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/80 py-1.5">
+                  <div className="text-[9px] text-slate-400">Gol</div>
+                  <div className="font-mono font-bold text-emerald-300 tabular-nums">
+                    {player.careerGoals ?? player.seasonGoals ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/80 py-1.5">
+                  <div className="text-[9px] text-slate-400">Assist</div>
+                  <div className="font-mono font-bold text-sky-300 tabular-nums">
+                    {player.careerAssists ?? player.seasonAssists ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/80 py-1.5">
+                  <div className="text-[9px] text-slate-400">CS</div>
+                  <div className="font-mono font-bold text-teal-300 tabular-nums">
+                    {player.careerCleanSheets ?? player.seasonCleanSheets ?? 0}
+                  </div>
+                </div>
+                <div className="rounded-lg bg-slate-900/80 py-1.5">
+                  <div className="text-[9px] text-slate-400">MOTM</div>
+                  <div className="font-mono font-bold text-amber-300 tabular-nums">
+                    {player.careerMotm ?? player.seasonMotmCount ?? 0}
+                  </div>
+                </div>
+              </div>
+              {awardBadges.length > 0 ? (
+                <div className="flex flex-wrap gap-1.5">
+                  {awardBadges.map((b) => (
+                    <span
+                      key={b.label}
+                      className={`rounded-lg border px-2 py-1 text-[10px] font-bold ${b.cls}`}
+                    >
+                      {b.label} ×{b.count}
+                    </span>
+                  ))}
+                </div>
+              ) : (
+                <div className="text-[11px] text-slate-500">
+                  Belum ada penghargaan individu liga.
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* Contract Details */}
         {effectiveContract && (
           <div className="mt-4 rounded-2xl border border-slate-800 bg-slate-950/70 p-3">

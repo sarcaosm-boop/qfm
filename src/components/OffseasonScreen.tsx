@@ -301,10 +301,34 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
           {/* Awards Grid */}
           <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
             {[
-              { title: 'Ballon d’Or', card: resolvedAwards.ballonDor },
+              { title: "Ballon d'Or", card: resolvedAwards.ballonDor },
               { title: 'Sepatu Emas', card: resolvedAwards.goldenBoot },
               { title: 'Playmaker Terbaik', card: resolvedAwards.playmaker },
               { title: 'Sarung Tangan Emas', card: resolvedAwards.goldenGlove },
+              ...(resolvedAwards.defenderOfSeason
+                ? [
+                    {
+                      title: 'Bek Terbaik',
+                      card: resolvedAwards.defenderOfSeason,
+                    },
+                  ]
+                : []),
+              ...(resolvedAwards.midfielderOfSeason
+                ? [
+                    {
+                      title: 'Gelandang Terbaik',
+                      card: resolvedAwards.midfielderOfSeason,
+                    },
+                  ]
+                : []),
+              ...(resolvedAwards.youngPlayerOfSeason
+                ? [
+                    {
+                      title: 'Pemain Muda Terbaik',
+                      card: resolvedAwards.youngPlayerOfSeason,
+                    },
+                  ]
+                : []),
             ].map(({ title, card }) => (
               <div
                 key={title}
@@ -325,7 +349,93 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                 </div>
               </div>
             ))}
+            {resolvedAwards.managerOfSeason && (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+                <div className="flex items-center gap-1.5 text-[11px] font-bold text-rose-300">
+                  <Award className="h-3.5 w-3.5" />
+                  <span>Pelatih Terbaik</span>
+                </div>
+                <div className="mt-1.5 text-sm font-extrabold text-white">
+                  {resolvedAwards.managerOfSeason.coachName}
+                </div>
+                <div className="text-[11px] text-slate-400">
+                  {resolvedAwards.managerOfSeason.clubName}
+                </div>
+                <div className="mt-2 font-mono text-xs font-bold text-emerald-300">
+                  {resolvedAwards.managerOfSeason.detail}
+                </div>
+              </div>
+            )}
           </div>
+
+          {resolvedAwards.clubAwards && (
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-4">
+              {[
+                {
+                  title: 'Serangan Terbaik',
+                  item: resolvedAwards.clubAwards.bestAttack,
+                },
+                {
+                  title: 'Pertahanan Terbaik',
+                  item: resolvedAwards.clubAwards.bestDefense,
+                },
+                {
+                  title: 'Fair Play Award',
+                  item: resolvedAwards.clubAwards.fairPlay,
+                },
+                {
+                  title: 'Kejutan Musim Ini',
+                  item: resolvedAwards.clubAwards.overachiever,
+                },
+              ].map(({ title, item }) => (
+                <div
+                  key={title}
+                  className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-xs"
+                >
+                  <div className="text-[10px] font-bold uppercase text-amber-300">
+                    {title}
+                  </div>
+                  <div className="mt-1 truncate font-bold text-white">
+                    {item.clubName}
+                  </div>
+                  <div className="text-[11px] text-slate-400">
+                    {item.metricText}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {resolvedAwards.ballonDorTop5.length > 0 && (
+            <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 space-y-2">
+              <h3 className="text-xs font-bold uppercase tracking-wide text-amber-300">
+                5 Besar Ballon d&apos;Or
+              </h3>
+              <div className="divide-y divide-slate-800/70">
+                {resolvedAwards.ballonDorTop5.map((cand, idx) => (
+                  <div
+                    key={cand.playerId}
+                    className="flex items-center justify-between gap-2 py-1.5 text-xs"
+                  >
+                    <div className="min-w-0 truncate">
+                      <span className="mr-2 font-mono font-bold text-slate-500">
+                        #{idx + 1}
+                      </span>
+                      <span className="font-semibold text-white">
+                        {cand.playerName}
+                      </span>{' '}
+                      <span className="text-slate-400">
+                        ({cand.clubName} · {cand.primaryPos})
+                      </span>
+                    </div>
+                    <span className="shrink-0 font-mono font-bold text-amber-300 tabular-nums">
+                      {cand.indexScore}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Retired Coach Replacement if needed */}
           {offseasonState.gamerCoachRetired &&

@@ -3035,8 +3035,15 @@ export type SeasonAwardKey =
   | 'GOLDEN_BOOT'
   | 'PLAYMAKER_AWARD'
   | 'BEST_DEFENDER'
+  | 'BEST_MIDFIELDER'
   | 'GOLDEN_GLOVE'
   | 'YOUNG_PLAYER_OF_THE_SEASON';
+
+export interface SeasonAwardRankedEntry {
+  candidate: PlayerSeasonAwardCandidate;
+  score: number;
+  summaryStatLine: string;
+}
 
 export interface SeasonAwardResult {
   awardKey: SeasonAwardKey;
@@ -3047,6 +3054,8 @@ export interface SeasonAwardResult {
   qualificationThresholdUsed: number;
   reliabilityMultiplierApplied: number;
   summaryStatLine: string;
+  topRankedCandidates?: SeasonAwardRankedEntry[];
+  eligibilityFallbackLabel?: string;
 }
 
 export interface UnifiedMatchLedgerEntry {
@@ -9336,13 +9345,31 @@ export function computeBalancedSeasonAwards(
   };
 
   // 1. PLAYER_OF_THE_SEASON
+  const formatPotsStatLine = (c: PlayerSeasonAwardCandidate) => {
+    const isDefOrCdm = ['CB', 'LB', 'RB', 'CDM'].includes(c.position);
+    if (c.position === 'GK') {
+      return `${c.cleanSheets} CS • ${c.saves} Save • Rtg ${c.avgRating.toFixed(2)}`;
+    }
+    if (isDefOrCdm) {
+      return `${c.tacticalHighlights} Duel • ${c.goals}G ${c.assists}A • Rtg ${c.avgRating.toFixed(2)}`;
+    }
+    return `${c.appearances} Laga • Rtg ${c.avgRating.toFixed(2)} • ${c.goals}G ${c.assists}A`;
+  };
+
   const potsPool = selectQualifiedPool(candidates, 0.6, true);
-  const potsRanked = potsPool.qualified
+  const potsSource =
+    potsPool.qualified.length > 0 ? potsPool.qualified : candidates;
+  const potsRanked = potsSource
     .map((c) => {
       const { score, mult } = scoreOverallSeasonCandidate(c);
       return { c, score, mult };
     })
-    .sort((a, b) => b.score - a.score || b.c.appearances - a.c.appearances);
+    .sort(
+      (a, b) =>
+        b.score - a.score ||
+        b.c.avgRating - a.c.avgRating ||
+        b.c.appearances - a.c.appearances
+    );
 
   const potsTop = potsRanked[0];
   const potsResult: SeasonAwardResult = {
@@ -9354,16 +9381,22 @@ export function computeBalancedSeasonAwards(
     qualificationThresholdUsed: potsPool.thresholdApps,
     reliabilityMultiplierApplied: potsTop?.mult ?? 1,
     summaryStatLine: potsTop
-      ? `${potsTop.c.appearances} Laga • Rtg ${potsTop.c.avgRating.toFixed(2)} • ${potsTop.c.goals}G ${potsTop.c.assists}A`
+      ? formatPotsStatLine(potsTop.c)
       : 'Belum ada kandidat memenuhi syarat',
+    topRankedCandidates: potsRanked.slice(0, 5).map((entry) => ({
+      candidate: entry.c,
+      score: entry.score,
+      summaryStatLine: formatPotsStatLine(entry.c),
+    })),
   };
 
-  // 2. GOLDEN_BOOT (tie-breaker: per-90 efficiency when appearances >= 15)
+  // 2. GOLDEN_BOOT (tie-breaker: per-90 efficiency when appearances >= min(15, safeTotalMatches))
+  const minTieApps = Math.min(15, safeTotalMatches);
   const bootRanked = [...candidates].sort((a, b) => {
     if (b.goals !== a.goals) return b.goals - a.goals;
-    const aMin15 = a.appearances >= 15;
-    const bMin15 = b.appearances >= 15;
-    if (aMin15 !== bMin15) return bMin15 ? 1 : -1;
+    const aMin = a.appearances >= minTieApps;
+    const bMin = b.appearances >= minTieApps;
+    if (aMin !== bMin) return bMin ? 1 : -1;
     const aPer90 = a.minutesPlayed > 0 ? (a.goals * 90) / a.minutesPlayed : 0;
     const bPer90 = b.minutesPlayed > 0 ? (b.goals * 90) / b.minutesPlayed : 0;
     if (Math.abs(bPer90 - aPer90) > 0.0001) return bPer90 - aPer90;
@@ -9382,19 +9415,19 @@ export function computeBalancedSeasonAwards(
     winner: bootWinner,
     runnerUp: bootRanked[1] ?? null,
     score: bootWinner?.goals ?? 0,
-    qualificationThresholdUsed: 15,
+    qualificationThresholdUsed: minTieApps,
     reliabilityMultiplierApplied: 1,
     summaryStatLine: bootWinner
       ? `${bootWinner.goals} Gol (${bootPer90}/90m) • ${bootWinner.appearances} Laga`
       : 'Belum ada kandidat',
   };
 
-  // 3. PLAYMAKER_AWARD (tie-breaker: per-90 efficiency when appearances >= 15)
+  // 3. PLAYMAKER_AWARD (tie-breaker: per-90 efficiency when appearances >= min(15, safeTotalMatches))
   const playmakerRanked = [...candidates].sort((a, b) => {
     if (b.assists !== a.assists) return b.assists - a.assists;
-    const aMin15 = a.appearances >= 15;
-    const bMin15 = b.appearances >= 15;
-    if (aMin15 !== bMin15) return bMin15 ? 1 : -1;
+    const aMin = a.appearances >= minTieApps;
+    const bMin = b.appearances >= minTieApps;
+    if (aMin !== bMin) return bMin ? 1 : -1;
     const aPer90 = a.minutesPlayed > 0 ? (a.assists * 90) / a.minutesPlayed : 0;
     const bPer90 = b.minutesPlayed > 0 ? (b.assists * 90) / b.minutesPlayed : 0;
     if (Math.abs(bPer90 - aPer90) > 0.0001) return bPer90 - aPer90;
@@ -9415,7 +9448,7 @@ export function computeBalancedSeasonAwards(
     winner: playmakerWinner,
     runnerUp: playmakerRanked[1] ?? null,
     score: playmakerWinner?.assists ?? 0,
-    qualificationThresholdUsed: 15,
+    qualificationThresholdUsed: minTieApps,
     reliabilityMultiplierApplied: 1,
     summaryStatLine: playmakerWinner
       ? `${playmakerWinner.assists} Assist (${playmakerPer90}/90m) • ${playmakerWinner.appearances} Laga`
@@ -9431,7 +9464,9 @@ export function computeBalancedSeasonAwards(
       ? pureDefenders
       : candidates.filter((c) => ['CB', 'LB', 'RB', 'CDM'].includes(c.position));
   const defPool = selectQualifiedPool(defSourcePool, 0.6, true);
-  const defRanked = defPool.qualified
+  const defQualified =
+    defPool.qualified.length > 0 ? defPool.qualified : defSourcePool;
+  const defRanked = defQualified
     .map((c) => {
       const mult = computeReliabilityMultiplier(c.appearances);
       const raw = Math.max(
@@ -9465,10 +9500,53 @@ export function computeBalancedSeasonAwards(
       : 'Belum ada kandidat memenuhi syarat',
   };
 
-  // 5. GOLDEN_GLOVE
+  // 5. BEST_MIDFIELDER (CDM, CM, CAM)
+  const midSourcePool = candidates.filter((c) =>
+    ['CDM', 'CM', 'CAM'].includes(c.position)
+  );
+  const midPool = selectQualifiedPool(midSourcePool, 0.6, true);
+  const midQualified =
+    midPool.qualified.length > 0 ? midPool.qualified : midSourcePool;
+  const midRanked = midQualified
+    .map((c) => {
+      const mult = computeReliabilityMultiplier(c.appearances);
+      const isHolding = c.position === 'CDM';
+      const raw = Math.max(
+        0,
+        (c.avgRating - 6.0) * 18 +
+          c.assists * 1.9 +
+          c.goals * 1.6 +
+          c.tacticalHighlights * 0.48 +
+          c.interceptions * (isHolding ? 0.55 : 0.25) +
+          c.clearances * (isHolding ? 0.35 : 0.1) +
+          (c.motmCount ?? 0) * 1.8 -
+          (c.blunders ?? 0) * 2.0 -
+          (c.redCards ?? 0) * 2.2
+      );
+      return { c, score: Number((raw * mult).toFixed(2)), mult };
+    })
+    .sort((a, b) => b.score - a.score || b.c.appearances - a.c.appearances);
+
+  const midTop = midRanked[0];
+  const midResult: SeasonAwardResult = {
+    awardKey: 'BEST_MIDFIELDER',
+    awardLabel: 'Gelandang Terbaik Musim Ini',
+    winner: midTop?.c ?? null,
+    runnerUp: midRanked[1]?.c ?? null,
+    score: midTop?.score ?? 0,
+    qualificationThresholdUsed: midPool.thresholdApps,
+    reliabilityMultiplierApplied: midTop?.mult ?? 1,
+    summaryStatLine: midTop
+      ? `${midTop.c.goals}G ${midTop.c.assists}A • ${midTop.c.tacticalHighlights} Duel • Rtg ${midTop.c.avgRating.toFixed(2)}`
+      : 'Belum ada kandidat memenuhi syarat',
+  };
+
+  // 6. GOLDEN_GLOVE
   const gkCandidates = candidates.filter((c) => c.position === 'GK');
   const gkPool = selectQualifiedPool(gkCandidates, 0.6, true);
-  const gkRanked = gkPool.qualified
+  const gkQualified =
+    gkPool.qualified.length > 0 ? gkPool.qualified : gkCandidates;
+  const gkRanked = gkQualified
     .map((c) => {
       const mult = computeReliabilityMultiplier(c.appearances);
       const gaPerMatch =
@@ -9502,9 +9580,29 @@ export function computeBalancedSeasonAwards(
       : 'Belum ada kandidat memenuhi syarat',
   };
 
-  // 6. YOUNG_PLAYER_OF_THE_SEASON (age <= 21, primary threshold 50%)
-  const youngCandidates = candidates.filter((c) => c.age <= 21);
-  const youngPool = selectQualifiedPool(youngCandidates, 0.5, false);
+  // 7. YOUNG_PLAYER_OF_THE_SEASON (strictly U-21 first, fallback to U-23 only if zero U-21 exist)
+  const u21Candidates = candidates.filter((c) => c.age <= 21);
+  let youngPool = selectQualifiedPool(u21Candidates, 0.5, false);
+  let eligibilityFallbackLabel: string | undefined;
+  if (youngPool.qualified.length === 0) {
+    const u21Played = u21Candidates.filter((c) => c.appearances > 0);
+    if (u21Played.length > 0) {
+      youngPool = { qualified: u21Played, thresholdApps: 1 };
+    } else {
+      const u23Candidates = candidates.filter((c) => c.age <= 23);
+      const u23Pool = selectQualifiedPool(u23Candidates, 0.5, false);
+      if (u23Pool.qualified.length > 0) {
+        youngPool = u23Pool;
+        eligibilityFallbackLabel = 'U-23';
+      } else {
+        const u23Played = u23Candidates.filter((c) => c.appearances > 0);
+        if (u23Played.length > 0) {
+          youngPool = { qualified: u23Played, thresholdApps: 1 };
+          eligibilityFallbackLabel = 'U-23';
+        }
+      }
+    }
+  }
   const youngRanked = youngPool.qualified
     .map((c) => {
       const { score, mult } = scoreOverallSeasonCandidate(c);
@@ -9524,6 +9622,7 @@ export function computeBalancedSeasonAwards(
     summaryStatLine: youngTop
       ? `Usia ${youngTop.c.age} • ${youngTop.c.appearances} Laga • Rtg ${youngTop.c.avgRating.toFixed(2)}`
       : 'Belum ada kandidat memenuhi syarat',
+    eligibilityFallbackLabel,
   };
 
   return [
@@ -9531,6 +9630,7 @@ export function computeBalancedSeasonAwards(
     bootResult,
     playmakerResult,
     defResult,
+    midResult,
     gloveResult,
     youngResult,
   ];

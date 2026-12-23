@@ -104,12 +104,15 @@ import {
   SeasonPlayerCareerLedger,
   WeeklyLeagueMediaDigest,
   applyAiDraftPickToClub,
+  applyPlayerSeasonAwardsIncrement,
+  applySeasonClubTrophies,
   arrangeBestSymmetricClubSquad,
   autoSanitizeAiMatchdaySquad,
   buildClubSetupForMatch,
   buildNewSeasonSchedule38Weeks,
   buildPlayerSeasonContextMap,
   calculateMatchTicketRevenue,
+  calculateSeasonAwards,
   commitMatchweekResultsToSeason,
   computeLeagueStandings,
   createEmptyLeagueHistory,
@@ -117,6 +120,7 @@ import {
   executeDirectCoachBarter,
   extractSeasonHeadToHeadFromFixtures,
   finalizeRegenDistributionToAI,
+  finalizeSeasonIntoLeagueHistory,
   generate38WeekSchedule,
   getMatchweekCommitKey,
   getPlayerInjuredRemaining,
@@ -5939,10 +5943,18 @@ export function App() {
 
     if (orderedClubEntities.length === 0) return false;
 
+    const canonicalAwards = calculateSeasonAwards(
+      baseState.players,
+      baseState.clubs,
+      standings,
+      baseState.coaches
+    );
+
     const { updatedClubs, wizardState } = startOffseasonSettlement({
       completedSeasonYear: baseState.season,
       clubsOrderedByFinalStandings: orderedClubEntities,
       userClubId: targetClubId,
+      canonicalAwards,
     });
     const nextState: GameState = {
       ...baseState,
@@ -8400,6 +8412,19 @@ export function App() {
       playmaker: { ...prep.awards.playmaker },
       goldenGlove: { ...prep.awards.goldenGlove },
       ballonDor: { ...prep.awards.ballonDor },
+      defenderOfSeason: { ...prep.awards.defenderOfSeason },
+      midfielderOfSeason: { ...prep.awards.midfielderOfSeason },
+      youngPlayerOfSeason: { ...prep.awards.youngPlayerOfSeason },
+      managerOfSeason: { ...prep.awards.managerOfSeason },
+      teamOfTheSeason: prep.awards.teamOfTheSeason.map((s) => ({ ...s })),
+      clubAwards: {
+        champion: { ...prep.awards.clubAwards.champion },
+        runnerUp: { ...prep.awards.clubAwards.runnerUp },
+        bestAttack: { ...prep.awards.clubAwards.bestAttack },
+        bestDefense: { ...prep.awards.clubAwards.bestDefense },
+        fairPlay: { ...prep.awards.clubAwards.fairPlay },
+        overachiever: { ...prep.awards.clubAwards.overachiever },
+      },
       ballonDorTop5: prep.awards.ballonDorTop5.map((cand) => ({
         playerId: cand.playerId,
         playerName: cand.playerName,
@@ -9187,9 +9212,43 @@ export function App() {
       return;
     }
 
+    const completedStandings = computeLeagueStandings(
+      state.clubs,
+      state.fixtures
+    );
+    const completedAwards =
+      wizard.awardsSummary.fullAwards ??
+      calculateSeasonAwards(
+        state.players,
+        state.clubs,
+        completedStandings,
+        state.coaches
+      );
+    const alreadyArchivedSeason = Boolean(
+      state.leagueHistory?.seasonArchives.some(
+        (s) => s.season === wizard.completedSeasonYear
+      )
+    );
+
     const nextPlayers: Record<string, Player> = { ...state.players };
     const nextCoaches: Record<string, Coach> = { ...state.coaches };
     const nextClubs: Record<string, ClubState> = {};
+
+    // Catat penghargaan individu permanen pada pemain yang masih berada di database (termasuk yang tidak lagi di skuad aktif)
+    for (const [pid, oldP] of Object.entries(state.players)) {
+      if (oldP.originClubId === 'academy') continue;
+      const { updatedAwards, awardBonus } = applyPlayerSeasonAwardsIncrement(
+        oldP,
+        completedAwards,
+        alreadyArchivedSeason
+      );
+      nextPlayers[pid] = {
+        ...oldP,
+        baseOvr: Math.max(60, Math.min(98, oldP.baseOvr + awardBonus)),
+        overall: Math.max(60, Math.min(98, (oldP.overall ?? oldP.baseOvr) + awardBonus)),
+        careerAwards: updatedAwards,
+      };
+    }
 
     for (const entity of audit.updatedClubs) {
       const oldClub = state.clubs[entity.id];
@@ -9226,18 +9285,27 @@ export function App() {
 
       const squadIds: string[] = [];
       for (const dp of resetEntity.roster) {
+        const prevAwarded = nextPlayers[dp.id];
+        const prevOld = state.players[dp.id];
         const sim = toSimPlayer(
           { ...dp, position: dp.primaryPosition },
           resetEntity.id
         );
         const keptSusp =
           dp.suspensionMatchesRemaining ?? dp.suspendedMatchesRemaining ?? 0;
+        const awardedBonusDelta = prevAwarded && prevOld
+          ? prevAwarded.baseOvr - prevOld.baseOvr
+          : 0;
+        const adjustedOvr = Math.max(
+          60,
+          Math.min(98, dp.overall + awardedBonusDelta)
+        );
         nextPlayers[dp.id] = {
           ...sim,
           age: dp.age,
           shirtNumber: dp.shirtNumber,
-          baseOvr: dp.overall,
-          overall: dp.overall,
+          baseOvr: adjustedOvr,
+          overall: adjustedOvr,
           potential: dp.potential,
           pace: dp.attributes.pace,
           shooting: dp.attributes.shooting,
@@ -9258,16 +9326,31 @@ export function App() {
           suspendedWeeks: keptSusp,
           suspendedMatchesRemaining: keptSusp,
           seasonApps: 0,
+          seasonAppearances: 0,
+          seasonMinutes: 0,
+          seasonSubsOn: 0,
           seasonGoals: 0,
           seasonAssists: 0,
           seasonCleanSheets: 0,
           seasonConceded: 0,
           seasonSaves: 0,
+          seasonInterceptions: 0,
+          seasonClearances: 0,
+          seasonShotsBlocked: 0,
           seasonKeyDuelsWon: 0,
           seasonMotmCount: 0,
           seasonRedCards: 0,
+          seasonBlunders: 0,
           seasonH2hDeltaSum: 0,
           seasonRatingSum: 0,
+          seasonAvgRating: 6.5,
+          careerApps: prevOld?.careerApps ?? sim.careerApps ?? 0,
+          careerGoals: prevOld?.careerGoals ?? sim.careerGoals ?? 0,
+          careerAssists: prevOld?.careerAssists ?? sim.careerAssists ?? 0,
+          careerCleanSheets:
+            prevOld?.careerCleanSheets ?? sim.careerCleanSheets ?? 0,
+          careerMotm: prevOld?.careerMotm ?? sim.careerMotm ?? 0,
+          careerAwards: prevAwarded?.careerAwards ?? sim.careerAwards,
           contract: { ...dp.contract },
           traits: dp.traits ?? sim.traits ?? [],
         };
@@ -9313,6 +9396,7 @@ export function App() {
           resetEntity.reserveAcademyRoster ?? oldClub.reserveAcademyRoster ?? [],
         captainId: caps.captainId,
         viceCaptainId: caps.viceCaptainId,
+        trophyCabinet: [...(oldClub.trophyCabinet ?? [])],
         finances: ensureExtendedClubFinances(resetEntity.finances),
         atmosphere: ensureClubAtmosphereState(resetEntity.atmosphere),
         seasonTraitTracking: {
@@ -9344,6 +9428,25 @@ export function App() {
         lastStrategyId: oldClub.tacticId,
       };
     }
+
+    // Simpan trofi klub permanen (Juara, Runner-Up, Serangan, Pertahanan, Fair Play, Overachiever)
+    applySeasonClubTrophies(
+      nextClubs,
+      wizard.completedSeasonYear,
+      completedAwards
+    );
+
+    // Arsipkan musim ke Hall of Fame, Rekor All-Time, Riwayat Klub & Milestone
+    const updatedLeagueHistory = finalizeSeasonIntoLeagueHistory({
+      history: state.leagueHistory ?? createEmptyLeagueHistory(state.clubs),
+      season: wizard.completedSeasonYear,
+      standings: completedStandings,
+      awards: completedAwards,
+      clubs: nextClubs,
+      oldPlayers: state.players,
+      updatedPlayers: nextPlayers,
+      retiredPlayers: [],
+    });
 
     const userEntity = audit.updatedClubs.find((c) => c.id === gamerClub.id);
     if (userEntity) {
@@ -9393,6 +9496,7 @@ export function App() {
       lastWeekResults: [],
       lastWeekMediaDigest: null,
       committedMatchweekKeys: [],
+      leagueHistory: updatedLeagueHistory,
       offseasonDynastyWizard: null,
       offseasonDynastyClubs: undefined,
       offseasonLeagueExpiredFA: undefined,
