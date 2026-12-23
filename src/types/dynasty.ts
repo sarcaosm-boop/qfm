@@ -51,8 +51,12 @@ export interface DynastyPlayerEntity {
   // Kebugaran & Kedisiplinan Lintas Pekan
   stamina: number; // 0 - 100
   injuryMatchesRemaining: number; // 0 = bugar
-  yellowCardsAccumulated: number; // 3 kartu kuning = skorsing 1 laga
-  suspendedMatchesRemaining: number; // > 0 = dilarang masuk lineup
+  injuryLabel?: string; // label medis Bahasa Indonesia alami
+  yellowCardsAccumulated: number; // 3 kartu kuning = skorsing 1 laga (legacy sync)
+  yellowCardsSeason?: number; // total kartu kuning musim berjalan
+  redCardsSeason?: number; // total kartu merah musim berjalan
+  suspendedMatchesRemaining: number; // > 0 = dilarang masuk lineup (legacy sync)
+  suspensionMatchesRemaining?: number; // > 0 = dilarang masuk lineup
 
   // Statistik Musim Berjalan
   seasonStats: {
@@ -104,6 +108,7 @@ export interface CoachEntity {
   preferredFormation: string;
   contractYearsRemaining: number;
   annualSalary: number; // Di luar batas gaji pemain (dibayar dari kas klub)
+  touchlineBanRemaining?: number; // > 0 = pelatih absen di pinggir lapangan
   traits?: DynamicTrait[];
 }
 
@@ -115,6 +120,14 @@ export interface ClubEntity {
   secondaryColor?: string;
   presidentName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
   presidentTraits?: DynamicTrait[];
+  president?: {
+    name?: string;
+    traits?: Array<string | DynamicTrait>;
+  };
+  supporters?: {
+    traits?: Array<string | DynamicTrait>;
+  };
+  cashBalance?: number; // alias sinkron dengan finances.treasuryCash (€ Juta)
   stadiumName: string; // Ditampilkan di profil pemilihan klub Fantasy Draft
   stadiumCapacity: number; // Contoh: 54000
   marketTier: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';

@@ -32,6 +32,16 @@ import {
   type LiveMatchMomentumState,
   type MatchCommentaryEventType,
 } from '../data/matchCommentary100Engine';
+import {
+  createInitialInMatchDisciplineState,
+  evaluateInMatchInjuryIncident,
+  evaluateMatchCardIncident,
+  evaluateVarReviewIncident,
+  sanitizeAndVerifyDisplayText,
+  type InMatchDisciplineAndMedicalState,
+} from './matchDisciplineVarTouchlineEngine';
+import { aggregateUnlimitedEntityTraits } from './organicProgressionAndTraitsEngine';
+import { auditAndVerifyDisplayCopy } from '../data/pressConference25Engine';
 
 export type PositionCode =
   | 'GK'
@@ -2567,6 +2577,7 @@ export interface Coach {
   tacticMastery?: Record<string, number>;
   formationUsageCount?: Record<string, number>;
   tacticUsageCount?: Record<string, number>;
+  touchlineBanRemaining?: number;
   traits?: DynamicTrait[];
 }
 
@@ -2647,6 +2658,13 @@ export interface ClubSetup {
   supporterFanaticism?: number;
   supporterMood?: number;
   marketTier?: 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER';
+  rivalryModifiers?: {
+    hasRivalry: boolean;
+    highestTierLabel?: string;
+    stadiumEnergyBoost: number;
+    cardRiskMultiplier: number;
+    intensityXgBoost: number;
+  };
 }
 
 // Validasi pemilihan langsung 3 formasi & 2 taktik klub
@@ -3279,6 +3297,8 @@ export interface LiveCommentaryEntry {
     stadiumEnergy: number;
     opponentComposure: number;
   };
+  forceImmediateSub?: boolean;
+  isVarEvent?: boolean;
   animationCue?: MatchAnimationCue;
 }
 
@@ -3808,6 +3828,9 @@ export interface ThreePhaseMatchBroadcast {
     entries: LiveCommentaryEntry[];
     initialMomentumState?: LiveMatchMomentumState;
     finalMomentumState?: LiveMatchMomentumState;
+    matchDisciplineState?: InMatchDisciplineAndMedicalState;
+    forceInjurySubMinutes?: number[];
+    hadVarControversyInMatch?: boolean;
   };
   phase3PostMatch: {
     newspaperKicker: string;
@@ -3911,6 +3934,9 @@ export interface MatchSimulationResult {
     away: number;
   };
   liveMomentumState?: LiveMatchMomentumState;
+  matchDisciplineState?: InMatchDisciplineAndMedicalState;
+  forceInjurySubMinutes?: number[];
+  hadVarControversyInMatch?: boolean;
 }
 
 export interface PostMatchPlayerConsequence {
@@ -14924,12 +14950,73 @@ export function buildThreePhaseMatchBroadcast(params: {
   const momentumOpponentName = userSideForMomentum === 'HOME' ? away.name : home.name;
   const userSupporterMoodForMomentum =
     userSideForMomentum === 'HOME' ? home.supporterMood : away.supporterMood;
+  const activeBroadcastRivalryMod = home.rivalryModifiers?.hasRivalry
+    ? home.rivalryModifiers
+    : away.rivalryModifiers?.hasRivalry
+      ? away.rivalryModifiers
+      : undefined;
   const initialMomentumState = createInitialMatchMomentumState(
     userSupporterMoodForMomentum ??
       supporterImpact.effectiveMatchdayAtmosphere ??
       70
   );
+  if (activeBroadcastRivalryMod && activeBroadcastRivalryMod.stadiumEnergyBoost > 0) {
+    initialMomentumState.stadiumEnergy = clamp(
+      initialMomentumState.stadiumEnergy + activeBroadcastRivalryMod.stadiumEnergyBoost,
+      0,
+      100
+    );
+  }
   let liveMomentumState = initialMomentumState;
+  let matchDisciplineState = createInitialInMatchDisciplineState();
+  const forceInjurySubMinutes: number[] = [];
+  let hadVarControversyInMatch = false;
+
+  const toDisciplinePlayerStub = (
+    pid: string | undefined,
+    pname: string | undefined,
+    side: 'HOME' | 'AWAY' | 'NEUTRAL'
+  ): DynastyPlayerEntity => {
+    const pool = side === 'AWAY' ? awayEvaluatedXI : homeEvaluatedXI;
+    const slot = pool.find((s) => s.player.id === pid);
+    const p = slot?.player;
+    return {
+      id: p?.id ?? pid ?? `unk_${pname ?? 'player'}`,
+      name: p?.name ?? pname ?? 'Pemain',
+      age: p?.age ?? 25,
+      shirtNumber: 10,
+      primaryPosition: (p?.primaryPos ?? 'CM') as TacticalPosition,
+      secondaryPositions: [],
+      attributes: {
+        pace: 72,
+        shooting: 70,
+        passing: 72,
+        dribbling: 72,
+        defending: 68,
+        physical: 74,
+        vision: 70,
+        heading: 68,
+        goalkeeping: 15,
+      },
+      overall: p?.baseOvr ?? 75,
+      potential: p?.baseOvr ?? 78,
+      stamina: p?.stamina ?? 68,
+      injuryMatchesRemaining: p?.injuryMatchesRemaining ?? 0,
+      yellowCardsAccumulated: p?.yellowCardsAccumulated ?? 0,
+      yellowCardsSeason: p?.yellowCardsAccumulated ?? 0,
+      redCardsSeason: 0,
+      suspendedMatchesRemaining: p?.suspendedMatchesRemaining ?? 0,
+      suspensionMatchesRemaining: p?.suspendedMatchesRemaining ?? 0,
+      seasonStats: {
+        appearances: 0,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        averageRating: 6.5,
+      },
+      contract: {} as PlayerContract,
+    };
+  };
 
   const kickoffGen = generateLiveCommentaryEvent({
     minute: 1,
@@ -14954,20 +15041,30 @@ export function buildThreePhaseMatchBroadcast(params: {
     periodLabel: 'BABAK PERTAMA',
     eventType: 'KICKOFF',
     badge: 'KICKOFF',
-    headline: `Peluit Pertama di ${stadium}!`,
-    commentary: `${
-      rivalryImpact.isHighCardWarzone
-        ? `${rivalry.rivalryName} resmi dimulai di ${stadium} dengan tensi tinggi sejak detik pertama di bawah pengawasan ketat wasit.`
-        : rivalry.isRivalry
-          ? `${rivalry.rivalryName} resmi dimulai di ${stadium}! Kedua kubu langsung berusaha mengendalikan ritme awal pertandingan.`
-          : `Pertandingan resmi bergulir di ${stadium} antara ${home.name} dan ${away.name}.`
-    } Kondisi cuaca malam ini: ${pitchAndWeather.weatherLabel} dengan ${pitchAndWeather.pitchConditionLabel.toLowerCase()}.`,
+    headline: auditAndVerifyDisplayCopy({
+      text: `Peluit Pertama di ${stadium}!`,
+      userGoals: 0,
+      opponentGoals: 0,
+    }),
+    commentary: auditAndVerifyDisplayCopy({
+      text: `${
+        rivalryImpact.isHighCardWarzone
+          ? `${rivalry.rivalryName} resmi dimulai di ${stadium} dengan tensi tinggi sejak detik pertama di bawah pengawasan ketat wasit.`
+          : rivalry.isRivalry
+            ? `${rivalry.rivalryName} resmi dimulai di ${stadium}! Kedua kubu langsung berusaha mengendalikan ritme awal pertandingan.`
+            : `Pertandingan resmi bergulir di ${stadium} antara ${home.name} dan ${away.name}.`
+      } Kondisi cuaca malam ini: ${pitchAndWeather.weatherLabel} dengan ${pitchAndWeather.pitchConditionLabel.toLowerCase()}.`,
+      userGoals: 0,
+      opponentGoals: 0,
+    }),
     runningHomeGoals: 0,
     runningAwayGoals: 0,
     isHighlight: false,
     voiceEmotion: 'CALM_FLOW',
-    voiceCueEn: kickoffGen.line.text,
-    expressiveCommentaryEn: kickoffGen.line.text,
+    voiceCueEn: auditAndVerifyDisplayCopy({ text: kickoffGen.line.text }),
+    expressiveCommentaryEn: auditAndVerifyDisplayCopy({
+      text: kickoffGen.line.text,
+    }),
     consequenceNote: kickoffGen.line.consequenceNote,
     commentaryTemplateId: kickoffGen.line.templateId,
     commentaryIntensity: kickoffGen.line.intensity,
@@ -15552,7 +15649,195 @@ export function buildThreePhaseMatchBroadcast(params: {
       preferredTemplateIds: cmtPreferred,
     });
     liveMomentumState = gen.nextMomentumState;
-    const finalVoiceCueEn = gen.line.text || voiceCueEn;
+    const finalVoiceCueEn = auditAndVerifyDisplayCopy({
+      text: sanitizeAndVerifyDisplayText(gen.line.text || voiceCueEn || ''),
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    });
+
+    const isUserSideEvent = resolvedTeamSide === userSideForMomentum;
+    let entryForceImmediateSub = false;
+    let disciplineTickerOverrideEn: string | undefined;
+
+    if (it.eventType === 'INJURY') {
+      const playerStub = toDisciplinePlayerStub(
+        it.playerId,
+        cmtActor,
+        resolvedTeamSide
+      );
+      const injSeed =
+        ((it.minute * 13 + liveEntries.length * 7 + playerStub.id.length) % 100) /
+        10000;
+      const injEval = evaluateInMatchInjuryIncident({
+        minute: it.minute,
+        player: playerStub,
+        pressingIntensity: isUserSideEvent ? 76 : 68,
+        isHardTackleContext: false,
+        randomSeed: injSeed,
+      });
+      if (injEval.injured && injEval.injuryRecord) {
+        if (isUserSideEvent) {
+          matchDisciplineState = {
+            ...matchDisciplineState,
+            newInjuriesInMatch: [
+              ...matchDisciplineState.newInjuriesInMatch,
+              injEval.injuryRecord,
+            ],
+          };
+          if (injEval.forceImmediateSub) {
+            entryForceImmediateSub = true;
+            forceInjurySubMinutes.push(it.minute);
+          }
+        }
+        disciplineTickerOverrideEn = injEval.tickerText;
+      }
+    }
+
+    if (it.eventType === 'CARD') {
+      const playerStub = toDisciplinePlayerStub(
+        it.playerId,
+        cmtActor,
+        resolvedTeamSide
+      );
+      const cardSeverity =
+        it.isCardType === 'RED'
+          ? 'SERIOUS_FOUL_PLAY'
+          : it.isCardType === 'SECOND_YELLOW'
+            ? 'RECKLESS'
+            : 'TACTICAL';
+      const cardEval = evaluateMatchCardIncident({
+        minute: it.minute,
+        player: playerStub,
+        isUserTeam: isUserSideEvent,
+        foulSeverity: cardSeverity,
+        state: matchDisciplineState,
+      });
+      matchDisciplineState = cardEval.nextState;
+      disciplineTickerOverrideEn = cardEval.tickerText;
+    }
+
+    // Sisipkan tinjauan VAR dramatis untuk gol tipis, gol dianulir (offside/foul/handball), & kartu merah serius
+    const shouldCheckGoalVar =
+      it.eventType === 'GOAL' &&
+      !it.isOwnGoal &&
+      it.minute >= 14 &&
+      (it.minute + liveEntries.length) % 7 === 0;
+    const shouldCheckDisallowedGoalVar =
+      !hadVarControversyInMatch &&
+      (it.eventType === 'BIG_CHANCE_MISSED' || it.eventType === 'WOODWORK') &&
+      it.minute >= 18 &&
+      it.minute <= 88 &&
+      (it.minute + liveEntries.length) % 5 === 0;
+    const shouldCheckSeriousFoulVar =
+      it.eventType === 'CARD' && it.isCardType === 'RED';
+
+    if (
+      shouldCheckGoalVar ||
+      shouldCheckDisallowedGoalVar ||
+      shouldCheckSeriousFoulVar
+    ) {
+      hadVarControversyInMatch = true;
+      const varRoll = shouldCheckGoalVar
+        ? 0.85 // Gol terkonfirmasi onside agar skor akhir tetap 100% sinkron
+        : shouldCheckDisallowedGoalVar
+          ? ((it.minute * 17 + liveEntries.length * 13) % 68) / 100 // < 0.70 => gol dianulir (offside / foul / handball)
+          : 0.5;
+      const varRes = evaluateVarReviewIncident({
+        minute: it.minute,
+        incidentContext:
+          shouldCheckGoalVar || shouldCheckDisallowedGoalVar
+            ? 'BORDERLINE_GOAL'
+            : 'SERIOUS_FOUL_CHECK',
+        attackingTeamName:
+          resolvedTeamSide === 'AWAY' ? away.name : home.name,
+        scorerOrPlayerName: cmtActor,
+        currentScoreText: `${runningHome}-${runningAway}`,
+        randomRoll: varRoll,
+      });
+      const varHeadline = varRes.redCardIssued
+        ? 'VAR: Kartu Ditingkatkan Menjadi Merah'
+        : varRes.outcome === 'GOAL_DISALLOWED_OFFSIDE'
+          ? 'VAR: Gol Dianulir karena Offside'
+          : varRes.outcome === 'GOAL_DISALLOWED_FOUL'
+            ? 'VAR: Gol Dianulir karena Pelanggaran'
+            : varRes.outcome === 'GOAL_DISALLOWED_HANDBALL'
+              ? 'VAR: Gol Dianulir karena Handball'
+              : 'VAR: Gol Sah & Disahkan Wasit';
+      liveEntries.push({
+        id: `var_check_${it.minute}_${liveEntries.length}`,
+        minute: it.minute,
+        periodLabel: getPeriodLabel(it.minute),
+        eventType: 'TACTICAL_NOTE',
+        badge: 'TINJAUAN VAR',
+        headline: auditAndVerifyDisplayCopy({
+          text: shouldCheckSeriousFoulVar
+            ? 'VAR Meninjau Pelanggaran Keras'
+            : `VAR Memeriksa Gol ${cmtActor}`,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        commentary: auditAndVerifyDisplayCopy({
+          text: varRes.checkTickerText,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        runningHomeGoals: runningHome,
+        runningAwayGoals: runningAway,
+        isHighlight: true,
+        isVarEvent: true,
+        teamSide: resolvedTeamSide,
+        expressiveCommentaryEn: auditAndVerifyDisplayCopy({
+          text: varRes.checkTickerText,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+      });
+      liveEntries.push({
+        id: `var_verdict_${it.minute}_${liveEntries.length}`,
+        minute: it.minute,
+        periodLabel: getPeriodLabel(it.minute),
+        eventType: 'TACTICAL_NOTE',
+        badge: 'KEPUTUSAN VAR',
+        headline: auditAndVerifyDisplayCopy({
+          text: varHeadline,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        commentary: auditAndVerifyDisplayCopy({
+          text: varRes.verdictTickerText,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        runningHomeGoals: runningHome,
+        runningAwayGoals: runningAway,
+        isHighlight: true,
+        isVarEvent: true,
+        teamSide: resolvedTeamSide,
+        expressiveCommentaryEn: auditAndVerifyDisplayCopy({
+          text: varRes.verdictTickerText,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+      });
+    }
+
+    const sanitizedCommentary = auditAndVerifyDisplayCopy({
+      text: sanitizeAndVerifyDisplayText(finalCommentaryText),
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    });
+    const sanitizedHeadline = auditAndVerifyDisplayCopy({
+      text: sanitizeAndVerifyDisplayText(it.headline),
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    });
+    const expressiveLine = auditAndVerifyDisplayCopy({
+      text: sanitizeAndVerifyDisplayText(
+        disciplineTickerOverrideEn || gen.line.text || ''
+      ),
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    });
 
     liveEntries.push({
       id: `evt_${it.minute}_${liveEntries.length}_${it.eventType}`,
@@ -15560,8 +15845,8 @@ export function buildThreePhaseMatchBroadcast(params: {
       periodLabel: getPeriodLabel(it.minute),
       eventType: it.eventType,
       badge: it.badge,
-      headline: it.headline,
-      commentary: finalCommentaryText,
+      headline: sanitizedHeadline,
+      commentary: sanitizedCommentary,
       runningHomeGoals: runningHome,
       runningAwayGoals: runningAway,
       isHighlight: it.isHighlight,
@@ -15570,16 +15855,15 @@ export function buildThreePhaseMatchBroadcast(params: {
       ...(it.newPhilosophy ? { newPhilosophy: it.newPhilosophy } : {}),
       ...(finalVoiceCueEn ? { voiceCueEn: finalVoiceCueEn } : {}),
       ...(voiceEmotion ? { voiceEmotion } : {}),
-      expressiveCommentaryEn: gen.line.text,
-      consequenceNote: gen.line.consequenceNote,
+      expressiveCommentaryEn: expressiveLine,
       commentaryTemplateId: gen.line.templateId,
       commentaryIntensity: gen.line.intensity,
-      momentumDelta: gen.line.effect.momentumDelta,
       liveMomentumSnapshot: {
         userMomentum: liveMomentumState.userMomentum,
         stadiumEnergy: liveMomentumState.stadiumEnergy,
         opponentComposure: liveMomentumState.opponentComposure,
       },
+      ...(entryForceImmediateSub ? { forceImmediateSub: true } : {}),
       ...(animationCue ? { animationCue } : {}),
     });
   };
@@ -15637,14 +15921,22 @@ export function buildThreePhaseMatchBroadcast(params: {
     periodLabel: 'TURUN MINUM',
     eventType: 'HALFTIME',
     badge: 'TURUN MINUM',
-    headline: htHeadline,
-    commentary: htCommentary,
+    headline: auditAndVerifyDisplayCopy({
+      text: htHeadline,
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    }),
+    commentary: auditAndVerifyDisplayCopy({
+      text: htCommentary,
+      userGoals: runningHome,
+      opponentGoals: runningAway,
+    }),
     runningHomeGoals: runningHome,
     runningAwayGoals: runningAway,
     isHighlight: false,
     voiceEmotion: 'CALM_FLOW',
-    voiceCueEn: htGen.line.text,
-    expressiveCommentaryEn: htGen.line.text,
+    voiceCueEn: auditAndVerifyDisplayCopy({ text: htGen.line.text }),
+    expressiveCommentaryEn: auditAndVerifyDisplayCopy({ text: htGen.line.text }),
     consequenceNote: htGen.line.consequenceNote,
     commentaryTemplateId: htGen.line.templateId,
     commentaryIntensity: htGen.line.intensity,
@@ -15728,14 +16020,22 @@ export function buildThreePhaseMatchBroadcast(params: {
     periodLabel: 'MASA INJURY TIME',
     eventType: 'FULLTIME',
     badge: 'PELUIT PANJANG',
-    headline: fullTimeHeadline,
-    commentary: fullTimeCommentary,
+    headline: auditAndVerifyDisplayCopy({
+      text: fullTimeHeadline,
+      userGoals: homeGoals,
+      opponentGoals: awayGoals,
+    }),
+    commentary: auditAndVerifyDisplayCopy({
+      text: fullTimeCommentary,
+      userGoals: homeGoals,
+      opponentGoals: awayGoals,
+    }),
     runningHomeGoals: homeGoals,
     runningAwayGoals: awayGoals,
     isHighlight: false,
     voiceEmotion: 'EXCITED_GOAL',
-    voiceCueEn: ftGen.line.text,
-    expressiveCommentaryEn: ftGen.line.text,
+    voiceCueEn: auditAndVerifyDisplayCopy({ text: ftGen.line.text }),
+    expressiveCommentaryEn: auditAndVerifyDisplayCopy({ text: ftGen.line.text }),
     consequenceNote: ftGen.line.consequenceNote,
     commentaryTemplateId: ftGen.line.templateId,
     commentaryIntensity: ftGen.line.intensity,
@@ -15937,18 +16237,57 @@ export function buildThreePhaseMatchBroadcast(params: {
       entries: liveEntries,
       initialMomentumState,
       finalMomentumState: liveMomentumState,
+      matchDisciplineState,
+      forceInjurySubMinutes,
+      hadVarControversyInMatch,
     },
     phase3PostMatch: {
       newspaperKicker,
-      newspaperHeadline,
-      subHeadline,
+      newspaperHeadline: auditAndVerifyDisplayCopy({
+        text: newspaperHeadline,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
+      subHeadline: auditAndVerifyDisplayCopy({
+        text: subHeadline,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
       uniqueAngleBadge,
-      mediaHeadlines,
-      leadParagraph,
-      bodyParagraphs,
-      supporterReaction,
-      tacticalVerdict,
-      motmSummary,
+      mediaHeadlines: mediaHeadlines.map((hl) =>
+        auditAndVerifyDisplayCopy({
+          text: hl,
+          userGoals: homeGoals,
+          opponentGoals: awayGoals,
+        })
+      ),
+      leadParagraph: auditAndVerifyDisplayCopy({
+        text: leadParagraph,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
+      bodyParagraphs: bodyParagraphs.map((bp) =>
+        auditAndVerifyDisplayCopy({
+          text: bp,
+          userGoals: homeGoals,
+          opponentGoals: awayGoals,
+        })
+      ),
+      supporterReaction: auditAndVerifyDisplayCopy({
+        text: supporterReaction,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
+      tacticalVerdict: auditAndVerifyDisplayCopy({
+        text: tacticalVerdict,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
+      motmSummary: auditAndVerifyDisplayCopy({
+        text: motmSummary,
+        userGoals: homeGoals,
+        opponentGoals: awayGoals,
+      }),
     },
   };
 }
@@ -16840,6 +17179,129 @@ export function simulateQuantumMatch(
       ),
     })
   );
+
+  // Gabungkan kontribusi seluruh trait berjenjang (BIASA & LANGKA) tanpa batas jumlah
+  const mergeUnlimitedTraitsIntoCatalog = (
+    base: LogicalTraitModifiers,
+    clubSetup: ClubSetup
+  ): LogicalTraitModifiers => {
+    const unlimited = aggregateUnlimitedEntityTraits({
+      club: {
+        id: clubSetup.id,
+        name: clubSetup.name,
+        shortName: clubSetup.name.slice(0, 3).toUpperCase(),
+        presidentName: '',
+        presidentTraits: clubSetup.presidentTraits,
+        stadiumName: '',
+        stadiumCapacity: 40000,
+        marketTier: (clubSetup.marketTier as 'ELITE' | 'CONTENDER' | 'MID_TABLE' | 'CHALLENGER') ?? 'MID_TABLE',
+        clubDNA: '',
+        preferredFormations: [],
+        supporterFanaticism: clubSetup.supporterFanaticism ?? 70,
+        coach: {
+          id: clubSetup.coach.id,
+          name: clubSetup.coach.name,
+          age: clubSetup.coach.age,
+          tacticalRating: clubSetup.coach.tacticalRating ?? clubSetup.coach.rating,
+          playerDevelopment: clubSetup.coach.playerDevelopment ?? 75,
+          preferredPhilosophy: clubSetup.coach.preferredPhilosophy ?? '',
+          preferredFormation: '',
+          contractYearsRemaining: 2,
+          annualSalary: 2,
+          traits: clubSetup.coach.traits,
+        },
+        roster: [],
+        finances: {
+          treasuryCash: 0,
+          deadCapPenalty: 0,
+          mleRemaining: 0,
+          draftPicks: [],
+        },
+        atmosphere: {
+          squadMorale: 70,
+          boardConfidence: 70,
+          supporterMood: clubSetup.supporterMood ?? 70,
+          suspendedPlayerIds: [],
+          recentFormStreak: [],
+        },
+      },
+      startingEleven: clubSetup.startingXI.map(
+        (p) =>
+          ({
+            id: p.id,
+            name: p.name,
+            age: p.age,
+            shirtNumber: 10,
+            primaryPosition: (p.primaryPos ?? 'CM') as TacticalPosition,
+            secondaryPositions: [],
+            attributes: {
+              pace: 70,
+              shooting: 70,
+              passing: 70,
+              dribbling: 70,
+              defending: 70,
+              physical: 70,
+              vision: 70,
+              heading: 70,
+              goalkeeping: 15,
+            },
+            overall: p.baseOvr,
+            potential: p.baseOvr,
+            stamina: p.stamina,
+            injuryMatchesRemaining: p.injuryMatchesRemaining ?? 0,
+            yellowCardsAccumulated: p.yellowCardsAccumulated ?? 0,
+            suspendedMatchesRemaining: p.suspendedMatchesRemaining ?? 0,
+            seasonStats: {
+              appearances: 0,
+              goals: 0,
+              assists: 0,
+              cleanSheets: 0,
+              averageRating: 6.5,
+            },
+            contract: {} as PlayerContract,
+            traits: p.traits,
+          }) as DynastyPlayerEntity
+      ),
+    });
+
+    return {
+      ...base,
+      xgAttackDelta:
+        (base.xgAttackDelta ?? 0) + unlimited.attackRatingDelta * 0.015,
+      xgDefenseDelta:
+        (base.xgDefenseDelta ?? 0) - unlimited.defenseRatingDelta * 0.012,
+      passAccuracyDelta:
+        (base.passAccuracyDelta ?? 0) + unlimited.midfieldControlDelta * 0.004,
+      setPieceBonus:
+        (base.setPieceBonus ?? 0) + unlimited.setPieceDelta * 0.01,
+      staminaDrainMultiplier: clamp(
+        (base.staminaDrainMultiplier ?? 1) * unlimited.staminaDrainMultiplier,
+        0.72,
+        1.45
+      ),
+      injuryRiskMultiplier: clamp(
+        (base.injuryRiskMultiplier ?? 1) * unlimited.injuryRiskMultiplier,
+        0.7,
+        1.85
+      ),
+      cardRiskMultiplier: clamp(
+        (base.cardRiskMultiplier ?? 1) * unlimited.cardRiskMultiplier,
+        0.7,
+        1.85
+      ),
+    };
+  };
+
+  const homeCatalogMerged = mergeUnlimitedTraitsIntoCatalog(
+    homeCatalogEffects,
+    home
+  );
+  const awayCatalogMerged = mergeUnlimitedTraitsIntoCatalog(
+    awayCatalogEffects,
+    away
+  );
+  Object.assign(homeCatalogEffects, homeCatalogMerged);
+  Object.assign(awayCatalogEffects, awayCatalogMerged);
   const homeInfraEffects = aggregateCatalogEffectsForIds(
     collectClubActiveCatalogTraitIds({
       clubId: home.id,
@@ -17026,9 +17488,25 @@ export function simulateQuantumMatch(
     away.strategy,
     awayEvaluatedXI
   );
+  const activeDynamicRivalryMod = home.rivalryModifiers?.hasRivalry
+    ? home.rivalryModifiers
+    : away.rivalryModifiers?.hasRivalry
+      ? away.rivalryModifiers
+      : undefined;
+  const dynamicRivalryCardMult = activeDynamicRivalryMod
+    ? activeDynamicRivalryMod.cardRiskMultiplier
+    : 1.0;
+  const dynamicRivalryXgMult = activeDynamicRivalryMod
+    ? activeDynamicRivalryMod.intensityXgBoost
+    : 1.0;
+  const dynamicRivalryEnergyBoost = activeDynamicRivalryMod
+    ? activeDynamicRivalryMod.stadiumEnergyBoost
+    : 0;
+
   const aggressionTensionBoost =
     (rivalry.isRivalry ? rivalry.aggressionBoost : 0) +
-    (headToHead.revengeSeekerSide !== 'NONE' ? 2 : 0);
+    (headToHead.revengeSeekerSide !== 'NONE' ? 2 : 0) +
+    Math.round(dynamicRivalryEnergyBoost * 0.35);
   const homeAggression: ClubAggressionProfile =
     aggressionTensionBoost > 0
       ? {
@@ -17054,7 +17532,10 @@ export function simulateQuantumMatch(
 
   const effectiveHomeAdvantage = clamp(
     supporterImpact.homeAdvantageMultiplier +
-      homeInfraEffects.homeCrowdAdvantageBonus * 0.4,
+      homeInfraEffects.homeCrowdAdvantageBonus * 0.4 +
+      (home.rivalryModifiers?.hasRivalry
+        ? home.rivalryModifiers.stadiumEnergyBoost * 0.0018
+        : 0),
     0.96,
     1.12
   );
@@ -17124,12 +17605,14 @@ export function simulateQuantumMatch(
     away.id,
     awayAggression,
     {
-      yellowCardMultiplier: rivalryImpact.yellowCardMultiplier,
-      isHighCardWarzone: rivalryImpact.isHighCardWarzone,
+      yellowCardMultiplier:
+        rivalryImpact.yellowCardMultiplier * dynamicRivalryCardMult,
+      isHighCardWarzone:
+        rivalryImpact.isHighCardWarzone || dynamicRivalryCardMult >= 1.25,
       secondYellowChanceBonus: rivalryImpact.secondYellowChanceBonus,
     },
     pitchAndWeather,
-    rivalry.isRivalry,
+    rivalry.isRivalry || Boolean(activeDynamicRivalryMod),
     home.coach.traits ?? [],
     home.campInjuryReduction ?? 0,
     homeInfraEffects.injuryRiskMultiplier,
@@ -17144,12 +17627,14 @@ export function simulateQuantumMatch(
     home.id,
     homeAggression,
     {
-      yellowCardMultiplier: rivalryImpact.yellowCardMultiplier,
-      isHighCardWarzone: rivalryImpact.isHighCardWarzone,
+      yellowCardMultiplier:
+        rivalryImpact.yellowCardMultiplier * dynamicRivalryCardMult,
+      isHighCardWarzone:
+        rivalryImpact.isHighCardWarzone || dynamicRivalryCardMult >= 1.25,
       secondYellowChanceBonus: rivalryImpact.secondYellowChanceBonus,
     },
     pitchAndWeather,
-    rivalry.isRivalry,
+    rivalry.isRivalry || Boolean(activeDynamicRivalryMod),
     away.coach.traits ?? [],
     away.campInjuryReduction ?? 0,
     awayInfraEffects.injuryRiskMultiplier,
@@ -17485,18 +17970,20 @@ export function simulateQuantumMatch(
   };
 
   const homeTraitShotEdge = clamp(
-    (1 + homeInfraEffects.xgAttackDelta * 0.55) *
+    ((1 + homeInfraEffects.xgAttackDelta * 0.55) *
       (1 + awayInfraEffects.xgDefenseDelta * 0.55) +
-      homeCatalogEffects.setPieceBonus * 0.001,
+      homeCatalogEffects.setPieceBonus * 0.001) *
+      dynamicRivalryXgMult,
     0.88,
-    1.16
+    1.18
   );
   const awayTraitShotEdge = clamp(
-    (1 + awayInfraEffects.xgAttackDelta * 0.55) *
+    ((1 + awayInfraEffects.xgAttackDelta * 0.55) *
       (1 + homeInfraEffects.xgDefenseDelta * 0.55) +
-      awayCatalogEffects.setPieceBonus * 0.001,
+      awayCatalogEffects.setPieceBonus * 0.001) *
+      dynamicRivalryXgMult,
     0.88,
-    1.16
+    1.18
   );
 
   const pHomeShotBeatsGk = clamp(
@@ -17827,6 +18314,16 @@ export function simulateQuantumMatch(
   let intervalMomentumState = createInitialMatchMomentumState(
     userSupporterMood ?? supporterImpact.effectiveMatchdayAtmosphere ?? 70
   );
+  if (dynamicRivalryEnergyBoost > 0) {
+    intervalMomentumState = {
+      ...intervalMomentumState,
+      stadiumEnergy: clamp(
+        intervalMomentumState.stadiumEnergy + dynamicRivalryEnergyBoost,
+        0,
+        100
+      ),
+    };
+  }
   if (homeGoalsI1 !== awayGoalsI1) {
     intervalMomentumState = {
       ...intervalMomentumState,
@@ -20168,6 +20665,12 @@ export function simulateQuantumMatch(
       liveMomentumState:
         threePhaseBroadcast.phase2LiveMatch.finalMomentumState ??
         intervalMomentumState,
+      matchDisciplineState:
+        threePhaseBroadcast.phase2LiveMatch.matchDisciplineState,
+      forceInjurySubMinutes:
+        threePhaseBroadcast.phase2LiveMatch.forceInjurySubMinutes,
+      hadVarControversyInMatch:
+        threePhaseBroadcast.phase2LiveMatch.hadVarControversyInMatch,
       quantumPrinciplesSummary: {
         entangledPairCount: Math.floor(
           ([...homeEvaluatedXI, ...awayEvaluatedXI].filter(

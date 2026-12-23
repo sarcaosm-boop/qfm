@@ -28,6 +28,7 @@ interface MatchPrepTabProps {
     away: ClubState;
     isRivalry: boolean;
     rivalryName?: string;
+    dynamicRivalryTierLabel?: string;
     stadiumName: string;
     effectiveAtmosphere: number;
   } | null;
@@ -145,15 +146,25 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
   return (
     <div className="space-y-4">
       <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-4 sm:p-5">
-        <div className="flex items-center justify-between gap-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-emerald-400">
             Pekan {currentWeek} / 38
           </span>
-          {nextMatch?.isRivalry && (
-            <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-              <Swords className="h-3 w-3" />
-              <span>{nextMatch.rivalryName ?? 'Derbi'}</span>
-            </span>
+          {(nextMatch?.dynamicRivalryTierLabel || nextMatch?.isRivalry) && (
+            <div className="flex flex-wrap items-center justify-end gap-1.5">
+              {nextMatch?.dynamicRivalryTierLabel && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                  <Flame className="h-3 w-3" />
+                  <span>{nextMatch.dynamicRivalryTierLabel}</span>
+                </span>
+              )}
+              {nextMatch?.isRivalry && (
+                <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
+                  <Swords className="h-3 w-3" />
+                  <span>{nextMatch.rivalryName ?? 'Derbi'}</span>
+                </span>
+              )}
+            </div>
           )}
         </div>
 

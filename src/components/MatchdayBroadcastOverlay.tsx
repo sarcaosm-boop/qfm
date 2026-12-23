@@ -107,6 +107,14 @@ import {
   NEWS_TOPIC_CATEGORY_LABEL,
   type PublishedMediaNewsItem,
 } from '../data/mediaNews100Catalog';
+import {
+  createInitialInMatchDisciplineState,
+  evaluateTacticalSubstitutionEffect,
+  triggerManagerTouchlineReaction,
+  type InMatchDisciplineAndMedicalState,
+  type ManagerTouchlineExpression,
+} from '../engine/matchDisciplineVarTouchlineEngine';
+import type { ActivePressConferenceQuestion } from '../data/pressConference25Engine';
 
 const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
 const MATCH_AUDIO_MODE_STORAGE_KEY = 'ecfm_match_audio_mode';
@@ -170,6 +178,12 @@ interface MatchdayBroadcastOverlayProps {
   homeStartingXI?: LineupSlotAssignment[];
   awayStartingXI?: LineupSlotAssignment[];
   dualAudioEngineRef?: React.MutableRefObject<MatchDualAudioEngine | null>;
+  isCoachTouchlineBanned?: boolean;
+  pressConferenceQuestions?: ActivePressConferenceQuestion[];
+  onAnswerPressQuestion?: (
+    question: ActivePressConferenceQuestion,
+    optionId: 'A' | 'B' | 'C'
+  ) => void;
   onApplyMidMatchIntervention?: (updatedResult: MatchSimulationResult) => void;
   onComplete: () => void;
 }
@@ -646,6 +660,9 @@ export const MatchdayBroadcastOverlay: React.FC<
   homeStartingXI,
   awayStartingXI,
   dualAudioEngineRef,
+  isCoachTouchlineBanned = false,
+  pressConferenceQuestions = [],
+  onAnswerPressQuestion,
   onApplyMidMatchIntervention,
   onComplete,
 }) => {
@@ -675,8 +692,11 @@ export const MatchdayBroadcastOverlay: React.FC<
   const [draftPressOptionId, setDraftPressOptionId] = useState<
     PressConferenceOption['id'] | null
   >(null);
+  const [answeredPressByQuestionId, setAnsweredPressByQuestionId] = useState<
+    Record<string, 'A' | 'B' | 'C'>
+  >({});
   const [postMatchSubTab, setPostMatchSubTab] = useState<
-    'RESULT_STATS' | 'PRESS_CONF'
+    'RESULT_STATS' | 'PRESS_CONF' | 'MEDIA_PHASE'
   >('RESULT_STATS');
   const [pressOptionHint, setPressOptionHint] = useState<boolean>(false);
   const [preMatchModalOpen, setPreMatchModalOpen] = useState<boolean>(false);
@@ -706,6 +726,15 @@ export const MatchdayBroadcastOverlay: React.FC<
     away?: string;
   }>({});
   const [interventionBanner, setInterventionBanner] = useState<string | null>(null);
+  const [matchDisciplineState, setMatchDisciplineState] =
+    useState<InMatchDisciplineAndMedicalState>(
+      () =>
+        matchResult.matchDisciplineState ?? createInitialInMatchDisciplineState()
+    );
+  const [touchlineMomentumOffset, setTouchlineMomentumOffset] = useState<number>(0);
+  const [touchlineTickerNote, setTouchlineTickerNote] = useState<string | null>(null);
+  const [touchlineCooldownUntilMin, setTouchlineCooldownUntilMin] = useState<number>(0);
+  const autoOpenedInjurySubIdsRef = useRef<Set<string>>(new Set());
   const [frozenModalState, setFrozenModalState] = useState<{
     minute: number;
     homeScore: number;
@@ -986,7 +1015,11 @@ export const MatchdayBroadcastOverlay: React.FC<
         setIsPaused(true);
         return true;
       }
-      if (phase === 'MEDIA_SOCIAL' && !selectedPressOptionId) {
+      if (
+        (phase === 'POST_MATCH' || phase === 'MEDIA_SOCIAL') &&
+        pressConferenceQuestions.length === 0 &&
+        !selectedPressOptionId
+      ) {
         setPressOptionHint(true);
         return false;
       }
@@ -1005,6 +1038,7 @@ export const MatchdayBroadcastOverlay: React.FC<
     showLiveDetails,
     isLiveComplete,
     isPaused,
+    pressConferenceQuestions.length,
     selectedPressOptionId,
   ]);
 
@@ -1513,6 +1547,109 @@ export const MatchdayBroadcastOverlay: React.FC<
       userSide,
     } = frozenModalState;
 
+    let nextSubState = matchDisciplineState;
+    if (pendingSubPairs.length > 0) {
+      const isHalfTimeBreak = minute === 45;
+      const currentGoalDiff =
+        userSide === 'HOME'
+          ? frozenModalState.homeScore - frozenModalState.awayScore
+          : frozenModalState.awayScore - frozenModalState.homeScore;
+      const userRosterCtx =
+        userSide === 'HOME' ? homeTeamContext : awayTeamContext;
+      for (const pair of pendingSubPairs) {
+        const pOut =
+          userRosterCtx.participants.find((p) => p.player.id === pair.playerOutId)
+            ?.player ?? players?.[pair.playerOutId];
+        const pIn =
+          userRosterCtx.participants.find((p) => p.player.id === pair.playerInId)
+            ?.player ?? players?.[pair.playerInId];
+        const subAudit = evaluateTacticalSubstitutionEffect({
+          minute,
+          playerOut: {
+            id: pair.playerOutId,
+            name: pOut?.name ?? 'Pemain',
+            age: (pOut as { age?: number } | undefined)?.age ?? 25,
+            shirtNumber: 10,
+            primaryPosition: 'CM',
+            secondaryPositions: [],
+            attributes: {
+              pace: 70,
+              shooting: 70,
+              passing: 70,
+              dribbling: 70,
+              defending: 70,
+              physical: 70,
+              vision: 70,
+              heading: 70,
+              goalkeeping: 15,
+            },
+            overall: 75,
+            potential: 78,
+            stamina: (pOut as { stamina?: number } | undefined)?.stamina ?? 65,
+            injuryMatchesRemaining: 0,
+            yellowCardsAccumulated: 0,
+            suspendedMatchesRemaining: 0,
+            seasonStats: {
+              appearances: 0,
+              goals: 0,
+              assists: 0,
+              cleanSheets: 0,
+              averageRating: 6.5,
+            },
+            contract: {} as DynastyPlayerEntity['contract'],
+          },
+          playerIn: {
+            id: pair.playerInId,
+            name: pIn?.name ?? 'Pemain Pengganti',
+            age: (pIn as { age?: number } | undefined)?.age ?? 23,
+            shirtNumber: 18,
+            primaryPosition: 'CM',
+            secondaryPositions: [],
+            attributes: {
+              pace: 70,
+              shooting: 70,
+              passing: 70,
+              dribbling: 70,
+              defending: 70,
+              physical: 70,
+              vision: 70,
+              heading: 70,
+              goalkeeping: 15,
+            },
+            overall: 74,
+            potential: 78,
+            stamina: (pIn as { stamina?: number } | undefined)?.stamina ?? 92,
+            injuryMatchesRemaining: 0,
+            yellowCardsAccumulated: 0,
+            suspendedMatchesRemaining: 0,
+            seasonStats: {
+              appearances: 0,
+              goals: 0,
+              assists: 0,
+              cleanSheets: 0,
+              averageRating: 6.5,
+            },
+            contract: {} as DynastyPlayerEntity['contract'],
+          },
+          isHalfTimeBreak,
+          isPlayerOutInjuredOrBooked:
+            Boolean(latestEntry?.forceImmediateSub) ||
+            nextSubState.userYellowCardPlayerIds.includes(pair.playerOutId),
+          currentGoalDiff,
+          state: nextSubState,
+        });
+        if (!subAudit.allowed) {
+          setInterventionBanner(
+            subAudit.blockReason ?? 'Batas pergantian pemain telah tercapai.'
+          );
+          window.setTimeout(() => setInterventionBanner(null), 3500);
+          return;
+        }
+        nextSubState = subAudit.nextState;
+      }
+      setMatchDisciplineState(nextSubState);
+    }
+
     const homeSetup = buildLocalClubSetup(homeClub, matchResult.homeClubId, homeName);
     const awaySetup = buildLocalClubSetup(awayClub, matchResult.awayClubId, awayName);
     const aiSetup = userSide === 'HOME' ? awaySetup : homeSetup;
@@ -1580,7 +1717,34 @@ export const MatchdayBroadcastOverlay: React.FC<
       away: resim.activeAwayPhilosophy,
     });
 
-    onApplyMidMatchIntervention?.(updatedResult);
+    const baseSimDiscipline =
+      updatedResult.matchDisciplineState ?? matchResult.matchDisciplineState;
+    const syncedDisciplineForResult: InMatchDisciplineAndMedicalState = {
+      ...(baseSimDiscipline ?? createInitialInMatchDisciplineState()),
+      userSubsUsedCount: Math.max(
+        baseSimDiscipline?.userSubsUsedCount ?? 0,
+        nextSubState.userSubsUsedCount
+      ),
+      userSubWindowsUsed: Math.max(
+        baseSimDiscipline?.userSubWindowsUsed ?? 0,
+        nextSubState.userSubWindowsUsed
+      ),
+      lastSubMinute:
+        nextSubState.lastSubMinute ?? baseSimDiscipline?.lastSubMinute ?? null,
+      managerYellowCardsInMatch: Math.max(
+        baseSimDiscipline?.managerYellowCardsInMatch ?? 0,
+        matchDisciplineState.managerYellowCardsInMatch
+      ),
+      managerSentOffInMatch: Boolean(
+        baseSimDiscipline?.managerSentOffInMatch ||
+          matchDisciplineState.managerSentOffInMatch
+      ),
+    };
+
+    onApplyMidMatchIntervention?.({
+      ...updatedResult,
+      matchDisciplineState: syncedDisciplineForResult,
+    });
 
     // Posisikan indeks komentar langsung tepat di momen intervensi pertama (atau lanjutan setelah menit beku)
     const nextIdx = Math.min(
@@ -1749,6 +1913,126 @@ export const MatchdayBroadcastOverlay: React.FC<
   const oppClubObj = clubs[
     isUserHome ? matchResult.awayClubId : matchResult.homeClubId
   ];
+
+  const coachTouchlineBanRemaining =
+    (userClubObj?.coachId
+      ? coaches?.[userClubObj.coachId]?.touchlineBanRemaining
+      : 0) ?? 0;
+  const isEffectiveCoachTouchlineBanned = Boolean(
+    isCoachTouchlineBanned ||
+      coachTouchlineBanRemaining > 0 ||
+      matchDisciplineState.managerSentOffInMatch
+  );
+
+  useEffect(() => {
+    if (
+      isLiveComplete ||
+      tacticsModalOpen ||
+      !latestEntry?.forceImmediateSub
+    ) {
+      return;
+    }
+    const key = latestEntry.id ?? `inj_${latestEntry.minute}`;
+    if (autoOpenedInjurySubIdsRef.current.has(key)) return;
+    autoOpenedInjurySubIdsRef.current.add(key);
+    handleOpenTacticsModal();
+    setInterventionBanner(
+      'Cedera di lapangan — silakan lakukan pergantian pemain.'
+    );
+    window.setTimeout(() => setInterventionBanner(null), 4200);
+  }, [
+    handleOpenTacticsModal,
+    isLiveComplete,
+    latestEntry?.forceImmediateSub,
+    latestEntry?.id,
+    latestEntry?.minute,
+    tacticsModalOpen,
+  ]);
+
+  const handleTouchlineReaction = useCallback(
+    (expression: ManagerTouchlineExpression) => {
+      if (isLiveComplete || isEffectiveCoachTouchlineBanned) {
+        return;
+      }
+      const curMin = latestEntry?.minute ?? 1;
+      if (curMin < touchlineCooldownUntilMin) {
+        setInterventionBanner(
+          `Instruksi pinggir lapangan siap kembali di menit ${touchlineCooldownUntilMin}'.`
+        );
+        window.setTimeout(() => setInterventionBanner(null), 2200);
+        return;
+      }
+      const coachName =
+        (userClubObj?.coachId ? coaches?.[userClubObj.coachId]?.name : undefined) ??
+        'Pelatih Kepala';
+      const roll = ((curMin * 37 + matchweek * 19 + expression.length * 11) % 100) / 100;
+      const { outcome, nextState } = triggerManagerTouchlineReaction({
+        minute: curMin,
+        coachName,
+        expression,
+        state: matchDisciplineState,
+        randomRoll: roll,
+      });
+      const simDisc = matchResult.matchDisciplineState;
+      const mergedDiscipline: InMatchDisciplineAndMedicalState = {
+        ...nextState,
+        userYellowCardPlayerIds: Array.from(
+          new Set([
+            ...(simDisc?.userYellowCardPlayerIds ?? []),
+            ...nextState.userYellowCardPlayerIds,
+          ])
+        ),
+        userRedCardPlayerIds: Array.from(
+          new Set([
+            ...(simDisc?.userRedCardPlayerIds ?? []),
+            ...nextState.userRedCardPlayerIds,
+          ])
+        ),
+        opponentRedCardCount: Math.max(
+          simDisc?.opponentRedCardCount ?? 0,
+          nextState.opponentRedCardCount
+        ),
+        newInjuriesInMatch:
+          simDisc?.newInjuriesInMatch && simDisc.newInjuriesInMatch.length > 0
+            ? simDisc.newInjuriesInMatch
+            : nextState.newInjuriesInMatch,
+        newSuspensionsInMatch:
+          simDisc?.newSuspensionsInMatch &&
+          simDisc.newSuspensionsInMatch.length > 0
+            ? simDisc.newSuspensionsInMatch
+            : nextState.newSuspensionsInMatch,
+      };
+      setMatchDisciplineState(mergedDiscipline);
+      onApplyMidMatchIntervention?.({
+        ...matchResult,
+        matchDisciplineState: mergedDiscipline,
+      });
+      setTouchlineMomentumOffset((prev) =>
+        Math.max(-20, Math.min(20, prev + outcome.silentMomentumDelta))
+      );
+      setTouchlineCooldownUntilMin(curMin + 6);
+      setTouchlineTickerNote(outcome.tickerText);
+      const alertPrefix = outcome.managerRedCardIssued
+        ? 'KARTU MERAH PELATIH — '
+        : outcome.managerYellowCardIssued
+          ? 'KARTU KUNING PELATIH — '
+          : '';
+      setInterventionBanner(`${alertPrefix}${outcome.tickerText}`);
+      window.setTimeout(() => setInterventionBanner(null), 4600);
+    },
+    [
+      coaches,
+      isEffectiveCoachTouchlineBanned,
+      isLiveComplete,
+      latestEntry?.minute,
+      matchDisciplineState,
+      matchResult,
+      matchweek,
+      onApplyMidMatchIntervention,
+      touchlineCooldownUntilMin,
+      userClubObj?.coachId,
+    ]
+  );
 
   const postMatchMediaPackage = useMemo(() => {
     const timelineEvents = liveEntries.map((entry) => {
@@ -1975,9 +2259,34 @@ export const MatchdayBroadcastOverlay: React.FC<
     selectedPressOption,
   ]);
 
+  const activePressQuestionsList = useMemo(
+    () => pressConferenceQuestions.slice(0, 2),
+    [pressConferenceQuestions]
+  );
+  const areAllContextualPressAnswered = useMemo(
+    () =>
+      activePressQuestionsList.length > 0 &&
+      activePressQuestionsList.every((q) =>
+        Boolean(answeredPressByQuestionId[q.id])
+      ),
+    [activePressQuestionsList, answeredPressByQuestionId]
+  );
+
   const handleFinishMatchdayWithAtmosphere = () => {
+    if (activePressQuestionsList.length > 0) {
+      if (!areAllContextualPressAnswered) {
+        setPressOptionHint(true);
+        setPostMatchSubTab('PRESS_CONF');
+        setPhase('POST_MATCH');
+        return;
+      }
+      onComplete();
+      return;
+    }
     if (!selectedPressOption) {
       setPressOptionHint(true);
+      setPostMatchSubTab('PRESS_CONF');
+      setPhase('POST_MATCH');
       return;
     }
     if (onCommitAtmosphere) {
@@ -3197,7 +3506,10 @@ export const MatchdayBroadcastOverlay: React.FC<
               matchResult.liveMomentumState ??
               null;
             if (!snap) return null;
-            const bal = Math.max(-50, Math.min(50, snap.userMomentum));
+            const bal = Math.max(
+              -50,
+              Math.min(50, snap.userMomentum + touchlineMomentumOffset)
+            );
             const crowd = Math.max(15, Math.min(100, snap.stadiumEnergy));
             const composure = Math.max(20, Math.min(100, snap.opponentComposure));
             const userShort = isUserHome ? homeShort : awayShort;
@@ -3219,10 +3531,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                       Momentum
                     </span>
                     <span
-                      className={`truncate font-mono font-bold tabular-nums ${momTone}`}
+                      className={`truncate font-bold ${momTone}`}
                     >
                       {momLeader}
-                      {Math.abs(bal) >= 8 ? ` ${bal > 0 ? `+${bal}` : bal}` : ''}
                     </span>
                   </div>
                   <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
@@ -3285,6 +3596,70 @@ export const MatchdayBroadcastOverlay: React.FC<
               </div>
             );
           })()}
+
+          {/* Reaksi Pinggir Lapangan (Touchline) & Status Disiplin Pelatih */}
+          {!isLiveComplete && (latestEntry?.minute ?? 1) < 95 && (
+            <div className="mx-auto mt-1.5 max-w-4xl space-y-1">
+              {isEffectiveCoachTouchlineBanned && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-center text-[10px] font-bold text-rose-200">
+                  {matchDisciplineState.managerSentOffInMatch
+                    ? 'Pelatih diusir ke tribun — reaksi pinggir lapangan dinonaktifkan.'
+                    : `Pelatih sedang menjalani sanksi pinggir lapangan (${Math.max(1, coachTouchlineBanRemaining)} laga) — tombol reaksi dinonaktifkan.`}
+                </div>
+              )}
+              <div className="grid grid-cols-2 gap-1 text-[10px] sm:grid-cols-4">
+                {(
+                  [
+                    {
+                      id: 'CALM_ORGANIZE',
+                      label: 'Tenangkan & Rapikan',
+                      tone: 'border-sky-500/35 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20',
+                    },
+                    {
+                      id: 'PASSIONATE_ENCOURAGE',
+                      label: 'Bakar Semangat',
+                      tone: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20',
+                    },
+                    {
+                      id: 'TACTICAL_DEMAND',
+                      label: 'Instruksi Teknis',
+                      tone: 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20',
+                    },
+                    {
+                      id: 'FURIOUS_PROTEST',
+                      label:
+                        matchDisciplineState.managerYellowCardsInMatch > 0
+                          ? 'Protes Keras !'
+                          : 'Protes Keras',
+                      tone:
+                        matchDisciplineState.managerYellowCardsInMatch > 0
+                          ? 'border-rose-500/50 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
+                          : 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20',
+                    },
+                  ] as const
+                ).map((btn) => (
+                  <button
+                    key={btn.id}
+                    type="button"
+                    disabled={isEffectiveCoachTouchlineBanned}
+                    onClick={() => handleTouchlineReaction(btn.id)}
+                    className={`inline-flex min-h-[36px] items-center justify-center rounded-lg border px-1.5 font-bold transition-colors ${
+                      isEffectiveCoachTouchlineBanned
+                        ? 'cursor-not-allowed border-slate-800 bg-slate-900/70 text-slate-500 opacity-55'
+                        : btn.tone
+                    }`}
+                  >
+                    <span className="truncate">{btn.label}</span>
+                  </button>
+                ))}
+              </div>
+              {touchlineTickerNote && (
+                <p className="mt-1 truncate text-center text-[10px] italic text-slate-300">
+                  {touchlineTickerNote}
+                </p>
+              )}
+            </div>
+          )}
 
           {/* Panel Lipat Detail Laga (Tersembunyi secara default, tertutup otomatis saat siaran dilanjutkan) */}
           {showLiveDetails && (
@@ -3570,11 +3945,6 @@ export const MatchdayBroadcastOverlay: React.FC<
                           &ldquo;{entry.expressiveCommentaryEn}&rdquo;
                         </p>
                       )}
-                      {!isActiveTypingCard && entry.consequenceNote && (
-                        <div className="inline-block rounded-md border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-amber-200/90">
-                          {entry.consequenceNote}
-                        </div>
-                      )}
                     </div>
                   );
                 }
@@ -3681,28 +4051,6 @@ export const MatchdayBroadcastOverlay: React.FC<
                         <p className="text-[11px] italic leading-snug text-amber-200/80">
                           &ldquo;{entry.expressiveCommentaryEn}&rdquo;
                         </p>
-                      )}
-                      {!isActiveTypingCard && entry.consequenceNote && (
-                        <div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-                          <span className="rounded-md border border-slate-700/80 bg-slate-950/75 px-2 py-0.5 text-[10px] font-medium text-slate-300">
-                            {entry.consequenceNote}
-                          </span>
-                          {typeof entry.momentumDelta === 'number' &&
-                            entry.momentumDelta !== 0 && (
-                              <span
-                                className={`rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
-                                  entry.momentumDelta > 0
-                                    ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                    : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                                }`}
-                              >
-                                Momentum{' '}
-                                {entry.momentumDelta > 0
-                                  ? `+${entry.momentumDelta} ${isUserHome ? homeShort : awayShort}`
-                                  : `+${Math.abs(entry.momentumDelta)} ${isUserHome ? awayShort : homeShort}`}
-                              </span>
-                            )}
-                        </div>
                       )}
                     </div>
                   </div>
@@ -5033,41 +5381,65 @@ export const MatchdayBroadcastOverlay: React.FC<
           {/* FASE 2 dirender melalui layout khusus 100dvh flexbox di atas */}
 
           {/* ============================================================= */}
-          {/* FASE 3 & 4: PASCA-LAGA & KONFERENSI PERS (2 SUB-TAB h-[100dvh]) */}
+          {/* FASE 3, 4 & 5: PASCA-LAGA SEKUENSIAL (3 LANGKAH h-[100dvh])   */}
           {/* ============================================================= */}
           {(phase === 'POST_MATCH' || phase === 'MEDIA_SOCIAL') && (
             <div className="flex flex-1 min-h-0 flex-col overflow-hidden">
-              {/* Sub-Tab Bar: Hasil & Statistik | Konferensi Pers */}
+              {/* Sub-Tab Bar: 1. Hasil & Statistik | 2. Konferensi Pers | 3. Fase Media */}
               <div className="shrink-0 border-b border-slate-800 bg-slate-900/95 px-3 py-2 sm:px-6">
-                <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1">
+                <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-950 p-1">
                   <button
                     type="button"
                     onClick={() => {
                       setPostMatchSubTab('RESULT_STATS');
                       setPhase('POST_MATCH');
                     }}
-                    className={`min-h-[44px] rounded-lg px-2 text-xs transition-all ${
+                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                       postMatchSubTab === 'RESULT_STATS'
                         ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                         : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
                     }`}
                   >
-                    Hasil &amp; Statistik
+                    1. Skor &amp; Laga
                   </button>
                   <button
                     type="button"
                     onClick={() => {
-                      onEnterMediaPhase?.();
                       setPostMatchSubTab('PRESS_CONF');
-                      setPhase('MEDIA_SOCIAL');
+                      setPhase('POST_MATCH');
                     }}
-                    className={`min-h-[44px] rounded-lg px-2 text-xs transition-all ${
+                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                       postMatchSubTab === 'PRESS_CONF'
                         ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                         : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
                     }`}
                   >
-                    Konferensi Pers
+                    2. Konferensi Pers
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const pressReady =
+                        activePressQuestionsList.length > 0
+                          ? areAllContextualPressAnswered
+                          : Boolean(selectedPressOption);
+                      if (!pressReady) {
+                        setPressOptionHint(true);
+                        setPostMatchSubTab('PRESS_CONF');
+                        setPhase('POST_MATCH');
+                        return;
+                      }
+                      onEnterMediaPhase?.();
+                      setPostMatchSubTab('MEDIA_PHASE');
+                      setPhase('MEDIA_SOCIAL');
+                    }}
+                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                      postMatchSubTab === 'MEDIA_PHASE'
+                        ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
+                        : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
+                    }`}
+                  >
+                    3. Fase Media
                   </button>
                 </div>
               </div>
@@ -5299,7 +5671,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   </div>
                 )}
 
-                {/* SUB-TAB 2: KONFERENSI PERS */}
+                {/* SUB-TAB 2: KONFERENSI PERS (2 PERTANYAAN KONTEKSTUAL DARI 25 MODEL) */}
                 {postMatchSubTab === 'PRESS_CONF' && (
                   <div className="space-y-3">
                     {/* Baris Suasana Klub + MOTM */}
@@ -5330,129 +5702,219 @@ export const MatchdayBroadcastOverlay: React.FC<
                       </span>
                     </div>
 
-                    {/* Pertanyaan Jurnalis Ringkas */}
-                    <div className="rounded-xl border border-slate-800 bg-slate-900/95 p-3">
-                      <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                        {postMatchMediaPackage.journalistOutlet
-                          ? `${postMatchMediaPackage.journalistOutlet} · Konferensi Pers`
-                          : 'Konferensi Pers Pasca Laga'}
-                      </div>
-                      <p className="mt-1 whitespace-normal break-words text-xs font-medium leading-snug text-slate-100 sm:text-sm">
-                        &ldquo;{postMatchMediaPackage.journalistQuestion}&rdquo;
-                      </p>
-                    </div>
-
-                    {/* 3 Kartu Opsi Jawaban Manajer (Teks Utuh Tanpa Terpotong) */}
-                    {!selectedPressOption ? (
-                      <div className="space-y-2">
-                        {postMatchMediaPackage.options.map((opt) => {
-                          const isPicked = draftPressOptionId === opt.id;
+                    {activePressQuestionsList.length > 0 ? (
+                      <div className="space-y-3">
+                        {activePressQuestionsList.map((q, qIdx) => {
+                          const pickedOptId = answeredPressByQuestionId[q.id];
                           return (
-                            <button
-                              key={opt.id}
-                              type="button"
-                              onClick={() => {
-                                setDraftPressOptionId(opt.id);
-                                setPressOptionHint(false);
-                              }}
-                              className={`min-h-[48px] w-full whitespace-normal break-words rounded-xl border p-3 text-left text-xs leading-snug transition-all ${
-                                isPicked
-                                  ? 'border-emerald-400 bg-emerald-500/20 font-semibold text-white ring-2 ring-emerald-400/50'
-                                  : 'border-slate-700/90 bg-slate-900/95 font-medium text-slate-200 hover:border-slate-500 hover:bg-slate-800/80'
-                              }`}
+                            <div
+                              key={q.id}
+                              className="space-y-2.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5"
                             >
-                              &ldquo;{opt.buttonLabel}&rdquo;
-                            </button>
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                                  Pertanyaan {qIdx + 1}/{activePressQuestionsList.length} ·{' '}
+                                  {q.journalistOutlet}
+                                </span>
+                                <span className="rounded border border-slate-700 bg-slate-950 px-2 py-0.5 text-[10px] font-semibold text-slate-300">
+                                  {q.topicTag}
+                                </span>
+                              </div>
+                              <p className="whitespace-normal break-words text-xs font-medium leading-snug text-slate-100 sm:text-sm">
+                                &ldquo;{q.renderedQuestion}&rdquo;
+                              </p>
+                              <div className="space-y-2">
+                                {q.options.map((opt) => {
+                                  const isChosen = pickedOptId === opt.id;
+                                  const isLockedOut = Boolean(
+                                    pickedOptId && pickedOptId !== opt.id
+                                  );
+                                  return (
+                                    <button
+                                      key={opt.id}
+                                      type="button"
+                                      disabled={Boolean(pickedOptId)}
+                                      onClick={() => {
+                                        if (pickedOptId) return;
+                                        setAnsweredPressByQuestionId((prev) => ({
+                                          ...prev,
+                                          [q.id]: opt.id,
+                                        }));
+                                        setPressOptionHint(false);
+                                        onAnswerPressQuestion?.(q, opt.id);
+                                      }}
+                                      className={`flex min-h-[48px] w-full items-start gap-2.5 whitespace-normal break-words rounded-xl border p-3 text-left text-xs leading-snug transition-all ${
+                                        isChosen
+                                          ? 'border-emerald-400 bg-emerald-500/20 font-semibold text-white ring-1 ring-emerald-400/50'
+                                          : isLockedOut
+                                            ? 'cursor-not-allowed border-slate-800 bg-slate-950/50 text-slate-500 opacity-60'
+                                            : 'border-slate-700/90 bg-slate-950/85 font-medium text-slate-200 hover:border-amber-400/60 hover:bg-slate-800/80'
+                                      }`}
+                                    >
+                                      <span className="mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-slate-700 bg-slate-900 font-mono text-[10px] font-extrabold text-amber-300">
+                                        {opt.id}
+                                      </span>
+                                      <span className="min-w-0 flex-1">
+                                        &ldquo;{opt.label}&rdquo;
+                                      </span>
+                                    </button>
+                                  );
+                                })}
+                              </div>
+                            </div>
                           );
                         })}
-                        {pressOptionHint && (
+                        {pressOptionHint && !areAllContextualPressAnswered && (
                           <p className="rounded-xl border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs font-semibold text-amber-200">
-                            Ketuk salah satu jawaban manajer di atas, lalu tekan Sampaikan Jawaban.
+                            Jawab seluruh pertanyaan jurnalis di atas terlebih dahulu sebelum masuk ke Fase Media.
                           </p>
                         )}
                       </div>
                     ) : (
-                      /* Hasil Berita Media yang Diterbitkan */
-                      <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-3.5">
-                        {selectedPressOption.mediaHeadline && (
-                          <div>
-                            <span className="block text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                              Tajuk Berita Media
-                            </span>
-                            <p className="mt-0.5 font-display text-sm font-extrabold leading-snug text-white">
-                              {selectedPressOption.mediaHeadline}
-                            </p>
+                      <>
+                        {/* Pertanyaan Jurnalis Ringkas (Fallback) */}
+                        <div className="rounded-xl border border-slate-800 bg-slate-900/95 p-3">
+                          <div className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                            {postMatchMediaPackage.journalistOutlet
+                              ? `${postMatchMediaPackage.journalistOutlet} · Konferensi Pers`
+                              : 'Konferensi Pers Pasca Laga'}
                           </div>
-                        )}
-                        <p className="whitespace-normal break-words text-xs italic leading-snug text-emerald-100">
-                          &ldquo;{selectedPressOption.coachQuote}&rdquo;
-                        </p>
-                        {selectedPressOption.coachTipNote && (
-                          <p className="rounded-lg border border-slate-700/80 bg-slate-950/75 px-3 py-2 text-[11px] leading-snug text-slate-200">
-                            <span className="font-bold text-emerald-300">
-                              Tips Asisten:{' '}
-                            </span>
-                            {selectedPressOption.coachTipNote}
+                          <p className="mt-1 whitespace-normal break-words text-xs font-medium leading-snug text-slate-100 sm:text-sm">
+                            &ldquo;{postMatchMediaPackage.journalistQuestion}&rdquo;
                           </p>
-                        )}
-                        {pressCommitPreview.disciplinaryNotices.length > 0 && (
-                          <div className="rounded-lg border border-rose-500/35 bg-rose-950/35 px-3 py-2 text-[11px] text-rose-100">
-                            <p className="font-bold text-rose-300">
-                              Catatan Skorsing Pekan Depan:
+                        </div>
+
+                        {/* 3 Kartu Opsi Jawaban Manajer */}
+                        {!selectedPressOption ? (
+                          <div className="space-y-2">
+                            {postMatchMediaPackage.options.map((opt) => {
+                              const isPicked = draftPressOptionId === opt.id;
+                              return (
+                                <button
+                                  key={opt.id}
+                                  type="button"
+                                  onClick={() => {
+                                    setDraftPressOptionId(opt.id);
+                                    setPressOptionHint(false);
+                                  }}
+                                  className={`min-h-[48px] w-full whitespace-normal break-words rounded-xl border p-3 text-left text-xs leading-snug transition-all ${
+                                    isPicked
+                                      ? 'border-emerald-400 bg-emerald-500/20 font-semibold text-white ring-2 ring-emerald-400/50'
+                                      : 'border-slate-700/90 bg-slate-900/95 font-medium text-slate-200 hover:border-slate-500 hover:bg-slate-800/80'
+                                  }`}
+                                >
+                                  &ldquo;{opt.buttonLabel}&rdquo;
+                                </button>
+                              );
+                            })}
+                            {pressOptionHint && (
+                              <p className="rounded-xl border border-amber-500/40 bg-amber-950/40 px-3 py-2 text-xs font-semibold text-amber-200">
+                                Ketuk salah satu jawaban manajer di atas, lalu tekan Sampaikan Jawaban.
+                              </p>
+                            )}
+                          </div>
+                        ) : (
+                          <div className="space-y-2.5 rounded-2xl border border-emerald-500/35 bg-emerald-950/30 p-3.5">
+                            {selectedPressOption.mediaHeadline && (
+                              <div>
+                                <span className="block text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                                  Tajuk Berita Media
+                                </span>
+                                <p className="mt-0.5 font-display text-sm font-extrabold leading-snug text-white">
+                                  {selectedPressOption.mediaHeadline}
+                                </p>
+                              </div>
+                            )}
+                            <p className="whitespace-normal break-words text-xs italic leading-snug text-emerald-100">
+                              &ldquo;{selectedPressOption.coachQuote}&rdquo;
                             </p>
-                            <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                              {pressCommitPreview.disciplinaryNotices.map(
-                                (notice, idx) => (
-                                  <li key={idx}>{notice}</li>
-                                )
-                              )}
-                            </ul>
                           </div>
                         )}
-                      </div>
+                      </>
                     )}
+                  </div>
+                )}
 
-                    {/* Liputan Media Klub & Konsekuensi Logis Pasca Laga */}
-                    {publishedMediaNews.length > 0 && (
-                      <div className="space-y-2 rounded-xl border border-slate-800 bg-slate-900/95 p-3">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
-                            <Newspaper className="h-3.5 w-3.5 shrink-0" />
-                            <span>Liputan Media &amp; Dampak Klub</span>
-                          </span>
-                          <span className="font-mono text-[10px] text-slate-400">
-                            {publishedMediaNews.slice(0, 2).length} Artikel Terbaru
-                          </span>
-                        </div>
-                        <div className="space-y-2">
-                          {publishedMediaNews.slice(0, 2).map((art) => (
+                {/* SUB-TAB 3: FASE MEDIA (2 BERITA TERBARU) */}
+                {postMatchSubTab === 'MEDIA_PHASE' && (
+                  <div className="space-y-3">
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/95 p-3">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                          <Newspaper className="h-3.5 w-3.5 shrink-0" />
+                          <span>Liputan Media Pasca Laga</span>
+                        </span>
+                        <span className="font-mono text-[10px] text-slate-400">
+                          Pekan {matchweek}
+                        </span>
+                      </div>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-300">
+                        Berikut dua sorotan berita utama yang terbit setelah pertandingan dan konferensi pers usai.
+                      </p>
+                    </div>
+
+                    {publishedMediaNews.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {publishedMediaNews.slice(0, 2).map((art) => (
+                          <article
+                            key={art.id}
+                            className="space-y-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
+                              <span className="rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold uppercase tracking-wide text-amber-200">
+                                {art.outletLabel}
+                              </span>
+                              <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 font-semibold text-slate-300">
+                                {NEWS_TOPIC_CATEGORY_LABEL[art.category] ??
+                                  'Sorotan Media'}
+                              </span>
+                            </div>
+                            <h4 className="font-display text-xs font-extrabold leading-snug text-white break-words sm:text-sm">
+                              {art.headline}
+                            </h4>
+                            <p className="whitespace-normal break-words text-[11px] leading-relaxed text-slate-300">
+                              {art.body}
+                            </p>
+                          </article>
+                        ))}
+                      </div>
+                    ) : weeklyMediaDigest &&
+                      weeklyMediaDigest.newsArticles.length > 0 ? (
+                      <div className="space-y-2.5">
+                        {weeklyMediaDigest.newsArticles
+                          .slice(0, 2)
+                          .map((article) => (
                             <article
-                              key={art.id}
-                              className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/80 p-3"
+                              key={article.id}
+                              className="space-y-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5"
                             >
-                              <div className="flex flex-wrap items-center justify-between gap-1.5 text-[10px]">
-                                <span className="rounded-md border border-amber-500/35 bg-amber-500/15 px-2 py-0.5 font-bold uppercase tracking-wide text-amber-200">
-                                  {art.outletLabel}
+                              <div className="flex items-center justify-between text-[10px]">
+                                <span className="font-bold text-amber-300">
+                                  {article.outletName}
                                 </span>
-                                <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-semibold text-slate-300">
-                                  {NEWS_TOPIC_CATEGORY_LABEL[art.category] ??
-                                    'Sorotan Media'}
+                                <span className="font-mono text-slate-400">
+                                  {article.categoryBadge}
                                 </span>
                               </div>
                               <h4 className="font-display text-xs font-extrabold leading-snug text-white break-words sm:text-sm">
-                                {art.headline}
+                                {article.headline}
                               </h4>
                               <p className="whitespace-normal break-words text-[11px] leading-relaxed text-slate-300">
-                                {art.body}
+                                {article.summary}
                               </p>
-                              <div className="rounded-lg border border-emerald-500/25 bg-emerald-950/25 px-2.5 py-1.5 text-[11px] font-semibold leading-snug text-emerald-200 break-words">
-                                {art.consequenceNote}
-                              </div>
                             </article>
                           ))}
-                        </div>
                       </div>
-                    )}
+                    ) : null}
+
+                    <button
+                      type="button"
+                      onClick={() => setMediaNewsModalOpen(true)}
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:border-amber-400/50 hover:text-amber-200"
+                    >
+                      <Newspaper className="h-4 w-4 shrink-0 text-amber-300" />
+                      <span>Lihat Hasil Lengkap &amp; Berita Liga</span>
+                    </button>
                   </div>
                 )}
               </div>
@@ -5463,42 +5925,74 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={() => {
-                      onEnterMediaPhase?.();
                       setPostMatchSubTab('PRESS_CONF');
-                      setPhase('MEDIA_SOCIAL');
+                      setPhase('POST_MATCH');
                     }}
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-amber-300"
                   >
                     <span>Lanjut ke Konferensi Pers →</span>
                   </button>
-                ) : !selectedPressOption ? (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      if (!draftPressOptionId) {
-                        setPressOptionHint(true);
-                        return;
-                      }
-                      onEnterMediaPhase?.();
-                      setSelectedPressOptionId(draftPressOptionId);
-                      setPressOptionHint(false);
-                    }}
-                    disabled={!draftPressOptionId}
-                    className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold transition-colors ${
-                      draftPressOptionId
-                        ? 'bg-emerald-500 text-slate-950 shadow-lg hover:bg-emerald-400'
-                        : 'cursor-not-allowed border border-slate-700 bg-slate-800/80 text-slate-400'
-                    }`}
-                  >
-                    <span>Sampaikan Jawaban</span>
-                  </button>
+                ) : postMatchSubTab === 'PRESS_CONF' ? (
+                  activePressQuestionsList.length > 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!areAllContextualPressAnswered) {
+                          setPressOptionHint(true);
+                          return;
+                        }
+                        onEnterMediaPhase?.();
+                        setPostMatchSubTab('MEDIA_PHASE');
+                        setPhase('MEDIA_SOCIAL');
+                      }}
+                      className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold transition-colors ${
+                        areAllContextualPressAnswered
+                          ? 'bg-emerald-500 text-slate-950 shadow-lg hover:bg-emerald-400'
+                          : 'border border-slate-700 bg-slate-800/80 text-slate-300'
+                      }`}
+                    >
+                      <span>Lanjut ke Fase Media →</span>
+                    </button>
+                  ) : !selectedPressOption ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (!draftPressOptionId) {
+                          setPressOptionHint(true);
+                          return;
+                        }
+                        setSelectedPressOptionId(draftPressOptionId);
+                        setPressOptionHint(false);
+                      }}
+                      disabled={!draftPressOptionId}
+                      className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-5 text-sm font-extrabold transition-colors ${
+                        draftPressOptionId
+                          ? 'bg-emerald-500 text-slate-950 shadow-lg hover:bg-emerald-400'
+                          : 'cursor-not-allowed border border-slate-700 bg-slate-800/80 text-slate-400'
+                      }`}
+                    >
+                      <span>Sampaikan Jawaban</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onEnterMediaPhase?.();
+                        setPostMatchSubTab('MEDIA_PHASE');
+                        setPhase('MEDIA_SOCIAL');
+                      }}
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-amber-300"
+                    >
+                      <span>Lanjut ke Fase Media →</span>
+                    </button>
+                  )
                 ) : (
                   <button
                     type="button"
                     onClick={handleFinishMatchdayWithAtmosphere}
                     className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400"
                   >
-                    <span>Selesai &amp; Kembali ke Persiapan Laga →</span>
+                    <span>Selesai &amp; Kembali ke Dasbor →</span>
                   </button>
                 )}
               </div>

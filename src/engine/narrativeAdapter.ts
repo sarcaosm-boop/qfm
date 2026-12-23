@@ -39,6 +39,7 @@ export type GameLifecyclePhase =
 export interface ClubAtmosphereState {
   squadMorale: number; // 15 - 98 (default 72)
   boardConfidence: number; // 15 - 98 (default 70)
+  boardTrust?: number; // alias sinkron dengan boardConfidence
   supporterMood: number; // 20 - 98 (default 75)
   suspendedPlayerIds: string[]; // ID pemain yang kena skorsing laga berikutnya
   recentFormStreak: Array<'W' | 'D' | 'L'>; // 5 laga terakhir

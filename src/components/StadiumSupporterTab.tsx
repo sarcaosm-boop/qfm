@@ -294,9 +294,6 @@ export const StadiumSupporterTab: React.FC<StadiumSupporterTabProps> = ({
                   <p className="text-[11px] leading-relaxed text-slate-300">
                     {trait.description}
                   </p>
-                  <p className="text-[10px] leading-snug text-sky-300">
-                    Dampak: {trait.logicalConsequence}
-                  </p>
                 </div>
               );
             })}

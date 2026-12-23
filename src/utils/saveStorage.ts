@@ -406,6 +406,30 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
           -UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS
         )
       : [],
+    activeDispute:
+      parsed.activeDispute && typeof parsed.activeDispute === 'object'
+        ? parsed.activeDispute
+        : null,
+    lastDisputeWeekByTemplate:
+      parsed.lastDisputeWeekByTemplate &&
+      typeof parsed.lastDisputeWeekByTemplate === 'object' &&
+      !Array.isArray(parsed.lastDisputeWeekByTemplate)
+        ? { ...parsed.lastDisputeWeekByTemplate }
+        : {},
+    dynamicRivalries: Array.isArray(parsed.dynamicRivalries)
+      ? parsed.dynamicRivalries.slice(0, 12)
+      : [],
+    usedPressQuestionIds: Array.isArray(parsed.usedPressQuestionIds)
+      ? dedupeUniqueTraitCodes(parsed.usedPressQuestionIds).slice(-30)
+      : [],
+    pendingPressQuestions: Array.isArray(parsed.pendingPressQuestions)
+      ? parsed.pendingPressQuestions.slice(0, 2)
+      : [],
+    lastFinancialLedger:
+      parsed.lastFinancialLedger &&
+      typeof parsed.lastFinancialLedger === 'object'
+        ? parsed.lastFinancialLedger
+        : null,
     calendarState:
       parsed.calendarState ??
       (() => {
@@ -664,6 +688,18 @@ export function compactGameStateForStorage(state: GameState): GameState {
           -UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS
         )
       : [],
+    activeDispute: state.activeDispute ?? null,
+    lastDisputeWeekByTemplate: state.lastDisputeWeekByTemplate ?? {},
+    dynamicRivalries: Array.isArray(state.dynamicRivalries)
+      ? state.dynamicRivalries.slice(0, 12)
+      : [],
+    usedPressQuestionIds: Array.isArray(state.usedPressQuestionIds)
+      ? state.usedPressQuestionIds.slice(-30)
+      : [],
+    pendingPressQuestions: Array.isArray(state.pendingPressQuestions)
+      ? state.pendingPressQuestions.slice(0, 2)
+      : [],
+    lastFinancialLedger: state.lastFinancialLedger ?? null,
     leagueHistory: {
       ...state.leagueHistory,
       headToHeadHistory: dedupedH2hHistory,

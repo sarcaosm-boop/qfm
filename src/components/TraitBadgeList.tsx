@@ -7,11 +7,81 @@ import {
   getMasterTraitById,
   type MasterTraitDefinition,
 } from '../data/masterTraits100Catalog';
+import {
+  getTraitDefinitionById,
+  type TraitRarityTier,
+} from '../engine/organicProgressionAndTraitsEngine';
 
 interface TraitBadgeListProps {
-  traits?: DynamicTrait[] | null;
+  traits?: Array<DynamicTrait | string> | null;
   variant?: 'compact' | 'detailed';
   emptyText?: string;
+}
+
+function getTierBadgeMeta(tier?: TraitRarityTier): {
+  label: string;
+  classes: string;
+} {
+  if (tier === 'RARE') {
+    return {
+      label: 'Langka',
+      classes:
+        'border-amber-400/55 bg-amber-500/20 text-amber-200',
+    };
+  }
+  return {
+    label: 'Biasa',
+    classes:
+      'border-slate-600/70 bg-slate-800/80 text-slate-300',
+  };
+}
+
+function normalizeTraitItem(item: DynamicTrait | string): {
+  trait: DynamicTrait;
+  tier: TraitRarityTier;
+  ownerLabel: string;
+  subCategory?: string;
+  description: string;
+} {
+  const id = typeof item === 'string' ? item : item.id;
+  const tiered = getTraitDefinitionById(id);
+  const master = getMasterTraitById(id);
+  const polarity: DynamicTrait['polarity'] =
+    typeof item === 'string'
+      ? tiered?.polarity ?? 'NEUTRAL'
+      : item.polarity;
+  const name =
+    typeof item === 'string'
+      ? tiered?.name ?? master?.name ?? item
+      : item.name;
+  const description =
+    tiered?.description ??
+    master?.description ??
+    (typeof item === 'string' ? '' : item.description);
+  const tier: TraitRarityTier =
+    tiered?.tier ?? (id.includes('_RAR') ? 'RARE' : 'COMMON');
+  const owner = tiered?.role ?? master?.owner;
+  const ownerLabel =
+    owner === 'PLAYER'
+      ? 'Pemain'
+      : owner === 'COACH'
+        ? 'Pelatih'
+        : owner === 'PRESIDENT'
+          ? 'Presiden Klub'
+          : owner === 'SUPPORTERS' || owner === 'SUPPORTER'
+            ? 'Suporter Klub'
+            : 'Karakter Klub';
+
+  return {
+    trait:
+      typeof item === 'string'
+        ? { id, name, polarity, description }
+        : item,
+    tier,
+    ownerLabel,
+    subCategory: master?.subCategory,
+    description,
+  };
 }
 
 export function getTraitPolarityClasses(polarity: DynamicTrait['polarity']): string {
@@ -38,22 +108,26 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
   emptyText,
 }) => {
   const [selectedTrait, setSelectedTrait] = useState<DynamicTrait | null>(null);
-  const list = Array.isArray(traits) ? traits : [];
+  const list = Array.isArray(traits) ? traits.map(normalizeTraitItem) : [];
 
   if (list.length === 0) {
     if (!emptyText) return null;
     return <p className="text-[11px] text-slate-500">{emptyText}</p>;
   }
 
+  const selectedInfo = selectedTrait
+    ? normalizeTraitItem(selectedTrait)
+    : undefined;
   const selectedMaster = selectedTrait
     ? getMasterTraitById(selectedTrait.id)
     : undefined;
+  const selectedTierMeta = getTierBadgeMeta(selectedInfo?.tier);
 
-  const modalNode = selectedTrait ? (
+  const modalNode = selectedTrait && selectedInfo ? (
     <div
       role="dialog"
       aria-modal="true"
-      aria-label={`Detail sifat ${selectedTrait.name}`}
+      aria-label={`Detail sifat ${selectedInfo.trait.name}`}
       onClick={(e) => {
         e.stopPropagation();
         setSelectedTrait(null);
@@ -69,23 +143,28 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
             <div className="flex flex-wrap items-center gap-1.5">
               <span
                 className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[11px] font-extrabold leading-tight ${getTraitPolarityClasses(
-                  selectedTrait.polarity
+                  selectedInfo.trait.polarity
                 )}`}
               >
-                {selectedTrait.name}
+                {selectedInfo.trait.name}
+              </span>
+              <span
+                className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${selectedTierMeta.classes}`}
+              >
+                {selectedTierMeta.label}
               </span>
               <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                {getTraitOwnerLabel(selectedMaster?.owner)}
+                {selectedInfo.ownerLabel}
               </span>
-              {selectedMaster?.subCategory && (
+              {selectedInfo.subCategory && (
                 <span className="rounded border border-slate-700 bg-slate-950/80 px-1.5 py-0.5 text-[10px] font-semibold text-slate-400">
-                  {selectedMaster.subCategory}
+                  {selectedInfo.subCategory}
                 </span>
               )}
             </div>
-            {typeof selectedTrait.acquiredSeason === 'number' && (
+            {typeof selectedInfo.trait.acquiredSeason === 'number' && (
               <p className="font-mono text-[10px] text-slate-400">
-                Aktif sejak Musim {selectedTrait.acquiredSeason}
+                Aktif sejak Musim {selectedInfo.trait.acquiredSeason}
               </p>
             )}
           </div>
@@ -108,39 +187,17 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
               Deskripsi
             </div>
             <p className="mt-1 leading-relaxed text-slate-200">
-              {selectedMaster ? selectedMaster.description : selectedTrait.description}
+              {selectedInfo.description}
             </p>
           </div>
 
-          {selectedMaster?.logicalConsequence && (
-            <div className="rounded-xl border border-sky-500/30 bg-sky-950/35 p-3">
-              <div className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
-                Konsekuensi Logis
-              </div>
-              <p className="mt-1 leading-relaxed text-sky-100">
-                {selectedMaster.logicalConsequence}
-              </p>
-            </div>
-          )}
-
-          {(selectedTrait.acquiredReason || selectedMaster?.canBeAcquiredTrigger) && (
+          {(selectedInfo.trait.acquiredReason || selectedMaster?.canBeAcquiredTrigger) && (
             <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
               <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-300">
-                Pemicu Karakter
+                Latar Belakang Karakter
               </div>
               <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
-                {selectedTrait.acquiredReason || selectedMaster?.canBeAcquiredTrigger}
-              </p>
-            </div>
-          )}
-
-          {selectedMaster?.canBeLostTrigger && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
-              <div className="text-[10px] font-bold uppercase tracking-wider text-amber-300">
-                Kondisi Perubahan / Hilang
-              </div>
-              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                {selectedMaster.canBeLostTrigger}
+                {selectedInfo.trait.acquiredReason || selectedMaster?.canBeAcquiredTrigger}
               </p>
             </div>
           )}
@@ -164,25 +221,27 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
     return (
       <>
         <div className="flex flex-wrap gap-1.5">
-          {list.map((t) => {
-            const master = getMasterTraitById(t.id);
-            const tooltipText = master
-              ? `${master.name} (${master.subCategory})\n${master.description}\nKonsekuensi Logis: ${master.logicalConsequence}`
-              : t.description;
+          {list.map((entry, idx) => {
+            const tierMeta = getTierBadgeMeta(entry.tier);
             return (
               <button
-                key={t.id}
+                key={`${entry.trait.id}_${idx}`}
                 type="button"
-                title={tooltipText}
+                title={`${entry.trait.name} (${tierMeta.label}) — ${entry.description}`}
                 onClick={(e) => {
                   e.stopPropagation();
-                  setSelectedTrait(t);
+                  setSelectedTrait(entry.trait);
                 }}
-                className={`inline-flex min-h-[28px] max-w-full cursor-pointer touch-manipulation items-center rounded-md border px-2 py-1 text-left text-[10px] font-bold leading-tight transition hover:brightness-110 active:scale-[0.98] ${getTraitPolarityClasses(
-                  t.polarity
+                className={`inline-flex min-h-[28px] max-w-full cursor-pointer touch-manipulation items-center gap-1 rounded-md border px-2 py-1 text-left text-[10px] font-bold leading-tight transition hover:brightness-110 active:scale-[0.98] ${getTraitPolarityClasses(
+                  entry.trait.polarity
                 )}`}
               >
-                <span className="break-words">{t.name}</span>
+                <span className="break-words">{entry.trait.name}</span>
+                <span
+                  className={`shrink-0 rounded border px-1 py-0.2 text-[9px] font-extrabold ${tierMeta.classes}`}
+                >
+                  {tierMeta.label}
+                </span>
               </button>
             );
           })}
@@ -195,15 +254,15 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
   return (
     <>
       <div className="space-y-2">
-        {list.map((t) => {
-          const master = getMasterTraitById(t.id);
+        {list.map((entry, idx) => {
+          const tierMeta = getTierBadgeMeta(entry.tier);
           return (
             <button
-              key={t.id}
+              key={`${entry.trait.id}_${idx}`}
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                setSelectedTrait(t);
+                setSelectedTrait(entry.trait);
               }}
               className="w-full cursor-pointer touch-manipulation rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-left text-xs transition hover:border-slate-700 hover:bg-slate-900/90"
             >
@@ -211,37 +270,31 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
                 <div className="flex flex-wrap items-center gap-1.5">
                   <span
                     className={`inline-flex items-center rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${getTraitPolarityClasses(
-                      t.polarity
+                      entry.trait.polarity
                     )}`}
                   >
-                    {t.name}
+                    {entry.trait.name}
                   </span>
-                  {master?.subCategory && (
+                  <span
+                    className={`rounded border px-1.5 py-0.5 text-[10px] font-extrabold ${tierMeta.classes}`}
+                  >
+                    {tierMeta.label}
+                  </span>
+                  {entry.subCategory && (
                     <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                      {master.subCategory}
+                      {entry.subCategory}
                     </span>
                   )}
                 </div>
-                {typeof t.acquiredSeason === 'number' && (
+                {typeof entry.trait.acquiredSeason === 'number' && (
                   <span className="font-mono text-[10px] text-slate-500">
-                    Sejak Musim {t.acquiredSeason}
+                    Sejak Musim {entry.trait.acquiredSeason}
                   </span>
                 )}
               </div>
               <p className="mt-1.5 text-[11px] leading-relaxed text-slate-300">
-                {master ? master.description : t.description}
+                {entry.description}
               </p>
-              {master?.logicalConsequence && (
-                <p className="mt-1.5 rounded-lg border border-slate-800/80 bg-slate-900/80 px-2.5 py-1.5 text-[10px] leading-relaxed text-sky-200">
-                  <strong className="text-sky-300">Konsekuensi Logis:</strong>{' '}
-                  {master.logicalConsequence}
-                </p>
-              )}
-              {t.acquiredReason && (
-                <p className="mt-1 text-[10px] italic text-slate-400">
-                  Pemicu: {t.acquiredReason}
-                </p>
-              )}
             </button>
           );
         })}

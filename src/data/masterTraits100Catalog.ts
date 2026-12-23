@@ -1252,7 +1252,7 @@ export function deriveSupporterTraitsForClub(params: {
     pushId('SPT_08');
   }
 
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**
@@ -1354,7 +1354,7 @@ export function pickCatalogPlayerTraitIds(params: {
     pushUnique(bonusPool[h % bonusPool.length]);
   }
 
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**
@@ -1428,7 +1428,7 @@ export function pickCatalogCoachTraitIds(params: {
     idx += 1;
   }
 
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**
@@ -1505,7 +1505,7 @@ export function pickCatalogPresidentTraitIds(params: {
     idx += 1;
   }
 
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**

@@ -319,7 +319,7 @@ export function deriveInitialPresidentTraits(params: {
       picked.push(built);
     }
   }
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**
@@ -351,7 +351,7 @@ export function deriveInitialCoachTraits(params: {
       picked.push(built);
     }
   }
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**
@@ -389,7 +389,7 @@ export function deriveInitialPlayerTraits(params: {
       picked.push(built);
     }
   }
-  return picked.slice(0, 2);
+  return picked;
 }
 
 /**

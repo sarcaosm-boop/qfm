@@ -54,6 +54,7 @@ interface HomeDashboardTabProps {
     away: ClubState;
     isRivalry: boolean;
     rivalryName?: string;
+    dynamicRivalryTierLabel?: string;
     stadiumName: string;
     effectiveAtmosphere: number;
   } | null;
@@ -349,7 +350,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 : ''
             }`}
           >
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-emerald-400">
                 {isSeasonFinished
                   ? `Akhir Musim ${season}`
@@ -357,12 +358,23 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                     ? calendarInfo.displayLabel
                     : `Laga ${calendarInfo?.leagueMatchdayNumber ?? currentWeek}/38`}
               </span>
-              {nextMatch?.isRivalry && !isSeasonFinished && (
-                <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
-                  <Swords className="h-3 w-3" />
-                  <span>{nextMatch.rivalryName ?? 'Derbi'}</span>
-                </span>
-              )}
+              {!isSeasonFinished &&
+                (nextMatch?.dynamicRivalryTierLabel || nextMatch?.isRivalry) && (
+                  <div className="flex flex-wrap items-center justify-end gap-1.5">
+                    {nextMatch?.dynamicRivalryTierLabel && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-rose-500/45 bg-rose-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-rose-200">
+                        <Flame className="h-3 w-3" />
+                        <span>{nextMatch.dynamicRivalryTierLabel}</span>
+                      </span>
+                    )}
+                    {nextMatch?.isRivalry && (
+                      <span className="inline-flex shrink-0 items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-300">
+                        <Swords className="h-3 w-3" />
+                        <span>{nextMatch.rivalryName ?? 'Derbi'}</span>
+                      </span>
+                    )}
+                  </div>
+                )}
             </div>
 
             {isSeasonFinished ? (
@@ -517,9 +529,6 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 <p className="text-[11px] font-semibold text-emerald-200/90">
                   Pilihan: {conditionalEventState.resolvedChoiceOutcome.chosenLabel}
                 </p>
-                <p className="text-xs leading-relaxed text-slate-200">
-                  {conditionalEventState.resolvedChoiceOutcome.outcomeSummary}
-                </p>
               </section>
             )}
 
@@ -552,11 +561,6 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                         <p className="mt-1 text-[11px] leading-relaxed text-slate-300">
                           {infoEv.renderedDescription}
                         </p>
-                        {infoEv.autoOutcomeSummary && (
-                          <div className="mt-2 rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[11px] font-semibold leading-relaxed text-emerald-200">
-                            {infoEv.autoOutcomeSummary}
-                          </div>
-                        )}
                       </article>
                     ))}
                 </div>
@@ -830,9 +834,6 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                   <p className="text-[11px] leading-relaxed text-slate-300 break-words">
                     {art.body}
                   </p>
-                  <div className="rounded-xl border border-emerald-500/25 bg-emerald-950/20 px-2.5 py-1.5 text-[11px] font-semibold leading-snug text-emerald-200 break-words">
-                    {art.consequenceNote}
-                  </div>
                 </article>
               ))}
               {publishedMediaNews.length > 10 && (

@@ -37,6 +37,12 @@ import type {
   ResolvedTriggeredEvent,
 } from '../data/conditionalEvents100Engine';
 import type { PublishedMediaNewsItem } from '../data/mediaNews100Catalog';
+import type {
+  ActiveInternalDispute,
+  DynamicRivalryRecord,
+} from '../engine/disputesAndRivalriesEngine';
+import type { ActivePressConferenceQuestion } from '../data/pressConference25Engine';
+import type { WeeklyFinancialLedger } from '../engine/organicProgressionAndTraitsEngine';
 
 export type {
   TacticalPosition,
@@ -197,6 +203,12 @@ export interface GameState {
   conditionalEventState?: WeeklyConditionalEventState;
   publishedMediaNews?: PublishedMediaNewsItem[];
   publishedMediaTemplateIds?: string[];
+  activeDispute?: ActiveInternalDispute | null;
+  lastDisputeWeekByTemplate?: Record<string, number>;
+  dynamicRivalries?: DynamicRivalryRecord[];
+  usedPressQuestionIds?: string[];
+  pendingPressQuestions?: ActivePressConferenceQuestion[];
+  lastFinancialLedger?: WeeklyFinancialLedger | null;
 }
 
 export interface ConditionalEventHistoryItem {

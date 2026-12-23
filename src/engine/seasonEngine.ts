@@ -2700,7 +2700,7 @@ export function validateMatchdaySquadEligibility(params: {
     if (p.stamina < 65) lowStaminaStarterIds.push(pid);
   }
 
-  for (const pid of club.bench) {
+  for (const pid of club.bench.slice(0, 7)) {
     const p = players[pid];
     if (!p) continue;
     if (getPlayerSuspendedRemaining(p) > 0 || getPlayerInjuredRemaining(p) > 0) {
@@ -2784,13 +2784,14 @@ export function validateMatchdaySquadEligibility(params: {
       .join(', ');
     warnings.push({
       code: 'INELIGIBLE_BENCH',
-      severity: 'warning',
-      message: `${ineligibleBenchIds.length} pemain cadangan sedang cedera/skors (${names}) dan tidak bisa masuk lapangan.`,
+      severity: 'error',
+      message: `${ineligibleBenchIds.length} pemain bangku cadangan hari laga sedang cedera/skors (${names}) dan harus diganti sebelum kickoff.`,
       playerIds: ineligibleBenchIds,
     });
   }
 
-  const isEligible = ineligibleStarterIds.length === 0;
+  const isEligible =
+    ineligibleStarterIds.length === 0 && ineligibleBenchIds.length === 0;
   const summaryText =
     warnings.length === 0
       ? 'Skuad hari pertandingan 100% layak dan selaras untuk kickoff.'
