@@ -11,13 +11,16 @@ import {
   PlusCircle,
   Shield,
   Shuffle,
-  Trophy,
   Upload,
   Zap,
 } from 'lucide-react';
 import type { CareerStartMode } from '../engine/inauguralDraftEngine';
 import type { SaveSlotId, SaveSlotMetadata } from '../engine/offlineSaveStorage';
 import type { TutorialPreferenceChoice } from '../data/interactiveTutorialEngine';
+import {
+  DEVELOPER_LOGO_VIDEO_SRC,
+  GAME_EMBLEM_VIDEO_SRC,
+} from './SplashScreen';
 
 export type SetupStep =
   | 'MENU'
@@ -100,16 +103,44 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
       {step === 'MENU' && (
         <div className="space-y-8">
           <div className="flex flex-col items-center text-center">
-            <div className="mb-4 flex h-16 w-16 items-center justify-center rounded-2xl border border-emerald-500/40 bg-gradient-to-br from-emerald-500/20 via-slate-900 to-slate-900 shadow-lg shadow-emerald-950/50">
-              <Trophy className="h-8 w-8 text-emerald-400" />
+            <div className="mb-4 h-36 w-36 overflow-hidden rounded-2xl border border-emerald-500/40 bg-black shadow-xl shadow-emerald-950/60 ring-1 ring-amber-400/25 sm:h-40 sm:w-40">
+              <video
+                src={GAME_EMBLEM_VIDEO_SRC}
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="auto"
+                disablePictureInPicture
+                aria-label="Lambang Quantum Pitch: Football Tactic Sim"
+                className="h-full w-full object-cover object-center"
+              />
             </div>
             <h1 className="font-display text-2xl font-extrabold tracking-tight text-white sm:text-3xl">
               Quantum Pitch: Football Tactic Sim
             </h1>
-            <p className="mt-1 text-xs font-bold tracking-wide text-amber-300">
-              Oleh RIP: Rest in Passive
-            </p>
-            <p className="mt-2 max-w-sm text-xs leading-relaxed text-slate-400 sm:text-sm">
+            <div className="mt-2 inline-flex items-center gap-2 rounded-xl border border-slate-800 bg-black/70 px-2.5 py-1.5">
+              <video
+                src={DEVELOPER_LOGO_VIDEO_SRC}
+                autoPlay
+                loop
+                muted
+                playsInline
+                preload="auto"
+                disablePictureInPicture
+                aria-label="Logo RIP: Rest in Passive"
+                className="h-8 w-8 rounded-md border border-emerald-500/30 object-cover object-center"
+              />
+              <div className="text-left leading-tight">
+                <div className="text-[11px] font-bold tracking-wide text-amber-300">
+                  RIP: Rest in Passive
+                </div>
+                <div className="text-[9px] font-semibold tracking-wider text-emerald-400/90 uppercase">
+                  Code Beyond the Grave
+                </div>
+              </div>
+            </div>
+            <p className="mt-2.5 max-w-sm text-xs leading-relaxed text-slate-400 sm:text-sm">
               Kelola klub Eropa impian Anda secara penuh tanpa koneksi internet.
               Bangun skuad juara dari awal atau pimpin langsung dengan komposisi
               asli.

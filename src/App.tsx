@@ -9458,9 +9458,9 @@ export function App() {
   // ============================================================================
 
   return showSplash ? (
-    <main className="min-h-screen bg-[#080C14] text-white">
+    <main className="min-h-screen bg-black text-white">
       <SplashScreen
-        jargon="ARCHITECT THE SYSTEM. LET IT RUN."
+        jargon="CODE BEYOND THE GRAVE"
         onComplete={() => setShowSplash(false)}
       />
     </main>
