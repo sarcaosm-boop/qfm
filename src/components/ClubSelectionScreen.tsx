@@ -361,11 +361,20 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
           }) => {
             const isSelected = selectedClubId === club.id;
             return (
-              <button
+              <div
                 key={club.id}
-                type="button"
+                role="button"
+                tabIndex={0}
+                aria-pressed={isSelected}
                 onClick={() => setSelectedClubId(club.id)}
-                className={`flex flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
+                onKeyDown={(e) => {
+                  if (e.target !== e.currentTarget) return;
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setSelectedClubId(club.id);
+                  }
+                }}
+                className={`flex cursor-pointer flex-col justify-between rounded-2xl border p-4 text-left transition-colors ${
                   isSelected
                     ? 'border-emerald-400 bg-emerald-950/30 ring-1 ring-emerald-400/50'
                     : 'border-slate-800 bg-slate-900/90 hover:border-slate-700'
@@ -564,7 +573,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
                     <Check className="h-4 w-4 text-emerald-400" />
                   )}
                 </div>
-              </button>
+              </div>
             );
           }
         )}

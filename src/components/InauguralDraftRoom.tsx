@@ -180,10 +180,24 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
     [session, category, sortBy, searchQuery]
   );
 
-  const visibleCandidates = useMemo(
-    () => allFilteredCandidates.slice(0, 80),
-    [allFilteredCandidates]
-  );
+  const countByFilter = useMemo(() => {
+    const counts: Record<string, number> = {
+      ALL: session.availableCoaches.length + session.availablePlayers.length,
+      COACH: session.availableCoaches.length,
+    };
+    for (const f of DRAFT_POSITION_FILTER_TABS) {
+      if (f.id === 'ALL' || f.id === 'COACH') continue;
+      counts[f.id] = getFilteredDraftCandidatesByExactPosition({
+        session,
+        filter: f.id,
+        sortBy,
+        searchQuery: '',
+      }).length;
+    }
+    return counts;
+  }, [session, sortBy]);
+
+  const visibleCandidates = allFilteredCandidates;
 
   const filters = DRAFT_POSITION_FILTER_TABS;
 
@@ -601,6 +615,17 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                   >
                     {isLocked && <span aria-hidden="true">🔒</span>}
                     <span>{f.label}</span>
+                    <span
+                      className={`font-mono text-[10px] tabular-nums ${
+                        isLocked
+                          ? 'text-slate-600'
+                          : active
+                            ? 'text-emerald-100'
+                            : 'text-slate-400'
+                      }`}
+                    >
+                      ({countByFilter[f.id] ?? 0})
+                    </span>
                   </button>
                 );
               })}
@@ -644,10 +669,11 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
               <strong className="text-slate-200">
                 {session.availablePlayers.length}
               </strong>{' '}
-              pemain
-              {visibleCandidates.length < allFilteredCandidates.length
-                ? ` · Menampilkan ${visibleCandidates.length} teratas`
-                : ''}
+              pemain · Menampilkan{' '}
+              <strong className="text-emerald-300">
+                {visibleCandidates.length}
+              </strong>{' '}
+              pilihan
             </div>
           </div>
 

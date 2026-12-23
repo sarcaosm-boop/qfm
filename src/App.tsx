@@ -78,6 +78,7 @@ import {
   buildCoachMarketNewsItems,
   fireClubCoach,
   hireCoachForClub,
+  isInterimCoach,
   runWeeklyAiCoachMarket,
 } from './engine/coachMarketEngine';
 import { calculateAdjustedPlayerValuation } from './engine/balancingAndAntiExploitEngine';
@@ -159,6 +160,7 @@ import {
   signFreeAgentPlayer,
   signProspectToTwoWaySlot,
   toClubEntity,
+  toDynastyCoachEntity,
   validateContractSigning,
   type ClubTradeEntity,
   type DraftOrderSlot,
@@ -2481,8 +2483,13 @@ export function App() {
         })
       );
 
+      const extraCoachPool = Object.values(state.coaches)
+        .filter((c) => !isInterimCoach(c))
+        .map((c) => toDynastyCoachEntity(c));
+
       const createdSession = createInauguralFantasyDraftSession({
         clubs: clubEntities,
+        extraCoachPool,
         seasonYear: 1,
       });
       const activeSession = simulateFantasyDraftUntilUserTurn({
@@ -2521,7 +2528,7 @@ export function App() {
       void persistOfflineCareerSnapshot(nextState);
       notify(
         'success',
-        'Draft Awal Musim dibuka! 20 pelatih & 500 pemain Tim Utama masuk ke pool 26 putaran.'
+        `Draft Awal Musim dibuka! ${createdSession.availableCoaches.length} pelatih & ${createdSession.availablePlayers.length} pemain Tim Utama masuk ke pool 26 putaran.`
       );
       return;
     }
@@ -2989,8 +2996,8 @@ export function App() {
         return prev;
       }
       const picked = Object.values(prev.coaches)
-        .sort((a, b) => b.rating - a.rating)
-        .slice(0, 3);
+        .filter((c) => !isInterimCoach(c))
+        .sort((a, b) => b.rating - a.rating);
       return {
         ...prev,
         draftState: {

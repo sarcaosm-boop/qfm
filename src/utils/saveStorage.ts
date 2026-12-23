@@ -21,6 +21,7 @@ import {
   enrichCoachBaselineFields,
   enrichPlayerBaselineFields,
   resolveClubMarketTier,
+  toDynastyCoachEntity,
 } from '../engine/cbaCapAndDraftEngine';
 import { GameState, SaveSlotSummary } from '../types/game';
 import {
@@ -529,6 +530,37 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       !Array.isArray(parsed.coachLastFiredWeekByClubId)
         ? { ...parsed.coachLastFiredWeekByClubId }
         : {},
+    inauguralDraftSession:
+      parsed.inauguralDraftSession &&
+      typeof parsed.inauguralDraftSession === 'object'
+        ? (() => {
+            const session = parsed.inauguralDraftSession;
+            const draftedIds = new Set(
+              (session.clubs ?? [])
+                .map((c) => c.coach?.id)
+                .filter((id): id is string => Boolean(id))
+            );
+            const existingIds = new Set(
+              (session.availableCoaches ?? []).map((c) => c.id)
+            );
+            const missingCoaches = Object.values(seededCoaches)
+              .filter(
+                (c) =>
+                  !c.isInterim &&
+                  !draftedIds.has(c.id) &&
+                  !existingIds.has(c.id)
+              )
+              .map((c) => toDynastyCoachEntity(c));
+            if (missingCoaches.length === 0) return session;
+            return {
+              ...session,
+              availableCoaches: [
+                ...(session.availableCoaches ?? []),
+                ...missingCoaches,
+              ].sort((a, b) => b.tacticalRating - a.tacticalRating),
+            };
+          })()
+        : parsed.inauguralDraftSession ?? null,
     calendarState:
       parsed.calendarState ??
       (() => {
