@@ -441,7 +441,11 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
                         <div className="text-[9px] text-slate-500">Bugar</div>
                         <div
                           className={`text-xs font-extrabold ${
-                            stamina < 65 ? 'text-rose-300' : 'text-emerald-300'
+                            stamina < 50
+                              ? 'text-rose-300'
+                              : stamina < 65
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
                           }`}
                         >
                           {stamina}%
@@ -523,7 +527,11 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
                     <div className="text-[9px] text-slate-500">Bugar</div>
                     <div
                       className={`text-xs font-extrabold ${
-                        stamina < 65 ? 'text-rose-300' : 'text-emerald-300'
+                        stamina < 50
+                          ? 'text-rose-300'
+                          : stamina < 65
+                            ? 'text-amber-300'
+                            : 'text-emerald-300'
                       }`}
                     >
                       {stamina}%

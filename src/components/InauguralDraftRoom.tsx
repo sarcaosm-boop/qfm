@@ -375,7 +375,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                 <p className="mt-0.5 text-xs text-slate-300">
                   Seluruh {session.totalRounds} putaran (1 pelatih + 25 pemain
                   Tim Utama) telah tuntas. Lanjutkan untuk menjalankan
-                  Auto-Draft 18 pemain Tim Cadangan &amp; Akademi serta melihat
+                  Auto-Draft 18 pemain Tim Cadangan (termasuk U-21) serta melihat
                   Ringkasan Skuad Lengkap sebelum Pra-Musim.
                 </p>
               </div>

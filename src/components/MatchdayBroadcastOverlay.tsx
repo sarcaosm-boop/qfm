@@ -3903,85 +3903,81 @@ export const MatchdayBroadcastOverlay: React.FC<
             );
           })()}
 
-          {/* Reaksi Pinggir Lapangan (Touchline) & Status Disiplin Pelatih */}
-          {!isLiveComplete && (latestEntry?.minute ?? 1) < 95 && (
-            <div className="mx-auto mt-1.5 max-w-4xl space-y-1">
-              <div className="flex items-center justify-between gap-2 px-0.5 text-[10px]">
-                <span className="font-bold uppercase tracking-wider text-slate-400">
-                  Instruksi Pinggir Lapangan
-                </span>
-                <span
-                  className={`rounded-md border px-2 py-0.5 font-mono font-extrabold ${
-                    touchlineAvailability.canTrigger
-                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                      : isEffectiveCoachTouchlineBanned
+          {/* Kendali Penuh Pelatih Kepala — Arahan Taktik Otomatis Tengah Laga */}
+          {!isLiveComplete && (latestEntry?.minute ?? 1) < 95 && (() => {
+            const curMin = latestEntry?.minute ?? 1;
+            const userSideTag: 'HOME' | 'AWAY' = isUserHome ? 'HOME' : 'AWAY';
+            const visibleDirectives = (
+              matchResult.coachDirectives?.directives ?? []
+            )
+              .filter((d) => d.side === userSideTag && d.minute <= curMin)
+              .slice(-2);
+            const activeCoachName =
+              (userClubObj?.coachId ? coaches?.[userClubObj.coachId]?.name : undefined) ??
+              'Pelatih Kepala';
+            return (
+              <div className="mx-auto mt-1.5 max-w-4xl space-y-1">
+                <div className="flex items-center justify-between gap-2 px-0.5 text-[10px]">
+                  <span className="font-bold uppercase tracking-wider text-slate-400">
+                    Arahan Langsung · {isEffectiveCoachTouchlineBanned ? 'Asisten Pelatih' : activeCoachName}
+                  </span>
+                  <span
+                    className={`rounded-md border px-2 py-0.5 font-bold ${
+                      isEffectiveCoachTouchlineBanned
                         ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                        : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                  }`}
-                >
-                  {touchlineAvailability.statusBadge}
-                </span>
-              </div>
-              {isEffectiveCoachTouchlineBanned && (
-                <div className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-center text-[10px] font-bold text-rose-200">
-                  {matchDisciplineState.managerSentOffInMatch
-                    ? 'Pelatih diusir ke tribun — reaksi pinggir lapangan dinonaktifkan.'
-                    : `Pelatih sedang menjalani sanksi pinggir lapangan (${Math.max(1, coachTouchlineBanRemaining)} laga) — tombol reaksi dinonaktifkan.`}
-                </div>
-              )}
-              <div className="grid grid-cols-2 gap-1 text-[10px] sm:grid-cols-4">
-                {(
-                  [
-                    {
-                      id: 'CALM_ORGANIZE',
-                      label: 'Tenangkan & Rapikan',
-                      tone: 'border-sky-500/35 bg-sky-500/10 text-sky-200 hover:bg-sky-500/20',
-                    },
-                    {
-                      id: 'PASSIONATE_ENCOURAGE',
-                      label: 'Bakar Semangat',
-                      tone: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:bg-emerald-500/20',
-                    },
-                    {
-                      id: 'TACTICAL_DEMAND',
-                      label: 'Instruksi Teknis',
-                      tone: 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:bg-amber-500/20',
-                    },
-                    {
-                      id: 'FURIOUS_PROTEST',
-                      label:
-                        matchDisciplineState.managerYellowCardsInMatch > 0
-                          ? 'Protes Keras !'
-                          : 'Protes Keras',
-                      tone:
-                        matchDisciplineState.managerYellowCardsInMatch > 0
-                          ? 'border-rose-500/50 bg-rose-500/20 text-rose-100 hover:bg-rose-500/30'
-                          : 'border-rose-500/35 bg-rose-500/10 text-rose-200 hover:bg-rose-500/20',
-                    },
-                  ] as const
-                ).map((btn) => (
-                  <button
-                    key={btn.id}
-                    type="button"
-                    disabled={!touchlineAvailability.canTrigger}
-                    onClick={() => handleTouchlineReaction(btn.id)}
-                    className={`inline-flex min-h-[48px] items-center justify-center rounded-lg border px-1.5 font-bold transition-colors ${
-                      !touchlineAvailability.canTrigger
-                        ? 'cursor-not-allowed border-slate-800 bg-slate-900/70 text-slate-500 opacity-55'
-                        : btn.tone
+                        : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
                     }`}
                   >
-                    <span className="truncate">{btn.label}</span>
-                  </button>
-                ))}
+                    {isEffectiveCoachTouchlineBanned
+                      ? 'Pelatih Sanksi Tribun'
+                      : 'Kendali Penuh Pelatih'}
+                  </span>
+                </div>
+                {visibleDirectives.length === 0 ? (
+                  <p className="rounded-lg border border-slate-800 bg-slate-950/70 px-2.5 py-1.5 text-center text-[10px] text-slate-400">
+                    Pelatih sedang membaca tempo permainan sebelum mengeluarkan instruksi taktik.
+                  </p>
+                ) : (
+                  <div className="space-y-1">
+                    {visibleDirectives.map((dir) => (
+                      <div
+                        key={dir.id}
+                        className={`rounded-lg border px-2.5 py-1.5 text-[10px] leading-snug ${
+                          dir.outcomeTone === 'POSITIF'
+                            ? 'border-emerald-500/40 bg-emerald-950/45 text-emerald-100'
+                            : dir.outcomeTone === 'NEGATIF'
+                              ? 'border-rose-500/45 bg-rose-950/45 text-rose-100'
+                              : 'border-slate-700 bg-slate-900/80 text-slate-200'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-extrabold">
+                            {dir.minute}&apos; · {dir.orderLabel}
+                          </span>
+                          <span
+                            className={`shrink-0 rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                              dir.outcomeTone === 'POSITIF'
+                                ? 'bg-emerald-500/25 text-emerald-200'
+                                : dir.outcomeTone === 'NEGATIF'
+                                  ? 'bg-rose-500/25 text-rose-200'
+                                  : 'bg-slate-700 text-slate-200'
+                            }`}
+                          >
+                            {dir.outcomeTone === 'POSITIF'
+                              ? 'Efektif'
+                              : dir.outcomeTone === 'NEGATIF'
+                                ? 'Berbalik Buruk'
+                                : 'Berimbang'}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 text-[10px] opacity-90">{dir.narrative}</p>
+                      </div>
+                    ))}
+                  </div>
+                )}
               </div>
-              {touchlineTickerNote && (
-                <p className="mt-1 truncate text-center text-[10px] italic text-slate-300">
-                  {touchlineTickerNote}
-                </p>
-              )}
-            </div>
-          )}
+            );
+          })()}
 
           {/* Panel Lipat Detail Laga (Tersembunyi secara default, tertutup otomatis saat siaran dilanjutkan) */}
           {showLiveDetails && (
@@ -4497,14 +4493,10 @@ export const MatchdayBroadcastOverlay: React.FC<
 
               <div className="flex flex-wrap items-center gap-2">
                 {!isLiveComplete && (latestEntry?.minute ?? 1) < 90 && (
-                  <button
-                    type="button"
-                    onClick={handleOpenTacticsModal}
-                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-indigo-400/60 bg-indigo-500/20 px-3 text-xs font-extrabold text-indigo-100 transition-colors hover:bg-indigo-500/30"
-                  >
+                  <div className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-indigo-500/35 bg-indigo-950/50 px-3 text-[11px] font-bold text-indigo-200">
                     <Users className="h-4 w-4 text-indigo-300" />
-                    <span>Jeda &amp; Taktik</span>
-                  </button>
+                    <span>Taktik Dipegang Pelatih</span>
+                  </div>
                 )}
 
                 <button
@@ -4923,6 +4915,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                               enteredMinute: pt.enteredMinute,
                               currentMinute: frozenModalState.minute,
                               philosophy: activePhil,
+                              position: pt.assignedPosition,
                             });
                             const queuedOut = pendingSubPairs.some(
                               (pair) => pair.playerOutId === pt.player.id
@@ -4931,7 +4924,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                             const staminaColor =
                               stamina >= 65
                                 ? 'bg-emerald-500'
-                                : stamina >= 45
+                                : stamina >= 50
                                   ? 'bg-amber-400'
                                   : 'bg-rose-500';
                             const shirt =
@@ -5809,6 +5802,119 @@ export const MatchdayBroadcastOverlay: React.FC<
                           broadcast.phase3PostMatch.newspaperHeadline}
                       </p>
                     </div>
+
+                    {/* Sorotan Kinerja Wasit (Multi-Trigger Referee Scrutiny) */}
+                    {matchResult.refereeScrutiny && (
+                      <div
+                        className={`space-y-2 rounded-2xl border p-3.5 ${
+                          matchResult.refereeScrutiny.level === 'KONTROVERSI_BESAR'
+                            ? 'border-rose-500/50 bg-rose-950/30'
+                            : matchResult.refereeScrutiny.level === 'SOROTAN'
+                              ? 'border-amber-500/45 bg-amber-950/25'
+                              : 'border-slate-800 bg-slate-900/90'
+                        }`}
+                      >
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-slate-400">
+                              Sorotan Kinerja Wasit
+                            </span>
+                            <h4 className="truncate font-display text-sm font-extrabold text-white">
+                              {matchResult.refereeScrutiny.referee.name}{' '}
+                              <span className="font-sans text-[11px] font-semibold text-slate-300">
+                                · {matchResult.refereeScrutiny.referee.styleLabel}
+                              </span>
+                            </h4>
+                          </div>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                              matchResult.refereeScrutiny.level === 'KONTROVERSI_BESAR'
+                                ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                : matchResult.refereeScrutiny.level === 'SOROTAN'
+                                  ? 'border-amber-400/50 bg-amber-500/20 text-amber-200'
+                                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                            }`}
+                          >
+                            {matchResult.refereeScrutiny.levelLabel}
+                          </span>
+                        </div>
+                        <p className="text-xs font-bold text-white">
+                          {matchResult.refereeScrutiny.headline}
+                        </p>
+                        <p className="text-[11px] leading-relaxed text-slate-200">
+                          {matchResult.refereeScrutiny.summary}
+                        </p>
+                        {matchResult.refereeScrutiny.triggers.length > 0 && (
+                          <div className="flex flex-wrap gap-1.5 pt-0.5">
+                            {matchResult.refereeScrutiny.triggers.map((trg) => (
+                              <span
+                                key={trg.code}
+                                className={`rounded-md border px-2 py-0.5 text-[10px] font-bold ${
+                                  trg.severity === 'TINGGI'
+                                    ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                                    : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                                }`}
+                              >
+                                {trg.label}
+                              </span>
+                            ))}
+                          </div>
+                        )}
+                      </div>
+                    )}
+
+                    {/* Evaluasi Instruksi Pelatih Selama Laga */}
+                    {matchResult.coachDirectives &&
+                      matchResult.coachDirectives.directives.length > 0 && (
+                        <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                              Catatan Keputusan Pelatih di Lapangan
+                            </span>
+                            <span className="text-[10px] text-slate-400">
+                              {matchResult.coachDirectives.directives.length} instruksi terekam
+                            </span>
+                          </div>
+                          <div className="space-y-1.5">
+                            {matchResult.coachDirectives.directives.map((dir) => (
+                              <div
+                                key={dir.id}
+                                className={`rounded-xl border px-3 py-2 text-[11px] leading-snug ${
+                                  dir.outcomeTone === 'POSITIF'
+                                    ? 'border-emerald-500/35 bg-emerald-950/30 text-emerald-50'
+                                    : dir.outcomeTone === 'NEGATIF'
+                                      ? 'border-rose-500/40 bg-rose-950/30 text-rose-50'
+                                      : 'border-slate-800 bg-slate-950/70 text-slate-200'
+                                }`}
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="font-extrabold">
+                                    {dir.minute}&apos; · {dir.orderLabel} ({dir.clubName})
+                                  </span>
+                                  <span
+                                    className={`rounded px-1.5 py-0.5 text-[9px] font-extrabold ${
+                                      dir.outcomeTone === 'POSITIF'
+                                        ? 'bg-emerald-500/25 text-emerald-200'
+                                        : dir.outcomeTone === 'NEGATIF'
+                                          ? 'bg-rose-500/25 text-rose-200'
+                                          : 'bg-slate-700 text-slate-200'
+                                    }`}
+                                  >
+                                    {dir.outcomeTone === 'POSITIF'
+                                      ? 'Berdampak Positif'
+                                      : dir.outcomeTone === 'NEGATIF'
+                                        ? 'Berdampak Negatif'
+                                        : 'Netral'}
+                                  </span>
+                                </div>
+                                <p className="mt-1 text-[10px] text-slate-300">
+                                  {dir.narrative}
+                                </p>
+                              </div>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                     {/* MOTM + 2-Column Main Stats */}
                     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">

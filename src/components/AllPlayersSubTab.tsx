@@ -369,7 +369,11 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                       <div className="text-[10px] text-slate-500">Bugar</div>
                       <div
                         className={`font-mono text-sm font-extrabold tabular-nums ${
-                          stamina < 65 ? 'text-rose-300' : 'text-emerald-300'
+                          stamina < 50
+                            ? 'text-rose-300'
+                            : stamina < 65
+                              ? 'text-amber-300'
+                              : 'text-emerald-300'
                         }`}
                       >
                         {stamina}%

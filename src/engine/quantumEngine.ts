@@ -43,6 +43,20 @@ import {
 import { aggregateUnlimitedEntityTraits } from './organicProgressionAndTraitsEngine';
 import { auditAndVerifyDisplayCopy } from '../data/pressConference25Engine';
 import { resolveGoalAttemptWithVarSync } from './varMomentumAndMedicalFix';
+import {
+  FITNESS_THRESHOLDS,
+  computeStaminaPerformanceMultiplier,
+  computeStartingFatigueStrainFactor,
+  getPositionExertionFactor,
+} from './fitnessSystem';
+import {
+  generateAutonomousCoachDirectives,
+  type CoachDirectivesMatchSummary,
+} from './coachInMatchDirectivesEngine';
+import {
+  evaluateMatchRefereeScrutiny,
+  type MatchRefereeScrutinyReport,
+} from './refereeScrutinyEngine';
 
 export type PositionCode =
   | 'GK'
@@ -3938,6 +3952,8 @@ export interface MatchSimulationResult {
   matchDisciplineState?: InMatchDisciplineAndMedicalState;
   forceInjurySubMinutes?: number[];
   hadVarControversyInMatch?: boolean;
+  coachDirectives?: CoachDirectivesMatchSummary;
+  refereeScrutiny?: MatchRefereeScrutinyReport;
 }
 
 export interface PostMatchPlayerConsequence {
@@ -4995,8 +5011,7 @@ export function evaluateStartingXI(
 
     const positionMultiplier = getPositionFitMultiplier(player, assignedPos);
 
-    const staminaNorm = clamp(player.stamina, 0, 100) / 100;
-    const staminaMultiplier = 0.52 + 0.48 * Math.pow(staminaNorm, 1.15);
+    const staminaMultiplier = computeStaminaPerformanceMultiplier(player.stamina);
 
     // Hitung chemistry khusus satu timnas (0% bonus kesamaan klub asal)
     const chemEntities: DynastyPlayerEntity[] = normalizedXI.map((xp) => ({
@@ -5660,8 +5675,7 @@ function createSubEvaluatedSlot(params: {
       : replacement.secondaryPos === starterSlot.assignedPos
       ? 0.9
       : 0.72;
-  const stamMult =
-    0.52 + 0.48 * Math.pow(clamp(replacement.stamina, 0, 100) / 100, 1.15);
+  const stamMult = computeStaminaPerformanceMultiplier(replacement.stamina);
 
   const subHarmony = computePlayerHarmonyScore({
     player: replacement,
@@ -5740,7 +5754,7 @@ function executeInMatchAutomaticSubstitutions(params: {
       (s) =>
         s.assignedPos !== 'GK' &&
         s.player.originClubId !== 'academy' &&
-        s.player.stamina <= 68 &&
+        s.player.stamina <= FITNESS_THRESHOLDS.EARLY_SUB_MAX &&
         !redCardedIds.has(s.player.id)
     )
     .sort((a, b) => a.player.stamina - b.player.stamina);
@@ -5754,17 +5768,17 @@ function executeInMatchAutomaticSubstitutions(params: {
       bench,
       usedBenchIds,
       tiredStarter.assignedPos,
-      70
+      68
     );
     if (!replacement) continue;
 
     const st = tiredStarter.player.stamina;
     let minRange = 35;
     let maxRange = 45;
-    if (st < 52) {
+    if (st < 45) {
       minRange = 12;
       maxRange = 22;
-    } else if (st <= 61) {
+    } else if (st <= 53) {
       minRange = 23;
       maxRange = 34;
     }
@@ -5862,12 +5876,17 @@ function executeInMatchAutomaticSubstitutions(params: {
         !subbedOutStarterIds.has(s.player.id)
     )
     .map((s) => {
-      const projectedStaminaAt60 = s.player.stamina - club.strategy.staminaDrain * 0.65;
+      const posLoad = getPositionExertionFactor(s.assignedPos);
+      const projectedStaminaAt60 =
+        s.player.stamina - club.strategy.staminaDrain * 0.65 * posLoad;
       const hasYellow = teamEvents.some(
         (e) => e.playerId === s.player.id && e.type === 'YELLOW_CARD'
       );
+      const subThreshold = FITNESS_THRESHOLDS.SECOND_HALF_SUB_PROJECTION_MAX;
       const fatigueNeed =
-        (projectedStaminaAt60 < 68 ? (68 - projectedStaminaAt60) * 1.4 : 0) +
+        (projectedStaminaAt60 < subThreshold
+          ? (subThreshold - projectedStaminaAt60) * 1.4
+          : 0) +
         (s.h2hDelta < -2.5 ? Math.abs(s.h2hDelta) * 0.8 : 0) +
         (s.harmonyScore < 55 ? (55 - s.harmonyScore) * 0.35 : 0) +
         (hasYellow ? 5.5 : 0);
@@ -5905,7 +5924,9 @@ function executeInMatchAutomaticSubstitutions(params: {
     usedBenchIds.add(replacement.id);
 
     const reason: SubstitutionReason =
-      candidate.projectedStaminaAt60 < 68 ? 'FATIGUE' : 'TACTICAL';
+      candidate.projectedStaminaAt60 < FITNESS_THRESHOLDS.SECOND_HALF_SUB_PROJECTION_MAX
+        ? 'FATIGUE'
+        : 'TACTICAL';
 
     const subSlot = createSubEvaluatedSlot({
       club,
@@ -6826,9 +6847,24 @@ export function computeEffectiveInMatchStamina(params: {
   enteredMinute: number;
   currentMinute: number;
   philosophy: string;
+  position?: string;
+  weather?: string;
+  traitStaminaMult?: number;
 }): number {
-  const { baseStamina, age, enteredMinute, currentMinute, philosophy } = params;
+  const {
+    baseStamina,
+    age,
+    enteredMinute,
+    currentMinute,
+    philosophy,
+    position,
+    weather,
+    traitStaminaMult = 1.0,
+  } = params;
   const minutesPlayed = Math.max(0, currentMinute - Math.max(0, enteredMinute));
+  if (minutesPlayed <= 0) {
+    return Math.max(15, Math.min(100, Math.round(baseStamina)));
+  }
 
   const highIntensityTactics = [
     'Gegenpressing',
@@ -6838,24 +6874,33 @@ export function computeEffectiveInMatchStamina(params: {
   ];
   const lowTempoTactics = ['Park the Bus', 'Catenaccio'];
 
-  let drainPerMinute = 0.33;
-  if (highIntensityTactics.includes(philosophy)) drainPerMinute = 0.42;
-  else if (lowTempoTactics.includes(philosophy)) drainPerMinute = 0.24;
+  // Skala selaras dengan beban 90 menit aktual (Balanced CM ≈ 18, Gegenpress CM ≈ 22, GK ≈ 7)
+  let baseDrain90 = 16.5;
+  if (highIntensityTactics.includes(philosophy)) baseDrain90 = 19.5;
+  else if (lowTempoTactics.includes(philosophy)) baseDrain90 = 14.5;
 
-  // Kelelahan tambahan di atas menit ke-65 untuk pemain veteran (31+ tahun)
-  let lateAgeMultiplier = 1.0;
-  if (currentMinute >= 65 && age >= 31) {
-    lateAgeMultiplier = age >= 34 ? 1.32 : 1.2;
-  }
+  const posFactor = getPositionExertionFactor(position);
+  const ageFactor =
+    age >= 33 ? 1.24 : age >= 30 ? 1.12 : age <= 22 ? 0.92 : 1.0;
+  const weatherFactor =
+    weather === 'HUMID_WARM' ? (age >= 32 ? 1.18 : 1.14) : 1.0;
+  const startingStrain = computeStartingFatigueStrainFactor(baseStamina);
 
-  // Pemain pengganti (masuk setelah menit 45) mendapat efisiensi kaki segar
-  const freshSubBonus = enteredMinute >= 45 ? 4 : 0;
+  // Kelelahan ekstra menit 65+ untuk pemain veteran
+  const lateAgeMultiplier =
+    currentMinute >= 65 && age >= 31 ? (age >= 34 ? 1.22 : 1.12) : 1.0;
 
-  const remaining =
-    baseStamina -
-    minutesPlayed * drainPerMinute * lateAgeMultiplier +
-    freshSubBonus;
-  return Math.max(18, Math.min(100, Math.round(remaining)));
+  const drainPerMinute =
+    (baseDrain90 / 90) *
+    posFactor *
+    ageFactor *
+    weatherFactor *
+    startingStrain *
+    lateAgeMultiplier *
+    clamp(traitStaminaMult, 0.75, 1.35);
+
+  const remaining = baseStamina - minutesPlayed * drainPerMinute;
+  return Math.max(15, Math.min(100, Math.round(remaining)));
 }
 
 function getPhilosophyAttackDefenseBias(philosophy: string): {
@@ -6910,15 +6955,12 @@ function computeTeamSegmentStrength(
       enteredMinute: pt.enteredMinute,
       currentMinute: minute,
       philosophy,
+      position: pt.assignedPosition,
     });
-    // Penurunan performa bertahap apabila stamina aktif turun di bawah 45%
-    const staminaFactor =
-      liveStamina < 45
-        ? Math.max(0.66, 0.88 - ((45 - liveStamina) / 45) * 0.22)
-        : 0.88 + ((liveStamina - 45) / 55) * 0.12;
-    // Bonus kebugaran kaki segar (+8% efektivitas pressing & lari di menit 70+) bagi pemain pengganti babak kedua
+    const staminaFactor = computeStaminaPerformanceMultiplier(liveStamina);
+    // Bonus kebugaran kaki segar (+5% efektivitas pressing di menit 70+) bagi pemain pengganti babak kedua
     const freshSubPressingBonus =
-      minute >= 70 && pt.enteredMinute >= 45 ? 1.08 : 1.0;
+      minute >= 70 && pt.enteredMinute >= 45 ? 1.05 : 1.0;
     const fitMult = getPositionFitMultiplier(pt.player, pt.assignedPosition);
     return sum + pt.player.overall * staminaFactor * freshSubPressingBonus * fitMult;
   }, 0);
@@ -9757,12 +9799,15 @@ function computeRealisticSeasonStaminaBalance(
     }).staminaDrainMult;
 
     const minutesPlayed = Math.max(1, slot.exitedMinute - slot.enteredMinute);
-    const minuteFraction = clamp(minutesPlayed / 90, 0.1, 1.0);
+    const minuteFraction = clamp(minutesPlayed / 90, 0.08, 1.0);
 
     const baseMatchExertion = 10.5 + strategy.staminaDrain * 0.48;
-    const roleLoad = posExertionMod[slot.assignedPos] ?? 1.0;
+    const roleLoad =
+      posExertionMod[slot.assignedPos] ??
+      getPositionExertionFactor(slot.assignedPos);
     const ageFatigueFactor =
       p.age >= 33 ? 1.24 : p.age >= 30 ? 1.12 : p.age <= 22 ? 0.92 : 1.0;
+    const startingFatigueStrain = computeStartingFatigueStrainFactor(p.stamina);
     const duelExtraDrain =
       slot.h2hDelta < -2.5 ? clamp(Math.abs(slot.h2hDelta) * 0.35, 0, 3.5) : 0;
     const weatherExertionMult = isHumidWarm
@@ -9772,7 +9817,8 @@ function computeRealisticSeasonStaminaBalance(
       : 1.0;
 
     const rawExertion =
-      (baseMatchExertion * roleLoad * ageFatigueFactor + duelExtraDrain) *
+      (baseMatchExertion * roleLoad * ageFatigueFactor * startingFatigueStrain +
+        duelExtraDrain) *
         minuteFraction *
         weatherExertionMult *
         coachStaminaMult *
@@ -9781,7 +9827,7 @@ function computeRealisticSeasonStaminaBalance(
       sampleGaussian(0.75);
 
     const pureExertion = Math.round(
-      clamp(rawExertion, 1, isHumidWarm ? 28 : 25)
+      clamp(rawExertion, 1, isHumidWarm ? 32 : 28)
     );
 
     lossMap[p.id] = pureExertion;
@@ -20716,6 +20762,152 @@ export function simulateQuantumMatch(
     tacticalShifts,
   });
 
+  const homeAvgStamina =
+    homeEvaluatedXI.length > 0
+      ? homeEvaluatedXI.reduce((s, x) => s + (x.player.stamina ?? 80), 0) /
+        homeEvaluatedXI.length
+      : 80;
+  const awayAvgStamina =
+    awayEvaluatedXI.length > 0
+      ? awayEvaluatedXI.reduce((s, x) => s + (x.player.stamina ?? 80), 0) /
+        awayEvaluatedXI.length
+      : 80;
+  const homeAvgMorale =
+    homeEvaluatedXI.length > 0
+      ? homeEvaluatedXI.reduce((s, x) => s + (x.player.morale ?? 70), 0) /
+        homeEvaluatedXI.length
+      : 70;
+  const awayAvgMorale =
+    awayEvaluatedXI.length > 0
+      ? awayEvaluatedXI.reduce((s, x) => s + (x.player.morale ?? 70), 0) /
+        awayEvaluatedXI.length
+      : 70;
+
+  const homeInjuriesInMatch = events.filter(
+    (e) => e.teamId === home.id && e.type === 'INJURY'
+  ).length;
+  const awayInjuriesInMatch = events.filter(
+    (e) => e.teamId === away.id && e.type === 'INJURY'
+  ).length;
+
+  const rivalryHeatNorm = rivalry.isRivalry
+    ? rivalry.intensity === 'HISTORIC_DERBY'
+      ? 0.9
+      : rivalry.intensity === 'FIERCE_RIVALRY'
+        ? 0.65
+        : rivalry.intensity === 'EUROPEAN_GRUDGE'
+          ? 0.5
+          : 0.3
+    : 0;
+
+  const hadVarControversyInMatch = Boolean(
+    threePhaseBroadcast.phase2LiveMatch.hadVarControversyInMatch
+  );
+
+  const coachDirectives = generateAutonomousCoachDirectives({
+    home: {
+      clubId: home.id,
+      clubName: home.name,
+      coachId: home.coach.id,
+      coachName: home.coach.name,
+      tacticalRating: home.coach.tacticalRating ?? 74,
+      traits: home.coach.traits,
+      touchlineBanRemaining: home.coach.touchlineBanRemaining ?? 0,
+      formationName: home.formation.name,
+      strategyName: home.strategy.name,
+      avgStamina: homeAvgStamina,
+      lowStaminaCount: homeEvaluatedXI.filter(
+        (x) => (x.player.stamina ?? 80) < FITNESS_THRESHOLDS.LOW_STAMINA_ALERT_THRESHOLD
+      ).length,
+      morale: homeAvgMorale,
+      yellowCards: matchStats.home.yellowCards,
+      redCards: matchStats.home.redCards,
+      subsUsed: substitutions.filter((s) => s.teamId === home.id).length,
+      goalsFor: homeGoals,
+      goalsAgainst: awayGoals,
+      injuriesCount: homeInjuriesInMatch,
+      isHome: true,
+    },
+    away: {
+      clubId: away.id,
+      clubName: away.name,
+      coachId: away.coach.id,
+      coachName: away.coach.name,
+      tacticalRating: away.coach.tacticalRating ?? 74,
+      traits: away.coach.traits,
+      touchlineBanRemaining: away.coach.touchlineBanRemaining ?? 0,
+      formationName: away.formation.name,
+      strategyName: away.strategy.name,
+      avgStamina: awayAvgStamina,
+      lowStaminaCount: awayEvaluatedXI.filter(
+        (x) => (x.player.stamina ?? 80) < FITNESS_THRESHOLDS.LOW_STAMINA_ALERT_THRESHOLD
+      ).length,
+      morale: awayAvgMorale,
+      yellowCards: matchStats.away.yellowCards,
+      redCards: matchStats.away.redCards,
+      subsUsed: substitutions.filter((s) => s.teamId === away.id).length,
+      goalsFor: awayGoals,
+      goalsAgainst: homeGoals,
+      injuriesCount: awayInjuriesInMatch,
+      isHome: false,
+    },
+    rivalryHeat: rivalryHeatNorm,
+    supporterAtmosphere: supporterImpact.effectiveMatchdayAtmosphere ?? 72,
+    weatherCondition: pitchAndWeather?.weatherLabel ?? '',
+    hasVarDrama: hadVarControversyInMatch,
+  });
+
+  // Hubungkan dampak moral arahan pelatih (positif/negatif) ke status akhir pemain
+  for (const s of homeEvaluatedXI) {
+    const pid = s.player.id;
+    const base = playerNextMorale[pid] ?? s.player.morale ?? 70;
+    playerNextMorale[pid] = Math.max(
+      15,
+      Math.min(99, Math.round(base + coachDirectives.homeNetMorale))
+    );
+  }
+  for (const s of awayEvaluatedXI) {
+    const pid = s.player.id;
+    const base = playerNextMorale[pid] ?? s.player.morale ?? 70;
+    playerNextMorale[pid] = Math.max(
+      15,
+      Math.min(99, Math.round(base + coachDirectives.awayNetMorale))
+    );
+  }
+
+  const commentaryTexts = (
+    threePhaseBroadcast.phase2LiveMatch.entries ?? []
+  ).map((e) => `${e.headline} ${e.commentary}`);
+
+  const refereeScrutiny = evaluateMatchRefereeScrutiny({
+    homeClubName: home.name,
+    awayClubName: away.name,
+    homeGoals,
+    awayGoals,
+    homeFouls: matchStats.home.fouls,
+    awayFouls: matchStats.away.fouls,
+    homeYellowCards: matchStats.home.yellowCards,
+    awayYellowCards: matchStats.away.yellowCards,
+    homeRedCards: matchStats.home.redCards,
+    awayRedCards: matchStats.away.redCards,
+    isRivalry: Boolean(rivalry.isRivalry),
+    hasPitchBrawl: Boolean(pitchBrawl),
+    hadVarControversyInMatch,
+    coachBookedOrSentOff:
+      coachDirectives.homeCoachBooked ||
+      coachDirectives.homeCoachSentOff ||
+      coachDirectives.awayCoachBooked ||
+      coachDirectives.awayCoachSentOff,
+    hadRefereeCoachConflict: coachDirectives.hadCoachRefereeConflict,
+    injuryCountInMatch: homeInjuriesInMatch + awayInjuriesInMatch,
+    goalMinutes: goals.map((g) => g.minute),
+    eventTexts: [
+      ...commentaryTexts,
+      ...matchEvents.map((e) => `${e.title} ${e.narrative}`),
+    ],
+    matchSeedKey: `${home.id}_${away.id}_${homeGoals}_${awayGoals}_${matchStats.home.yellowCards}_${matchStats.away.yellowCards}`,
+  });
+
   return validateMatchIntegrity(
     {
       homeClubId: home.id,
@@ -20779,8 +20971,9 @@ export function simulateQuantumMatch(
         threePhaseBroadcast.phase2LiveMatch.matchDisciplineState,
       forceInjurySubMinutes:
         threePhaseBroadcast.phase2LiveMatch.forceInjurySubMinutes,
-      hadVarControversyInMatch:
-        threePhaseBroadcast.phase2LiveMatch.hadVarControversyInMatch,
+      hadVarControversyInMatch,
+      coachDirectives,
+      refereeScrutiny,
       quantumPrinciplesSummary: {
         entangledPairCount: Math.floor(
           ([...homeEvaluatedXI, ...awayEvaluatedXI].filter(

@@ -56,6 +56,14 @@ import {
   type CleanUiConditionalEvent,
   type CleanUiNewsItem,
 } from './engine/quantumPitchGrandIntegration';
+import { CashTransferMarketTab } from './components/CashTransferMarketTab';
+import {
+  evaluateCashBuyOffer,
+  generateIncomingCashOffersForUserClub,
+  type CashMarketListing,
+  type CashTransferTransactionRecord,
+} from './engine/cashTransferMarketEngine';
+import type { MatchRefereeScrutinyReport } from './engine/refereeScrutinyEngine';
 import { calculateAdjustedPlayerValuation } from './engine/balancingAndAntiExploitEngine';
 import {
   clearMatchSessionLockAfterCompletion,
@@ -505,6 +513,8 @@ function runGrandUnifiedCycleInApp(params: {
   preMatchPlayers?: Record<string, Player>;
   hadVarControversyInMatch?: boolean;
   incrementTotalWeeksElapsed?: boolean;
+  skipStaminaRecovery?: boolean;
+  refereeScrutiny?: MatchRefereeScrutinyReport | null;
 }): {
   nextState: GameState;
   nextAtmosphere: ClubAtmosphereState;
@@ -529,6 +539,8 @@ function runGrandUnifiedCycleInApp(params: {
     preMatchPlayers,
     hadVarControversyInMatch = false,
     incrementTotalWeeksElapsed = true,
+    skipStaminaRecovery = false,
+    refereeScrutiny = null,
   } = params;
 
   const targetClub = gameState.clubs[gamerClubId];
@@ -682,6 +694,8 @@ function runGrandUnifiedCycleInApp(params: {
     publishedNewsTemplateIds: gameState.publishedMediaTemplateIds ?? [],
     usedPressQuestionIds: gameState.usedPressQuestionIds ?? [],
     careerSeed: gameState.careerSeed,
+    skipStaminaRecovery,
+    refereeScrutiny,
   });
 
   const synced = applyClubEntityChangesToGameState({
@@ -845,6 +859,45 @@ function runGrandUnifiedCycleInApp(params: {
       usedPressQuestionIds: cycle.updatedUsedPressQuestionIds,
       pendingPressQuestions: cycle.pressConferenceQuestions,
       lastFinancialLedger: cycle.financialLedger,
+      recentRefereeScrutinyLog: refereeScrutiny
+        ? [refereeScrutiny, ...(gameState.recentRefereeScrutinyLog ?? [])].slice(
+            0,
+            15
+          )
+        : gameState.recentRefereeScrutinyLog ?? [],
+      activeCashOffers: (() => {
+        const existingPending = (gameState.activeCashOffers ?? []).filter(
+          (o) => o.status === 'PENDING' && o.expiresWeek >= activeCalendar.currentWeekOfYear
+        );
+        if (!calInfo.isTransferWindowOpen) return existingPending;
+        const aiList = cycle.updatedAiClubs.map((c, idx) => ({
+          id: c.id,
+          name: c.name,
+          cashBalance: c.cashBalance ?? c.finances?.treasuryCash ?? 25,
+          leagueRank: Math.min(20, idx + 1),
+        }));
+        const userDynRoster = buildAiClubDynastyPlayers(
+          synced.nextClubs[gamerClubId] ?? targetClub,
+          nextPlayers
+        );
+        const newBids = generateIncomingCashOffersForUserClub({
+          userClubId: gamerClubId,
+          userLeagueRank: leagueRank,
+          userRoster: userDynRoster,
+          aiClubs: aiList,
+          dynamicRivalries: cycle.updatedDynamicRivalries,
+          listedPlayerIds: gameState.listedForSalePlayerIds ?? [],
+          calendarWeek: activeCalendar.currentWeekOfYear,
+          isTransferWindowOpen: calInfo.isTransferWindowOpen,
+          careerSeed: cycle.careerSeed,
+        });
+        const existingIds = new Set(existingPending.map((o) => o.playerId));
+        const merged = [
+          ...newBids.filter((b) => !existingIds.has(b.playerId)),
+          ...existingPending,
+        ];
+        return merged.slice(0, 8);
+      })(),
     },
     nextAtmosphere: synced.nextAtmosphere,
     updatedFinances: synced.updatedFinances,
@@ -1046,8 +1099,8 @@ export function App() {
     'MAIN' | 'RESERVE'
   >('MAIN');
   const [officeTransferSubTab, setOfficeTransferSubTab] = useState<
-    'FREE_AGENT' | 'TRADE'
-  >('FREE_AGENT');
+    'CASH_MARKET' | 'FREE_AGENT' | 'TRADE'
+  >('CASH_MARKET');
   const [officeFinanceSubTab, setOfficeFinanceSubTab] = useState<
     'CAP' | 'BACKUP'
   >('CAP');
@@ -4122,13 +4175,14 @@ export function App() {
       activeCalendarInfo.phase === 'PRE_SEASON_CAMP';
     if (isBreakOrHoliday) {
       const aiStaminaGain =
-        activeCalendarInfo.phase === 'POST_SEASON_HOLIDAY' ? 18 : 10;
+        activeCalendarInfo.phase === 'POST_SEASON_HOLIDAY' ? 20 : 12;
       for (const [pid, p] of Object.entries(nextPlayers)) {
         if (updatedGamerIds.has(pid) || p.originClubId === 'academy') continue;
         const nextInj = Math.max(0, getPlayerInjuredRemaining(p) - 1);
+        const cap = nextInj > 0 ? 88 : 100;
         nextPlayers[pid] = {
           ...p,
-          stamina: Math.min(100, (p.stamina ?? 85) + aiStaminaGain),
+          stamina: Math.min(cap, (p.stamina ?? 85) + aiStaminaGain),
           injuredMatchesRemaining: nextInj,
           injuryWeeks: nextInj,
           injuryMatchesRemaining: nextInj,
@@ -4180,6 +4234,7 @@ export function App() {
       activeFinances: updatedGamerFinances,
       activeAtmosphere: nextAtmosphere,
       incrementTotalWeeksElapsed: true,
+      skipStaminaRecovery: isBreakOrHoliday || Boolean(activeCalendarState.activeCampPlan),
     });
     if (grandCycle.financialLedger) {
       setLastFinancialLedger(grandCycle.financialLedger);
@@ -5030,6 +5085,8 @@ export function App() {
             bundle.gamerResult?.hadVarControversyInMatch
           ),
           incrementTotalWeeksElapsed: true,
+          skipStaminaRecovery: true,
+          refereeScrutiny: gamerRes?.refereeScrutiny ?? null,
         });
         nextState = grandCycle.nextState;
         if (grandCycle.financialLedger) {
@@ -5440,6 +5497,7 @@ export function App() {
         preMatchPlayers: bundle.preMatchPlayers,
         hadVarControversyInMatch: Boolean(gamerRes?.hadVarControversyInMatch),
         incrementTotalWeeksElapsed: true,
+        skipStaminaRecovery: true,
       });
 
       nextState = grandCycleMatch.nextState;
@@ -6996,6 +7054,322 @@ export function App() {
       draftedIds: [...prev.draftedIds, prospect.id],
     }));
     notify('success', res.message);
+  };
+
+  const handleToggleListPlayerForSale = (playerId: string) => {
+    setState((prev) => {
+      const current = prev.listedForSalePlayerIds ?? [];
+      const exists = current.includes(playerId);
+      const next = exists
+        ? current.filter((id) => id !== playerId)
+        : [...current, playerId];
+      return { ...prev, listedForSalePlayerIds: next };
+    });
+  };
+
+  const handleBuyPlayerCash = (params: {
+    listing: CashMarketListing;
+    offeredFeeMillions: number;
+  }): { accepted: boolean; counterOfferMillions?: number; message: string } => {
+    if (!activeCbaState || !gamerClub) {
+      return { accepted: false, message: 'Data klub belum siap.' };
+    }
+    const sellerClub = state.clubs[params.listing.sellerClubId];
+    if (!sellerClub) {
+      return { accepted: false, message: 'Klub penjual tidak ditemukan.' };
+    }
+    const sellerRoster = buildAiClubDynastyPlayers(sellerClub, state.players);
+    const negotiation = evaluateCashBuyOffer({
+      listing: params.listing,
+      offeredFeeMillions: params.offeredFeeMillions,
+      buyerTreasuryCash: activeCbaState.finances.treasuryCash,
+      buyerRosterCount: activeCbaState.roster.length,
+      buyerGkCount: activeCbaState.roster.filter((p) => p.position === 'GK').length,
+      sellerRosterCount: sellerRoster.length,
+      sellerGkCount: sellerRoster.filter((p) => p.position === 'GK').length,
+      isTransferWindowOpen: activeCalendarInfo.isTransferWindowOpen,
+      seedKey: `${state.season}_${state.currentWeek}_${params.listing.id}_${params.offeredFeeMillions}`,
+    });
+
+    if (negotiation.decision !== 'ACCEPTED') {
+      return {
+        accepted: false,
+        counterOfferMillions: negotiation.counterOfferMillions,
+        message: negotiation.message,
+      };
+    }
+
+    const fee = Math.round(params.offeredFeeMillions * 100) / 100;
+    const boughtPlayer = params.listing.player;
+    const agreedSalary =
+      negotiation.agreedSalaryMillions ?? params.listing.valuation.annualSalaryEstimate;
+    const agreedYears = negotiation.agreedYears ?? 3;
+
+    const newDynPlayer: DynastyPlayer = {
+      ...boughtPlayer,
+      contract: {
+        ...boughtPlayer.contract,
+        annualSalary: agreedSalary,
+        yearsRemaining: agreedYears,
+        isTwoWay: false,
+      },
+    };
+
+    const nextTreasury = Math.max(
+      0,
+      Math.round((activeCbaState.finances.treasuryCash - fee) * 100) / 100
+    );
+
+    const txRecord: CashTransferTransactionRecord = {
+      id: `TX_BUY_${Date.now()}_${boughtPlayer.id}`,
+      direction: 'BUY',
+      playerId: boughtPlayer.id,
+      playerName: boughtPlayer.name,
+      position: boughtPlayer.position,
+      overall: boughtPlayer.overall,
+      age: boughtPlayer.age,
+      counterpartyClubId: sellerClub.id,
+      counterpartyClubName: sellerClub.name,
+      feeMillions: fee,
+      annualSalaryMillions: agreedSalary,
+      contractYears: agreedYears,
+      season: state.season,
+      week: state.currentWeek,
+      summary: `Membeli ${boughtPlayer.name} dari ${sellerClub.name} seharga €${fee.toFixed(2)}M.`,
+    };
+
+    setState((prev) => {
+      const prevSeller = prev.clubs[sellerClub.id];
+      const prevBuyer = prev.clubs[gamerClub.id];
+      if (!prevSeller || !prevBuyer) return prev;
+      const updatedSeller: ClubState = {
+        ...prevSeller,
+        startingXI: prevSeller.startingXI.filter((id) => id !== boughtPlayer.id),
+        bench: prevSeller.bench.filter((id) => id !== boughtPlayer.id),
+        reserveIds: (prevSeller.reserveIds ?? []).filter((id) => id !== boughtPlayer.id),
+        finances: ensureExtendedClubFinances({
+          ...ensureExtendedClubFinances(prevSeller.finances),
+          treasuryCash: Math.round(
+            ((prevSeller.finances?.treasuryCash ?? 25) + fee) * 100
+          ) / 100,
+        }),
+      };
+      const updatedBuyer: ClubState = {
+        ...prevBuyer,
+        reserveIds: [...(prevBuyer.reserveIds ?? []), boughtPlayer.id],
+        finances: ensureExtendedClubFinances({
+          ...ensureExtendedClubFinances(prevBuyer.finances),
+          treasuryCash: nextTreasury,
+        }),
+      };
+      const prevP = prev.players[boughtPlayer.id];
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [sellerClub.id]: autoSanitizeAiMatchdaySquad({
+            club: updatedSeller,
+            players: prev.players,
+            coaches: prev.coaches,
+            formations: prev.formations,
+            strategies: prev.strategies,
+          }).club,
+          [gamerClub.id]: updatedBuyer,
+        },
+        players: prevP
+          ? {
+              ...prev.players,
+              [boughtPlayer.id]: {
+                ...prevP,
+                clubId: gamerClub.id,
+                contract: newDynPlayer.contract,
+              },
+            }
+          : prev.players,
+        cashTransferHistory: [txRecord, ...(prev.cashTransferHistory ?? [])].slice(0, 40),
+      };
+    });
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      roster: [...prev.roster, newDynPlayer],
+      finances: {
+        ...prev.finances,
+        treasuryCash: nextTreasury,
+      },
+    }));
+
+    notify('success', negotiation.message);
+    return { accepted: true, message: negotiation.message };
+  };
+
+  const executeCashSaleInternal = (params: {
+    player: DynastyPlayer;
+    buyerClubId: string;
+    buyerClubName: string;
+    feeMillions: number;
+    offerId?: string;
+  }): { success: boolean; message: string } => {
+    if (!activeCbaState || !gamerClub) {
+      return { success: false, message: 'Data klub belum siap.' };
+    }
+    if (!activeCalendarInfo.isTransferWindowOpen) {
+      return {
+        success: false,
+        message: 'Jendela transfer sedang tertutup. Penjualan hanya dapat dilakukan saat bursa terbuka.',
+      };
+    }
+    if (activeCbaState.roster.length <= 18) {
+      return {
+        success: false,
+        message: 'Skuad utama berada pada batas minimum (18 pemain).',
+      };
+    }
+    const fee = Math.round(params.feeMillions * 100) / 100;
+    const nextTreasury =
+      Math.round((activeCbaState.finances.treasuryCash + fee) * 100) / 100;
+    const sold = params.player;
+
+    const txRecord: CashTransferTransactionRecord = {
+      id: `TX_SELL_${Date.now()}_${sold.id}`,
+      direction: 'SELL',
+      playerId: sold.id,
+      playerName: sold.name,
+      position: sold.position,
+      overall: sold.overall,
+      age: sold.age,
+      counterpartyClubId: params.buyerClubId,
+      counterpartyClubName: params.buyerClubName,
+      feeMillions: fee,
+      annualSalaryMillions: sold.contract.annualSalary,
+      contractYears: sold.contract.yearsRemaining,
+      season: state.season,
+      week: state.currentWeek,
+      summary: `Menjual ${sold.name} ke ${params.buyerClubName} seharga €${fee.toFixed(2)}M.`,
+    };
+
+    setState((prev) => {
+      const prevSeller = prev.clubs[gamerClub.id];
+      const prevBuyer = prev.clubs[params.buyerClubId];
+      if (!prevSeller) return prev;
+      const updatedSeller: ClubState = {
+        ...prevSeller,
+        startingXI: prevSeller.startingXI.filter((id) => id !== sold.id),
+        bench: prevSeller.bench.filter((id) => id !== sold.id),
+        reserveIds: (prevSeller.reserveIds ?? []).filter((id) => id !== sold.id),
+        finances: ensureExtendedClubFinances({
+          ...ensureExtendedClubFinances(prevSeller.finances),
+          treasuryCash: nextTreasury,
+        }),
+      };
+      const nextClubs: Record<string, ClubState> = {
+        ...prev.clubs,
+        [gamerClub.id]: updatedSeller,
+      };
+      if (prevBuyer) {
+        const buyerTreasury = Math.max(
+          0,
+          Math.round(((prevBuyer.finances?.treasuryCash ?? 25) - fee) * 100) / 100
+        );
+        nextClubs[params.buyerClubId] = autoSanitizeAiMatchdaySquad({
+          club: {
+            ...prevBuyer,
+            reserveIds: [...(prevBuyer.reserveIds ?? []), sold.id],
+            finances: ensureExtendedClubFinances({
+              ...ensureExtendedClubFinances(prevBuyer.finances),
+              treasuryCash: buyerTreasury,
+            }),
+          },
+          players: prev.players,
+          coaches: prev.coaches,
+          formations: prev.formations,
+          strategies: prev.strategies,
+        }).club;
+      }
+      const prevP = prev.players[sold.id];
+      return {
+        ...prev,
+        clubs: nextClubs,
+        players: prevP
+          ? {
+              ...prev.players,
+              [sold.id]: { ...prevP, clubId: params.buyerClubId },
+            }
+          : prev.players,
+        listedForSalePlayerIds: (prev.listedForSalePlayerIds ?? []).filter(
+          (id) => id !== sold.id
+        ),
+        activeCashOffers: (prev.activeCashOffers ?? []).map((o) =>
+          o.id === params.offerId || o.playerId === sold.id
+            ? { ...o, status: o.id === params.offerId ? 'ACCEPTED' : 'REJECTED' }
+            : o
+        ),
+        cashTransferHistory: [txRecord, ...(prev.cashTransferHistory ?? [])].slice(0, 40),
+      };
+    });
+
+    updateGamerCba((prev) => ({
+      ...prev,
+      roster: prev.roster.filter((p) => p.id !== sold.id),
+      finances: {
+        ...prev.finances,
+        treasuryCash: nextTreasury,
+      },
+    }));
+
+    const msg = `${sold.name} resmi dilepas ke ${params.buyerClubName} senilai €${fee.toFixed(2)}M.`;
+    notify('success', msg);
+    return { success: true, message: msg };
+  };
+
+  const handleQuickSellPlayer = (params: {
+    player: DynastyPlayer;
+    feeMillions: number;
+  }): { success: boolean; message: string } => {
+    const aiClubs = Object.values(state.clubs).filter((c) => c.id !== gamerClub?.id);
+    const buyer = aiClubs[0];
+    if (!buyer) {
+      return { success: false, message: 'Tidak ada klub pembeli tersedia.' };
+    }
+    return executeCashSaleInternal({
+      player: params.player,
+      buyerClubId: buyer.id,
+      buyerClubName: buyer.name,
+      feeMillions: params.feeMillions,
+    });
+  };
+
+  const handleRespondIncomingCashOffer = (
+    offerId: string,
+    accept: boolean
+  ): { success: boolean; message: string } => {
+    const offer = (state.activeCashOffers ?? []).find((o) => o.id === offerId);
+    if (!offer || !activeCbaState) {
+      return { success: false, message: 'Tawaran sudah tidak aktif.' };
+    }
+    if (!accept) {
+      setState((prev) => ({
+        ...prev,
+        activeCashOffers: (prev.activeCashOffers ?? []).map((o) =>
+          o.id === offerId ? { ...o, status: 'REJECTED' } : o
+        ),
+      }));
+      return {
+        success: true,
+        message: `Tawaran ${offer.buyerClubName} untuk ${offer.playerName} telah ditolak.`,
+      };
+    }
+    const targetPlayer = activeCbaState.roster.find((p) => p.id === offer.playerId);
+    if (!targetPlayer) {
+      return { success: false, message: 'Pemain tidak lagi berada di skuad utama.' };
+    }
+    return executeCashSaleInternal({
+      player: targetPlayer,
+      buyerClubId: offer.buyerClubId,
+      buyerClubName: offer.buyerClubName,
+      feeMillions: offer.offerAmountMillions,
+      offerId,
+    });
   };
 
   const handleSignFreeAgent = (
@@ -9590,6 +9964,7 @@ export function App() {
                         gamerClubId={gamerClub.id}
                         clubEntities={reserveClubEntities}
                         onChangeDirective={handleChangeReserveDirective}
+                        onPromoteReserveToMain={handlePromoteReserveToMain}
                       />
                     );
                   })()}
@@ -9876,7 +10251,18 @@ export function App() {
                   )}
 
                   {officeSubTab === 'TRANSFER' && activeCalendarInfo.isTransferWindowOpen && (
-                    <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5">
+                    <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setOfficeTransferSubTab('CASH_MARKET')}
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
+                          officeTransferSubTab === 'CASH_MARKET'
+                            ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
+                            : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
+                        }`}
+                      >
+                        Beli / Jual
+                      </button>
                       <button
                         type="button"
                         onClick={() => setOfficeTransferSubTab('FREE_AGENT')}
@@ -9935,6 +10321,44 @@ export function App() {
                       🔒 Bursa transfer sedang tutup. Buka kembali pada periode
                       Pra-Musim (Juli–Agustus) atau Tengah Musim (Januari).
                     </div>
+                  ) : officeSubTab === 'TRANSFER' &&
+                    officeTransferSubTab === 'CASH_MARKET' ? (
+                    <CashTransferMarketTab
+                      gamerClubId={gamerClub.id}
+                      gamerLeagueRank={
+                        Math.max(
+                          1,
+                          computeLeagueStandings(state.clubs).findIndex(
+                            (r) => r.clubId === gamerClub.id
+                          ) + 1
+                        )
+                      }
+                      aiClubs={(() => {
+                        const rows = computeLeagueStandings(state.clubs);
+                        const rankMap = new Map(
+                          rows.map((r, i) => [r.clubId, i + 1])
+                        );
+                        return Object.values(state.clubs)
+                          .filter((c) => c.id !== gamerClub.id)
+                          .map((c) => ({
+                            id: c.id,
+                            name: c.name,
+                            leagueRank: rankMap.get(c.id) ?? 10,
+                            cashBalance: c.finances?.treasuryCash ?? 25,
+                            roster: buildAiClubDynastyPlayers(c, state.players),
+                          }));
+                      })()}
+                      cbaState={activeCbaState}
+                      dynamicRivalries={state.dynamicRivalries ?? []}
+                      isTransferWindowOpen={activeCalendarInfo.isTransferWindowOpen}
+                      listedPlayerIds={state.listedForSalePlayerIds ?? []}
+                      incomingOffers={state.activeCashOffers ?? []}
+                      transferHistory={state.cashTransferHistory ?? []}
+                      onBuyPlayerCash={handleBuyPlayerCash}
+                      onToggleListForSale={handleToggleListPlayerForSale}
+                      onQuickSellPlayer={handleQuickSellPlayer}
+                      onRespondIncomingOffer={handleRespondIncomingCashOffer}
+                    />
                   ) : officeSubTab === 'CONTRACTS' &&
                   officeContractSubTab === 'RESERVE' ? (
                     <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3">

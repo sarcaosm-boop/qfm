@@ -6,6 +6,7 @@
 // ============================================================================
 
 import { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
+import { FITNESS_THRESHOLDS } from './fitnessSystem';
 
 export type DisputeFactionPair =
   | 'PLAYERS_VS_COACH'
@@ -117,7 +118,9 @@ export const INTERNAL_DISPUTE_CATALOG: InternalDisputeTemplate[] = [
     cooldownWeeks: 18,
     conditionCheck: (ctx) =>
       ctx.calendarWeek >= 10 &&
-      ctx.userClub.roster.filter((p) => p.stamina < 76).length >= 4,
+      ctx.userClub.roster.filter(
+        (p) => p.stamina < FITNESS_THRESHOLDS.LOW_STAMINA_ALERT_THRESHOLD
+      ).length >= 4,
     options: [
       {
         id: 'A',

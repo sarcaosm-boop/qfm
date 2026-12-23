@@ -43,6 +43,11 @@ import type {
 } from '../engine/disputesAndRivalriesEngine';
 import type { ActivePressConferenceQuestion } from '../data/pressConference25Engine';
 import type { WeeklyFinancialLedger } from '../engine/organicProgressionAndTraitsEngine';
+import type {
+  CashTransferTransactionRecord,
+  IncomingCashOffer,
+} from '../engine/cashTransferMarketEngine';
+import type { MatchRefereeScrutinyReport } from '../engine/refereeScrutinyEngine';
 
 export type {
   TacticalPosition,
@@ -211,6 +216,10 @@ export interface GameState {
   lastFinancialLedger?: WeeklyFinancialLedger | null;
   careerSeed?: number;
   careerId?: string;
+  cashTransferHistory?: CashTransferTransactionRecord[];
+  activeCashOffers?: IncomingCashOffer[];
+  listedForSalePlayerIds?: string[];
+  recentRefereeScrutinyLog?: MatchRefereeScrutinyReport[];
 }
 
 export interface ConditionalEventHistoryItem {

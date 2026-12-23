@@ -46,6 +46,7 @@ import {
   clearMatchSessionLockAfterCompletion,
 } from './careerSeedAndMatchLockEngine';
 import { advanceUniversalRecoveryAndSuspensions } from './varMomentumAndMedicalFix';
+import { FITNESS_THRESHOLDS } from './fitnessSystem';
 import {
   aggregateTraitsWithDiminishingReturns,
   calculate52WeekBalancedFinances,
@@ -59,6 +60,7 @@ import {
   selectContextualPressQuestionsV2,
 } from './triggersRivalryEscalationAndMobileUx';
 import { simulateWeeklyReserveSquadMatches } from './seasonResetReservesAndLegacyBridge';
+import type { MatchRefereeScrutinyReport } from './refereeScrutinyEngine';
 
 export interface CleanUiEventOption {
   id: 'A' | 'B' | 'C';
@@ -116,6 +118,8 @@ export interface GrandWeeklyCycleInput {
   lastTriggeredWeekByEventId: Record<string, number>;
   publishedNewsTemplateIds: string[];
   usedPressQuestionIds: string[];
+  skipStaminaRecovery?: boolean;
+  refereeScrutiny?: MatchRefereeScrutinyReport | null;
 }
 
 export interface GrandWeeklyCycleOutput {
@@ -289,6 +293,26 @@ export function executeGrandUnifiedWeeklyCycle(
       opponentKeyPlayerName: oppKeyPlayer?.name ?? 'Bintang Lawan',
       existingRivalries: workingRivalries,
     });
+
+    // Hubungkan sorotan kinerja wasit ke panasnya rivalitas dan atmosfer klub
+    const scr = input.refereeScrutiny;
+    if (scr && scr.level !== 'NORMAL') {
+      workingClub = syncClubCashAndBoardState({
+        club: workingClub,
+        moraleDelta: scr.squadMoraleDelta,
+        supporterDelta: scr.supporterMoodDelta,
+      });
+      if (scr.rivalryHeatBonus > 0) {
+        workingRivalries = workingRivalries.map((r) =>
+          r.opponentClubId === opponentClub.id
+            ? {
+                ...r,
+                heat: Math.min(100, (r.heat ?? 50) + scr.rivalryHeatBonus),
+              }
+            : r
+        );
+      }
+    }
   }
 
   // --------------------------------------------------------------------------
@@ -336,6 +360,7 @@ export function executeGrandUnifiedWeeklyCycle(
     isAwayMatchWeek: resolvedIsAwayMatchWeek,
     recentStarterIds,
     minutesPlayedByPlayerId: input.minutesPlayedByPlayerId,
+    skipStaminaRecovery: input.skipStaminaRecovery,
   });
   workingClub = {
     ...organicReport.updatedUserClub,
@@ -388,6 +413,7 @@ export function executeGrandUnifiedWeeklyCycle(
   const updatedAiClubs = applyOrganicDriftToAiClubs({
     aiClubs,
     calendarWeek,
+    skipStaminaRecovery: input.skipStaminaRecovery,
   });
 
   // --------------------------------------------------------------------------
@@ -495,7 +521,9 @@ export function executeGrandUnifiedWeeklyCycle(
     winStreak,
     lossStreak,
     isTransferWindowOpen,
-    hadVarControversy: hadVarControversyInMatch,
+    hadVarControversy:
+      hadVarControversyInMatch ||
+      input.refereeScrutiny?.pressTopicTag === 'VAR_CONTROVERSY',
     hadRedCardOrSuspension: Boolean(
       matchDisciplineState &&
         (matchDisciplineState.userRedCardPlayerIds.length > 0 ||
@@ -505,9 +533,12 @@ export function executeGrandUnifiedWeeklyCycle(
       matchDisciplineState && matchDisciplineState.newInjuriesInMatch.length > 0
     ),
     managerCardOrProtest: Boolean(
-      matchDisciplineState &&
+      (matchDisciplineState &&
         (matchDisciplineState.managerYellowCardsInMatch > 0 ||
-          matchDisciplineState.managerSentOffInMatch)
+          matchDisciplineState.managerSentOffInMatch)) ||
+        input.refereeScrutiny?.triggers.some(
+          (t) => t.code === 'COACH_PROTEST_CLASH'
+        )
     ),
     hasActiveRivalry: Boolean(
       opponentClub &&
@@ -521,7 +552,9 @@ export function executeGrandUnifiedWeeklyCycle(
       workingClub.atmosphere?.boardConfidence ??
       70,
     supporterMood: workingClub.atmosphere?.supporterMood ?? 70,
-    lowStaminaCount: workingClub.roster.filter((p) => p.stamina < 72).length,
+    lowStaminaCount: workingClub.roster.filter(
+      (p) => p.stamina < FITNESS_THRESHOLDS.LOW_STAMINA_ALERT_THRESHOLD
+    ).length,
     featuredPlayerName: featuredPlayer?.name ?? 'Pemain Inti',
     youngPlayerName: youngPlayer?.name,
   };

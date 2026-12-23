@@ -489,6 +489,18 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       typeof parsed.lastFinancialLedger === 'object'
         ? parsed.lastFinancialLedger
         : null,
+    cashTransferHistory: Array.isArray(parsed.cashTransferHistory)
+      ? parsed.cashTransferHistory.slice(0, 40)
+      : [],
+    activeCashOffers: Array.isArray(parsed.activeCashOffers)
+      ? parsed.activeCashOffers.slice(0, 12)
+      : [],
+    listedForSalePlayerIds: Array.isArray(parsed.listedForSalePlayerIds)
+      ? parsed.listedForSalePlayerIds.slice(0, 25)
+      : [],
+    recentRefereeScrutinyLog: Array.isArray(parsed.recentRefereeScrutinyLog)
+      ? parsed.recentRefereeScrutinyLog.slice(0, 15)
+      : [],
     calendarState:
       parsed.calendarState ??
       (() => {
@@ -771,6 +783,18 @@ export function compactGameStateForStorage(state: GameState): GameState {
       ? state.pendingPressQuestions.slice(0, 2)
       : [],
     lastFinancialLedger: state.lastFinancialLedger ?? null,
+    cashTransferHistory: Array.isArray(state.cashTransferHistory)
+      ? state.cashTransferHistory.slice(0, 40)
+      : [],
+    activeCashOffers: Array.isArray(state.activeCashOffers)
+      ? state.activeCashOffers.slice(0, 12)
+      : [],
+    listedForSalePlayerIds: Array.isArray(state.listedForSalePlayerIds)
+      ? state.listedForSalePlayerIds.slice(0, 25)
+      : [],
+    recentRefereeScrutinyLog: Array.isArray(state.recentRefereeScrutinyLog)
+      ? state.recentRefereeScrutinyLog.slice(0, 15)
+      : [],
     leagueHistory: {
       ...state.leagueHistory,
       headToHeadHistory: (

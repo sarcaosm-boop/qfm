@@ -623,7 +623,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                         )}
                       </strong>{' '}
                       • {formatEuroM(fa.contract.annualSalary)}
-                      {fa.contract.isTwoWay ? ' (Akademi U-21)' : ''}
+                      {fa.contract.isTwoWay ? ' (Cadangan U-21)' : ''}
                     </div>
                   </div>
                   <button

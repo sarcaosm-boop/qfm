@@ -37,7 +37,7 @@ const CONTRACT_LABEL: Record<string, string> = {
   MAX_CONTRACT: 'Bintang Utama',
   MID_LEVEL_EXCEPTION: 'Pengecualian Gaji',
   VETERAN_MIN: 'Minimum Liga',
-  TWO_WAY: 'Akademi U-21',
+  TWO_WAY: 'Cadangan U-21',
 };
 
 function getStatTone(value: number): string {
@@ -225,7 +225,11 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
             <div className="text-[10px] text-slate-400">Kebugaran</div>
             <div
               className={`font-mono text-lg font-extrabold tabular-nums ${
-                stamina < 65 ? 'text-rose-300' : 'text-sky-300'
+                stamina < 50
+                  ? 'text-rose-300'
+                  : stamina < 65
+                    ? 'text-amber-300'
+                    : 'text-sky-300'
               }`}
             >
               {stamina}%

@@ -153,7 +153,7 @@ const CONTRACT_TYPE_LABEL: Record<ContractType, string> = {
   MAX_CONTRACT: 'Maksimum',
   MID_LEVEL_EXCEPTION: 'Pengecualian Gaji',
   VETERAN_MIN: 'Minimum Liga',
-  TWO_WAY: 'Akademi U-21',
+  TWO_WAY: 'Cadangan U-21',
 };
 
 const POS_OPTIONS = [
@@ -934,7 +934,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 </strong>{' '}
                 <span className="text-slate-400">
                   (Skuad Utama {capReport.activeRosterCount}/
-                  {CBA_CONSTANTS.ROSTER_MAX} • Akademi U-21{' '}
+                  {CBA_CONSTANTS.ROSTER_MAX} • Cadangan U-21{' '}
                   {capReport.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX})
                 </span>
               </span>
@@ -1224,7 +1224,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
           <div className="rounded-2xl border border-emerald-500/30 bg-slate-900/90 p-4">
             <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
               <h3 className="text-sm font-bold text-emerald-300">
-                Pemain Akademi U-21 (Maks. 12 Laga) ({twoWayRoster.length}/
+                Pemain Tim Cadangan U-21 (Maks. 12 Laga) ({twoWayRoster.length}/
                 {CBA_CONSTANTS.TWO_WAY_MAX} Slot)
               </h3>
               <span className="text-[11px] text-slate-400">
@@ -1237,7 +1237,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </div>
             ) : (
               <div className="rounded-xl border border-dashed border-slate-700 p-4 text-center text-xs text-slate-400">
-                Belum ada Pemain Akademi U-21. Rekrut pemain muda dari Bursa Pemain.
+                Belum ada Pemain Tim Cadangan U-21. Rekrut pemain muda dari Bursa Pemain.
               </div>
             )}
           </div>
@@ -1421,7 +1421,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               {isDraftComplete ? (
                 <span>
                   ✅ Seluruh 40 slot pemilihan pemain muda musim #{cbaState.seasonYear}{' '}
-                  telah selesai. Prospek Putaran 2 U-21 yang tersisa dapat direkrut ke Akademi U-21 (€0,35M).
+                  telah selesai. Prospek Putaran 2 U-21 yang tersisa dapat direkrut ke Tim Cadangan U-21 (€0,35M).
                 </span>
               ) : currentDraftSlot ? (
                 <>
@@ -1637,12 +1637,12 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                                 ? 'Hanya prospek usia <= 21 tahun'
                                 : capReport.twoWayCount >=
                                     CBA_CONSTANTS.TWO_WAY_MAX
-                                  ? 'Slot Akademi U-21 penuh (2/2)'
-                                  : 'Rekrut langsung ke Slot Akademi U-21 (€0,35M di luar batas gaji)'
+                                  ? 'Slot Tim Cadangan U-21 penuh (2/2)'
+                                  : 'Rekrut langsung ke Tim Cadangan U-21 (€0,35M di luar batas gaji)'
                             }
                             className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                           >
-                            Rekrut Akademi U-21
+                            Rekrut Cadangan U-21
                           </button>
                         )}
                     </div>
@@ -1799,7 +1799,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           </span>
                           {(fa.contract.isTwoWay || fa.age <= 21) && (
                             <span className="rounded bg-emerald-500/20 px-1.5 py-0.5 text-[9px] font-bold text-emerald-300">
-                              Kandidat Akademi U-21
+                              Kandidat Cadangan U-21
                             </span>
                           )}
                         </div>
@@ -1876,7 +1876,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           }
                           className="min-h-[48px] rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                         >
-                          Akademi U-21 (€0,35M)
+                          Cadangan U-21 (€0,35M)
                         </button>
                       )}
                     </div>

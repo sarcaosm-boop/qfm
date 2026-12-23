@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
+import { computeFatigueInjuryRiskFactor } from './fitnessSystem';
 
 export type InjurySeverityTier =
   | 'MINOR_KNOCK'
@@ -189,9 +190,11 @@ export function evaluateInMatchInjuryIncident(params: {
   const { minute, player, pressingIntensity, isHardTackleContext, randomSeed } =
     params;
 
-  // Faktor risiko organik
-  const fatigueFactor =
-    player.stamina < 55 ? 0.045 : player.stamina < 70 ? 0.022 : 0.006;
+  // Faktor risiko organik terpadu (memperhitungkan posisi kiper vs outfield)
+  const fatigueFactor = computeFatigueInjuryRiskFactor({
+    stamina: player.stamina,
+    position: player.primaryPosition,
+  });
   const ageFactor = player.age >= 33 ? 0.015 : player.age >= 30 ? 0.008 : 0.003;
   const intensityFactor = pressingIntensity >= 75 ? 0.012 : 0.004;
   const contactFactor = isHardTackleContext ? 0.028 : 0.0;
@@ -232,7 +235,7 @@ export function evaluateInMatchInjuryIncident(params: {
     severity = 'MINOR_KNOCK';
     injuryLabel = 'Benturan Ringan';
     matchesRemaining = 1;
-    forceImmediateSub = player.stamina < 60;
+    forceImmediateSub = player.stamina < 58;
   }
 
   const tickerText = forceImmediateSub

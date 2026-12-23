@@ -14,6 +14,7 @@ import {
   InjurySeverityTier,
 } from './matchDisciplineVarTouchlineEngine';
 import { ActiveInternalDispute } from './disputesAndRivalriesEngine';
+import { computeFatigueInjuryRiskFactor } from './fitnessSystem';
 
 export interface ResolvedLineupPacket {
   startingEleven: DynastyPlayerEntity[];
@@ -394,8 +395,10 @@ export function evaluateInMatchInjuryIncidentV2(params: {
     randomSeed,
   } = params;
 
-  const fatigueBase =
-    player.stamina < 55 ? 0.042 : player.stamina < 70 ? 0.02 : 0.006;
+  const fatigueBase = computeFatigueInjuryRiskFactor({
+    stamina: player.stamina,
+    position: player.primaryPosition,
+  });
   const ageBase = player.age >= 33 ? 0.014 : player.age >= 30 ? 0.008 : 0.003;
   const intensityBase = pressingIntensity >= 75 ? 0.011 : 0.004;
   const contactBase = isHardTackleContext ? 0.024 : 0;
@@ -437,7 +440,7 @@ export function evaluateInMatchInjuryIncidentV2(params: {
     severity = 'MINOR_KNOCK';
     injuryLabel = 'Benturan Ringan';
     matchesRemaining = 1;
-    forceImmediateSub = player.stamina < 60;
+    forceImmediateSub = player.stamina < 58;
   }
 
   const tickerText = forceImmediateSub

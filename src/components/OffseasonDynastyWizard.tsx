@@ -982,7 +982,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               </div>
               <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-3 text-center">
                 <span className="block text-[10px] text-slate-400">
-                  Akademi U-21
+                  Cadangan U-21
                 </span>
                 <strong className="text-base text-amber-300">
                   {complianceReport.twoWayCount}

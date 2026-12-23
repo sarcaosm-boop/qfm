@@ -19,6 +19,7 @@ import {
   Balanced52WeekLedger,
   WeeklyFinancialLedger,
 } from './balancingAndAntiExploitEngine';
+import { computeWeeklyStaminaRecovery } from './fitnessSystem';
 
 export {
   calculate52WeekBalancedFinances,
@@ -511,6 +512,7 @@ export function advanceOrganicWeeklyVariables(params: {
   isAwayMatchWeek?: boolean;
   recentStarterIds: string[];
   minutesPlayedByPlayerId?: Record<string, number>;
+  skipStaminaRecovery?: boolean;
 }): OrganicWeeklyReport {
   const {
     userClub,
@@ -520,6 +522,7 @@ export function advanceOrganicWeeklyVariables(params: {
     isAwayMatchWeek = false,
     recentStarterIds,
     minutesPlayedByPlayerId,
+    skipStaminaRecovery = false,
   } = params;
 
   const startingEleven = userClub.roster.slice(0, 11);
@@ -554,28 +557,34 @@ export function advanceOrganicWeeklyVariables(params: {
         })
       : starterSet.has(p.id) || isReserveSquad;
 
-    // LOG-06: Pemulihan stamina diferensial berdasarkan menit bermain aktual
-    const minsPlayed = minutesPlayedByPlayerId?.[p.id];
-    const workloadOffset =
-      typeof minsPlayed === 'number'
-        ? minsPlayed >= 75
-          ? -4
-          : minsPlayed >= 35
-            ? -1
-            : minsPlayed > 0
-              ? 1
-              : 5
-        : starterSet.has(p.id)
-          ? -2
-          : 3;
-
-    const ageRecoveryBonus = p.age <= 23 ? 16 : p.age <= 29 ? 14 : 11;
-    const drainFactor = 1 / traitTotals.staminaDrainMultiplier;
-    const recoveredStamina = clamp(
-      Math.round(p.stamina + (ageRecoveryBonus + workloadOffset) * drainFactor),
-      25,
-      100
-    );
+    // LOG-06: Pemulihan stamina tunggal & rasional berdasarkan beban aktual + trait individu
+    // Dilewati bila siklus pekan/laga (seasonEngine / kalender) sudah memulihkan stamina.
+    let recoveredStamina = p.stamina;
+    if (!skipStaminaRecovery) {
+      const minsPlayed =
+        typeof minutesPlayedByPlayerId?.[p.id] === 'number'
+          ? minutesPlayedByPlayerId[p.id]
+          : starterSet.has(p.id)
+            ? 90
+            : 0;
+      const individualTraits = normalizeDynamicTraitArray(p.traits);
+      let indivDrainMult = 1.0;
+      for (const t of individualTraits) {
+        const def = TRAIT_MAP.get(t.id);
+        if (def?.modifiers?.staminaDrainMultiplier) {
+          indivDrainMult *= def.modifiers.staminaDrainMultiplier;
+        }
+      }
+      const individualRecoveryMult = clamp(1 / indivDrainMult, 0.85, 1.15);
+      recoveredStamina = computeWeeklyStaminaRecovery({
+        currentStamina: p.stamina,
+        age: p.age,
+        minutesPlayed: minsPlayed,
+        isOutsideMatchday18: isReserveSquad,
+        isInjured: (p.injuryMatchesRemaining ?? 0) > 0,
+        individualRecoveryMult,
+      });
+    }
 
     let nextOvr = p.overall;
     const potentialCap = p.potential ?? Math.min(96, p.overall + 6);
@@ -680,12 +689,21 @@ export function advanceOrganicWeeklyVariables(params: {
 export function applyOrganicDriftToAiClubs(params: {
   aiClubs: ClubEntity[];
   calendarWeek: number;
+  skipStaminaRecovery?: boolean;
 }): ClubEntity[] {
-  const { aiClubs, calendarWeek } = params;
+  const { aiClubs, calendarWeek, skipStaminaRecovery = false } = params;
 
   return aiClubs.map((club, clubIdx) => {
     const updatedRoster = club.roster.map((p, pIdx) => {
-      const recoveredStamina = clamp(p.stamina + 13, 45, 100);
+      const recoveredStamina = skipStaminaRecovery
+        ? p.stamina
+        : computeWeeklyStaminaRecovery({
+            currentStamina: p.stamina,
+            age: p.age,
+            minutesPlayed: pIdx < 11 ? 90 : 0,
+            isOutsideMatchday18: pIdx >= 18,
+            isInjured: (p.injuryMatchesRemaining ?? 0) > 0,
+          });
       let nextOvr = p.overall;
 
       if (

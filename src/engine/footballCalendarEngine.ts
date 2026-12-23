@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { ClubEntity } from '../types/dynasty';
+import { FITNESS_THRESHOLDS } from './fitnessSystem';
 
 export type CalendarPhaseType =
   | 'POST_SEASON_HOLIDAY' // Libur Pasca-Musim (Tanpa Laga)
@@ -436,9 +437,13 @@ export function advanceCalendarByOneWeek(params: {
           p.overall < p.potential
             ? 1
             : 0;
+        const cap =
+          (p.injuryMatchesRemaining ?? 0) > 0
+            ? FITNESS_THRESHOLDS.INJURED_RECOVERY_CAP
+            : 100;
         return {
           ...p,
-          stamina: Math.min(100, p.stamina + spec.staminaBonusPerWeek),
+          stamina: Math.min(cap, p.stamina + spec.staminaBonusPerWeek),
           overall: Math.min(p.potential, p.overall + youthBoost),
         };
       }),
@@ -460,13 +465,19 @@ export function advanceCalendarByOneWeek(params: {
     completedWeekInfo.phase === 'MID_SEASON_BREAK'
   ) {
     const staminaGain =
-      completedWeekInfo.phase === 'POST_SEASON_HOLIDAY' ? 18 : 10;
+      completedWeekInfo.phase === 'POST_SEASON_HOLIDAY' ? 20 : 12;
     updatedClub = {
       ...updatedClub,
-      roster: updatedClub.roster.map((p) => ({
-        ...p,
-        stamina: Math.min(100, p.stamina + staminaGain),
-      })),
+      roster: updatedClub.roster.map((p) => {
+        const cap =
+          (p.injuryMatchesRemaining ?? 0) > 0
+            ? FITNESS_THRESHOLDS.INJURED_RECOVERY_CAP
+            : 100;
+        return {
+          ...p,
+          stamina: Math.min(cap, p.stamina + staminaGain),
+        };
+      }),
     };
     banner = `${completedWeekInfo.phaseTitle} selesai — pemain memulihkan kebugaran. Kini memasuki ${nextWeekInfo.displayLabel}.`;
   }

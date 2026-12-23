@@ -466,7 +466,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           if (!twCheck.eligible) {
             const msg =
               twCheck.reason ??
-              `${playerEnteringXI.name} tidak memenuhi syarat panggilan Pemain Akademi U-21.`;
+              `${playerEnteringXI.name} tidak memenuhi syarat panggilan Pemain Cadangan U-21.`;
             setBlockedSwapNotice(msg);
             onBlockedSwapWarning?.(msg);
             setSwapSource(null);
@@ -503,7 +503,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           if (!twCheck.eligible) {
             const msg =
               twCheck.reason ??
-              `${playerEnteringMatchdayBench.name} tidak memenuhi syarat panggilan Pemain Akademi U-21.`;
+              `${playerEnteringMatchdayBench.name} tidak memenuhi syarat panggilan Pemain Cadangan U-21.`;
             setBlockedSwapNotice(msg);
             onBlockedSwapWarning?.(msg);
             setSwapSource(null);
@@ -1751,7 +1751,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               Kiper Murni (GK): {squadCompliance.pureGkCount}/{CBA_CONSTANTS.MIN_PURE_GK} min
             </span>
             <span className="rounded-md border border-sky-500/35 bg-sky-500/15 px-2 py-0.5 font-mono text-[11px] font-bold text-sky-200">
-              Pemain Akademi U-21 (Maks. 12 Laga): {squadCompliance.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX}
+              Pemain Cadangan U-21 (Maks. 12 Laga): {squadCompliance.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX}
             </span>
           </div>
           {!squadCompliance.isCompliant && squadCompliance.errors[0] && (
@@ -1968,7 +1968,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               );
               const isOutOfPos = fitMultiplier < 0.9 && slot.pos !== 'GK';
               const outOfPosPenaltyPct = Math.round((1 - fitMultiplier) * 100);
-              const isLowStamina = !isUnavailable && player.stamina < 42;
+              const isLowStamina = !isUnavailable && player.stamina < 50;
               const yellowAcc =
                 player.yellowCardsAccumulated ?? player.yellowCards ?? 0;
               const isYellowRisk = !isUnavailable && yellowAcc === 2;
@@ -2098,9 +2098,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-slate-800">
                     <div
                       className={`h-full rounded-full ${
-                        player.stamina >= 70
+                        player.stamina >= 65
                           ? 'bg-emerald-400'
-                          : player.stamina >= 42
+                          : player.stamina >= 50
                             ? 'bg-amber-400'
                             : 'bg-rose-500'
                       }`}
@@ -2208,7 +2208,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       const outOfPosPenaltyPct = Math.round(
                         (1 - fitMultiplier) * 100
                       );
-                      const isLowStamina = ip.stamina < 42;
+                      const isLowStamina = ip.stamina < 50;
                       const isYellowRisk =
                         (ip.yellowCardsAccumulated ?? ip.yellowCards ?? 0) === 2;
 
@@ -2285,9 +2285,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
                       <div
                         className={`h-full rounded-full ${
-                          inspectedDetails.player.stamina >= 70
+                          inspectedDetails.player.stamina >= 65
                             ? 'bg-emerald-400'
-                            : inspectedDetails.player.stamina >= 45
+                            : inspectedDetails.player.stamina >= 50
                               ? 'bg-amber-400'
                               : 'bg-rose-500'
                         }`}
@@ -2402,7 +2402,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const outOfPosPenaltyPct = Math.round(
                   (1 - fitMultiplier) * 100
                 );
-                const isLowStamina = p.stamina < 42;
+                const isLowStamina = p.stamina < 50;
                 const isYellowRisk =
                   (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                 return (
@@ -2520,7 +2520,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const isUnavailable = suspRem > 0 || injRem > 0;
                 const isRhythmRecovering =
                   !isUnavailable && (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
-                const isLowStamina = p.stamina < 42;
+                const isLowStamina = p.stamina < 50;
                 const isYellowRisk =
                   (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                 const swapBlockedIntoXI =
@@ -2618,9 +2618,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                           <div className="h-1 w-16 overflow-hidden rounded-full bg-slate-800">
                             <div
                               className={`h-full rounded-full ${
-                                p.stamina >= 70
+                                p.stamina >= 65
                                   ? 'bg-emerald-400'
-                                  : p.stamina >= 42
+                                  : p.stamina >= 50
                                     ? 'bg-amber-400'
                                     : 'bg-rose-500'
                               }`}
@@ -2639,7 +2639,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               }}
                               className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-[10px] font-bold text-slate-300 hover:border-amber-400/60 hover:text-amber-200"
                             >
-                              Kembalikan ke Akademi
+                              Kembalikan ke Tim Cadangan
                             </button>
                           )}
                         </div>
@@ -2705,7 +2705,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-100">
-                  3. Pemain Cadangan &amp; Akademi ({reserveBenchPlayers.length + reserveIdPlayers.length} Skuad · {twoWayPlayers.length}/{CBA_CONSTANTS.TWO_WAY_MAX} Akademi U-21)
+                  3. Tim Cadangan ({reserveBenchPlayers.length + reserveIdPlayers.length} Skuad · {twoWayPlayers.length}/{CBA_CONSTANTS.TWO_WAY_MAX} Cadangan U-21)
                 </h2>
                 <p className="text-[11px] text-slate-400">
                   Pemain di luar 18 pemain hari laga mendapat bonus pemulihan stamina ekstra.
@@ -2745,7 +2745,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     const suspRem = getEffectiveSuspendedRemaining(p);
                     const injRem = getPlayerInjuredRemaining(p);
                     const isUnavailable = suspRem > 0 || injRem > 0;
-                    const isLowStamina = p.stamina < 42;
+                    const isLowStamina = p.stamina < 50;
                     const isYellowRisk =
                       (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                     const swapBlockedIntoXI =
@@ -2820,9 +2820,9 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               <div className="h-1 w-16 overflow-hidden rounded-full bg-slate-800">
                                 <div
                                   className={`h-full rounded-full ${
-                                    p.stamina >= 70
+                                    p.stamina >= 65
                                       ? 'bg-emerald-400'
-                                      : p.stamina >= 42
+                                      : p.stamina >= 50
                                         ? 'bg-amber-400'
                                         : 'bg-rose-500'
                                   }`}
@@ -2858,7 +2858,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   {reserveIdPlayers.map((p) => {
                     const suspRem = getEffectiveSuspendedRemaining(p);
                     const injRem = getPlayerInjuredRemaining(p);
-                    const isLowStamina = p.stamina < 42;
+                    const isLowStamina = p.stamina < 50;
                     const isYellowRisk =
                       (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
                     return (
@@ -2916,11 +2916,11 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               )}
             </div>
 
-            {/* Sub-group B: Slot Akademi Two-Way U-21 */}
+            {/* Sub-group B: Slot Cadangan U-21 */}
             <div className="space-y-2 border-t border-slate-800/80 pt-3">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                  Pemain Akademi U-21 (Maks. 12 Laga) ({twoWayPlayers.length}/
+                  Pemain Cadangan U-21 (Maks. 12 Laga) ({twoWayPlayers.length}/
                   {CBA_CONSTANTS.TWO_WAY_MAX})
                 </span>
                 <span className="text-[10px] text-slate-400">
@@ -2930,7 +2930,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
 
               {twoWayPlayers.length === 0 ? (
                 <p className="rounded-xl border border-slate-800/70 bg-slate-950/60 px-3 py-2.5 text-xs text-slate-500">
-                  Belum ada Pemain Akademi U-21 aktif. Rekrut talenta muda di tab Kantor Klub → Bursa Pemain.
+                  Belum ada Pemain Cadangan U-21 aktif. Rekrut talenta muda di tab Kantor Klub → Transfer.
                 </p>
               ) : (
                 <div className="space-y-2">
@@ -2940,7 +2940,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     const twSusp = simTw ? getEffectiveSuspendedRemaining(simTw) : 0;
                     const twInj = simTw ? getPlayerInjuredRemaining(simTw) : 0;
                     const twUnavailable = twSusp > 0 || twInj > 0;
-                    const twLowStamina = (simTw?.stamina ?? tw.stamina) < 42;
+                    const twLowStamina = (simTw?.stamina ?? tw.stamina) < 50;
                     const isCalledUp = matchday18IdSet.has(tw.id);
                     const mainCount =
                       squadCompliance?.mainCount ??
@@ -3050,7 +3050,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                   }
                                   className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
                                 >
-                                  Kembalikan ke Akademi
+                                  Kembalikan ke Tim Cadangan
                                 </button>
                               )
                             : onCallUpTwoWayToMatchday && (

@@ -1,8 +1,10 @@
 // src/components/ReserveLeagueSubTab.tsx
+// Hub Terpadu Tim Cadangan (Reserved Team) — menyatukan skuad cadangan & binaan U-21
 
 import React, { useMemo, useState } from 'react';
-import { BarChart3, Trophy } from 'lucide-react';
+import { BarChart3, Shield, Trophy, Users } from 'lucide-react';
 import {
+  RESERVE_DIRECTIVE_CATALOG,
   getSortedReserveStandings,
   type ReserveLeagueState,
   type ReserveTacticalDirective,
@@ -18,19 +20,43 @@ interface ReserveLeagueSubTabProps {
   gamerClubId: string;
   clubEntities?: ClubEntity[];
   onChangeDirective?: (directive: ReserveTacticalDirective) => void;
+  onPromoteReserveToMain?: (playerId: string) => void;
 }
 
-type ReserveLeagueSubSubTab = 'STANDINGS' | 'RESULTS' | 'STATS';
+type ReserveLeagueSubSubTab = 'SQUAD' | 'STANDINGS' | 'RESULTS' | 'STATS';
 type ReserveStatsCategory = 'SCORERS' | 'ASSISTS' | 'CLEAN_SHEETS' | 'RATINGS';
 
 export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
   reserveLeague,
   gamerClubId,
   clubEntities = [],
+  onChangeDirective,
+  onPromoteReserveToMain,
 }) => {
-  const [subTab, setSubTab] = useState<ReserveLeagueSubSubTab>('STANDINGS');
+  const [subTab, setSubTab] = useState<ReserveLeagueSubSubTab>('SQUAD');
   const [statsCategory, setStatsCategory] =
     useState<ReserveStatsCategory>('SCORERS');
+
+  const gamerEntity = useMemo(
+    () => clubEntities.find((c) => c.id === gamerClubId) ?? null,
+    [clubEntities, gamerClubId]
+  );
+
+  const unifiedReserveSquad = useMemo(
+    () =>
+      [...(gamerEntity?.reserveAcademyRoster ?? [])].sort((a, b) => {
+        const aYouth = a.contract?.isTwoWay || a.age <= 21 ? 0 : 1;
+        const bYouth = b.contract?.isTwoWay || b.age <= 21 ? 0 : 1;
+        if (aYouth !== bYouth) return aYouth - bYouth;
+        return b.overall - a.overall;
+      }),
+    [gamerEntity?.reserveAcademyRoster]
+  );
+
+  const youthCount = useMemo(
+    () => unifiedReserveSquad.filter((p) => p.age <= 21 || p.contract?.isTwoWay).length,
+    [unifiedReserveSquad]
+  );
 
   const standings = useMemo(
     () => getSortedReserveStandings(reserveLeague),
@@ -49,11 +75,15 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
 
   const gamerClubName = useMemo(
     () =>
-      clubEntities.find((c) => c.id === gamerClubId)?.name ??
+      gamerEntity?.name ??
       reserveLeague.standingsByClubId[gamerClubId]?.clubName ??
       '',
-    [clubEntities, gamerClubId, reserveLeague.standingsByClubId]
+    [gamerEntity, gamerClubId, reserveLeague.standingsByClubId]
   );
+
+  const activeDirective =
+    (reserveLeague as { userDirective?: ReserveTacticalDirective }).userDirective ??
+    'BALANCED_PROGRESSION';
 
   const activeLeaderboard: ReservePlayerLeaderboardEntry[] =
     statsCategory === 'SCORERS'
@@ -67,41 +97,130 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
   return (
     <div className="space-y-3">
       {/* Sub-Sub-Tab Bar */}
-      <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
-        <button
-          type="button"
-          onClick={() => setSubTab('STANDINGS')}
-          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
-            subTab === 'STANDINGS'
-              ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
-              : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
-          }`}
-        >
-          Klasemen
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('RESULTS')}
-          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
-            subTab === 'RESULTS'
-              ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
-              : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
-          }`}
-        >
-          Hasil Laga
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('STATS')}
-          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
-            subTab === 'STATS'
-              ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
-              : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
-          }`}
-        >
-          Statistik Pemain
-        </button>
+      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5 sm:grid-cols-4">
+        {(
+          [
+            { id: 'SQUAD', label: 'Skuad Cadangan' },
+            { id: 'STANDINGS', label: 'Klasemen' },
+            { id: 'RESULTS', label: 'Hasil Laga' },
+            { id: 'STATS', label: 'Statistik' },
+          ] as Array<{ id: ReserveLeagueSubSubTab; label: string }>
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setSubTab(tab.id)}
+            className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+              subTab === tab.id
+                ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
+                : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
+            }`}
+          >
+            {tab.label}
+          </button>
+        ))}
       </div>
+
+      {/* UNIFIED RESERVED TEAM SQUAD & DEVELOPMENT */}
+      {subTab === 'SQUAD' && (
+        <section className="space-y-3 rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5">
+              <Users className="h-4 w-4 text-emerald-400" />
+              <h3 className="font-display text-sm font-extrabold text-white">
+                Tim Cadangan Terpadu (Reserved Team)
+              </h3>
+            </div>
+            <span className="font-mono text-[10px] font-bold text-slate-300">
+              {unifiedReserveSquad.length}/25 · {youthCount} U-21
+            </span>
+          </div>
+
+          <p className="text-[11px] leading-relaxed text-slate-400">
+            Seluruh pemain cadangan dan binaan usia muda (U-21) kini tergabung
+            dalam satu wadah <strong className="text-slate-200">Tim Cadangan</strong>{' '}
+            untuk pembinaan rutin, kompetisi liga cadangan, serta promosi ke tim utama.
+          </p>
+
+          {onChangeDirective && (
+            <div className="space-y-1.5 rounded-xl border border-slate-800 bg-slate-950/75 p-2.5">
+              <div className="flex items-center gap-1.5 text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                <Shield className="h-3 w-3" />
+                Arahan Latihan Tim Cadangan
+              </div>
+              <div className="grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                {RESERVE_DIRECTIVE_CATALOG.slice(0, 4).map((dir) => {
+                  const selected = activeDirective === dir.id;
+                  return (
+                    <button
+                      key={dir.id}
+                      type="button"
+                      onClick={() => onChangeDirective(dir.id)}
+                      className={`min-h-[48px] rounded-lg border px-2.5 py-1.5 text-left text-[11px] transition-colors ${
+                        selected
+                          ? 'border-emerald-400 bg-emerald-500/20 font-bold text-emerald-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
+                      }`}
+                    >
+                      <div className="truncate font-bold">{dir.label}</div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
+          {unifiedReserveSquad.length === 0 ? (
+            <p className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+              Belum ada pemain di Tim Cadangan saat ini. Kirim pemain rotasi atau rekrut prospek muda ke Tim Cadangan.
+            </p>
+          ) : (
+            <div className="space-y-1.5">
+              {unifiedReserveSquad.map((rp) => {
+                const isYouth = rp.age <= 21 || Boolean(rp.contract?.isTwoWay);
+                return (
+                  <div
+                    key={rp.id}
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2.5"
+                  >
+                    <div className="min-w-0">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
+                          {rp.primaryPosition}
+                        </span>
+                        <span className="truncate text-xs font-extrabold text-white">
+                          {rp.name}
+                        </span>
+                        <span className="font-mono text-[11px] font-bold text-amber-300">
+                          OVR {rp.overall}
+                        </span>
+                        {isYouth && (
+                          <span className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-200">
+                            Cadangan U-21
+                          </span>
+                        )}
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-slate-400">
+                        Usia {rp.age} · Kebugaran {Math.round(rp.stamina ?? 85)}% · Gaji €
+                        {(rp.contract?.annualSalary ?? 0.35).toFixed(2)}M
+                      </div>
+                    </div>
+                    {onPromoteReserveToMain && (
+                      <button
+                        type="button"
+                        onClick={() => onPromoteReserveToMain(rp.id)}
+                        className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                      >
+                        Promosikan
+                      </button>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      )}
 
       {subTab === 'STANDINGS' && (
         <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3">

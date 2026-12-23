@@ -8,6 +8,7 @@ import {
   type DynastyPlayerEntity,
   type TacticalPosition,
 } from '../types/dynasty';
+import { FITNESS_THRESHOLDS } from './fitnessSystem';
 import {
   CBA_CONSTANTS,
   TWO_WAY_RULES,
@@ -306,10 +307,14 @@ export function validateLineupReadiness(params: {
       );
     }
 
-    // Advisory 1: Stamina Kritis (< 42%)
-    if (player.stamina < 42) {
+    // Advisory 1: Stamina Kritis (< 50%) atau Lelah (50–64%)
+    if (player.stamina < FITNESS_THRESHOLDS.TIRED_MIN) {
       tacticalWarnings.push(
-        `Kebugaran ${player.name} kritis (${Math.round(player.stamina)}%) — berisiko kelelahan dini dan cedera otot.`
+        `Kebugaran ${player.name} kritis (${Math.round(player.stamina)}%) — risiko cedera otot dan penurunan performa tajam.`
+      );
+    } else if (player.stamina < FITNESS_THRESHOLDS.READY_MIN) {
+      tacticalWarnings.push(
+        `Kebugaran ${player.name} mulai lelah (${Math.round(player.stamina)}%) — pertimbangkan rotasi agar tetap optimal.`
       );
     }
 

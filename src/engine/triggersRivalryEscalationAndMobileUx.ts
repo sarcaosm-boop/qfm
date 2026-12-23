@@ -8,6 +8,7 @@
 // ============================================================================
 
 import { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
+import { FITNESS_THRESHOLDS } from './fitnessSystem';
 import type { DynamicTrait } from './dynamicTraitsAndSalaryEngine';
 import {
   ActiveInternalDispute,
@@ -436,11 +437,11 @@ export function formatPlayerLineupStatusBadge(
     };
   }
 
-  const stamina = player.stamina ?? 100;
-  if (stamina < 45) {
+  const stamina = Math.round(player.stamina ?? 100);
+  if (stamina < FITNESS_THRESHOLDS.TIRED_MIN) {
     return {
       selectable: true,
-      badgeText: `Kelelahan Berat (${stamina}%)`,
+      badgeText: `Kritis (${stamina}%)`,
       tone: 'WARNING',
     };
   }
@@ -454,10 +455,10 @@ export function formatPlayerLineupStatusBadge(
     };
   }
 
-  if (stamina < 68) {
+  if (stamina < FITNESS_THRESHOLDS.READY_MIN) {
     return {
       selectable: true,
-      badgeText: `Kebugaran Menurun (${stamina}%)`,
+      badgeText: `Lelah (${stamina}%)`,
       tone: 'WARNING',
     };
   }

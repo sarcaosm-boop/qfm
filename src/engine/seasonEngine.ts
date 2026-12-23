@@ -44,6 +44,10 @@ import {
   validateSelectedTacticalLoadout,
 } from './quantumEngine';
 import {
+  FITNESS_THRESHOLDS,
+  computeWeeklyStaminaRecovery,
+} from './fitnessSystem';
+import {
   CBA_CONSTANTS,
   advanceRosterToNewSeason,
   buildAiClubDynastyPlayers,
@@ -3597,8 +3601,13 @@ export function applyMatchResultToPlayers(params: {
     };
 
     const loss = result.playerStaminaLoss[pid] ?? 0;
-    const weeklyRecovery = p.age <= 23 ? 12 : p.age <= 28 ? 11 : p.age <= 31 ? 10 : 9;
-    p.stamina = Math.round(clamp(p.stamina - loss + weeklyRecovery, 15, 100));
+    const afterExertion = clamp(p.stamina - loss, 15, 100);
+    p.stamina = computeWeeklyStaminaRecovery({
+      currentStamina: afterExertion,
+      age: p.age,
+      minutesPlayed: statLine.minutesPlayed,
+      isInjured: getPlayerInjuredRemaining(p) > 0,
+    });
 
     if (typeof result.playerNextForm[pid] === 'number') {
       p.form = result.playerNextForm[pid];
@@ -5501,16 +5510,15 @@ export function commitMatchweekResultsToSeason(
       p.weeksAtClub = (p.weeksAtClub ?? 0) + 1;
 
       const minsPlayed = playedPlayerIds.has(pid)
-        ? consequenceByPlayerId.get(pid)?.minutesPlayed ?? 1
+        ? consequenceByPlayerId.get(pid)?.minutesPlayed ?? 90
         : 0;
-      const ageRecovery =
-        p.age <= 23 ? 12 : p.age <= 28 ? 11 : p.age <= 31 ? 10 : 9;
-      const fullRestBonus = minsPlayed === 0 ? 6 : 0;
-      const reserveBonus = !matchday18Set.has(pid) ? 6 : 0;
-
-      p.stamina = Math.round(
-        clamp(p.stamina + ageRecovery + fullRestBonus + reserveBonus, 15, 100)
-      );
+      p.stamina = computeWeeklyStaminaRecovery({
+        currentStamina: p.stamina,
+        age: p.age,
+        minutesPlayed: minsPlayed,
+        isOutsideMatchday18: !matchday18Set.has(pid),
+        isInjured: getPlayerInjuredRemaining(p) > 0,
+      });
     }
 
     // Kembalikan pemain di reserveIds yang sudah pulih & bebas skors ke daftar rotasi klub
@@ -5544,14 +5552,14 @@ export function commitMatchweekResultsToSeason(
     processedRecoveryIds.add(p.id);
     p.weeksAtClub = (p.weeksAtClub ?? 0) + 1;
     const minsPlayed = playedPlayerIds.has(p.id)
-      ? consequenceByPlayerId.get(p.id)?.minutesPlayed ?? 1
+      ? consequenceByPlayerId.get(p.id)?.minutesPlayed ?? 90
       : 0;
-    const ageRecovery =
-      p.age <= 23 ? 12 : p.age <= 28 ? 11 : p.age <= 31 ? 10 : 9;
-    const fullRestBonus = minsPlayed === 0 ? 6 : 0;
-    p.stamina = Math.round(
-      clamp(p.stamina + ageRecovery + fullRestBonus, 15, 100)
-    );
+    p.stamina = computeWeeklyStaminaRecovery({
+      currentStamina: p.stamina,
+      age: p.age,
+      minutesPlayed: minsPlayed,
+      isInjured: getPlayerInjuredRemaining(p) > 0,
+    });
   }
 
   const nextFixtures = fixtures.map((f) => {
