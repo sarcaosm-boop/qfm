@@ -209,6 +209,8 @@ export interface GameState {
   usedPressQuestionIds?: string[];
   pendingPressQuestions?: ActivePressConferenceQuestion[];
   lastFinancialLedger?: WeeklyFinancialLedger | null;
+  careerSeed?: number;
+  careerId?: string;
 }
 
 export interface ConditionalEventHistoryItem {

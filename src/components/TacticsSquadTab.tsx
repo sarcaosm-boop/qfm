@@ -48,6 +48,66 @@ import { ClubPhilosophyCard } from './ClubPhilosophyCard';
 import { SystemFyiCard } from './SystemFyiGuide';
 import { TraitBadgeList } from './TraitBadgeList';
 import { deriveInitialCoachTraits } from '../engine/dynamicTraitsAndSalaryEngine';
+import { formatPlayerLineupStatusBadge } from '../engine/triggersRivalryEscalationAndMobileUx';
+import type {
+  DynastyPlayerEntity,
+  TacticalPosition,
+} from '../types/dynasty';
+
+function toLineupStatusEntity(
+  p: Player,
+  injRem: number,
+  suspRem: number
+): DynastyPlayerEntity {
+  const ovr = p.overall ?? p.baseOvr;
+  return {
+    id: p.id,
+    name: p.name,
+    age: p.age,
+    shirtNumber: p.shirtNumber ?? 0,
+    overall: ovr,
+    potential: p.potential ?? ovr,
+    primaryPosition: p.primaryPos as TacticalPosition,
+    secondaryPositions: (p.secondaryPositions ?? []) as TacticalPosition[],
+    attributes: {
+      pace: p.pace ?? ovr,
+      shooting: p.shooting ?? ovr,
+      passing: p.passing ?? ovr,
+      dribbling: p.dribbling ?? ovr,
+      defending: p.defending ?? ovr,
+      physical: p.physical ?? ovr,
+      vision: p.vision ?? ovr,
+      heading: p.heading ?? ovr,
+      goalkeeping: p.goalkeeping ?? 20,
+    },
+    stamina: Math.round(p.stamina ?? 0),
+    injuryMatchesRemaining: injRem,
+    suspendedMatchesRemaining: suspRem,
+    suspensionMatchesRemaining: suspRem,
+    yellowCardsAccumulated:
+      p.yellowCardsAccumulated ?? p.yellowCards ?? 0,
+    yellowCardsSeason:
+      p.seasonYellowCards ?? p.yellowCardsAccumulated ?? p.yellowCards ?? 0,
+    redCardsSeason: p.seasonRedCards ?? 0,
+    seasonStats: {
+      appearances: p.seasonApps ?? 0,
+      goals: p.seasonGoals ?? 0,
+      assists: p.seasonAssists ?? 0,
+      cleanSheets: p.seasonCleanSheets ?? 0,
+      averageRating: p.seasonAvgRating ?? 6.5,
+    },
+    traits: p.traits,
+    contract: p.contract ?? {
+      annualSalary: 1,
+      yearsRemaining: 1,
+      contractType: 'STANDARD',
+      yearsWithClub: 1,
+      hasTeamOption: false,
+      isTwoWay: false,
+      twoWayCallUpsUsed: 0,
+    },
+  };
+}
 
 interface TacticsSquadTabProps {
   gamerClub: ClubState;
@@ -653,7 +713,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               <button
                 type="button"
                 onClick={() => setTacticalAnalysisOpen(true)}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300"
+                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300"
               >
                 <span>Lihat Analisis Taktik &amp; Kecocokan Formasi →</span>
               </button>
@@ -664,7 +724,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   setInspected(null);
                   onAutoArrangeBestXI();
                 }}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
               >
                 <span>⚡ Susun XI Terbaik</span>
               </button>
@@ -742,7 +802,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       setInspected(null);
                       onChangeFormation(f.id);
                     }}
-                    className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
+                    className={`min-h-[48px] rounded-lg border px-2.5 py-1 font-mono text-[11px] font-bold transition-colors ${
                       active
                         ? 'border-emerald-400 bg-emerald-500 text-slate-950'
                         : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-emerald-500/50'
@@ -767,7 +827,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     key={`quick-tac-${s.id}`}
                     type="button"
                     onClick={() => onChangeStrategy(s.id)}
-                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                    className={`min-h-[48px] rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
                       active
                         ? 'border-sky-400 bg-sky-500 text-slate-950'
                         : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-sky-500/50'
@@ -861,7 +921,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
           <button
             type="button"
             onClick={() => setTacticalAnalysisOpen(true)}
-            className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
           >
             <span>Lihat Analisis Taktik &amp; Kecocokan Formasi →</span>
           </button>
@@ -935,7 +995,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   setInspected(null);
                   onAutoArrangeBestXI();
                 }}
-                className="inline-flex items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25"
+                className="inline-flex min-h-[48px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-bold text-emerald-300 transition-colors hover:bg-emerald-500/25"
               >
                 <span>⚡ Susun XI Terbaik</span>
               </button>
@@ -954,7 +1014,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       setInspected(null);
                       onChangeFormation(f.id);
                     }}
-                    className={`rounded-xl border px-2.5 py-2 text-left transition-colors ${
+                    className={`min-h-[48px] rounded-xl border px-2.5 py-2 text-left transition-colors ${
                       active
                         ? 'border-emerald-400 bg-emerald-500/20 text-emerald-200 ring-1 ring-emerald-400/40'
                         : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
@@ -983,7 +1043,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowLoadoutEditor((v) => !v)}
-                  className="inline-flex items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition-colors hover:bg-amber-500/25"
+                  className="inline-flex min-h-[48px] items-center gap-1 rounded-lg border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 text-[11px] font-bold text-amber-300 transition-colors hover:bg-amber-500/25"
                 >
                   <span>
                     {showLoadoutEditor
@@ -1004,7 +1064,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     key={`active-s-${s.id}`}
                     type="button"
                     onClick={() => onChangeStrategy(s.id)}
-                    className={`rounded-xl border px-3 py-2 text-left transition-colors ${
+                    className={`min-h-[48px] rounded-xl border px-3 py-2 text-left transition-colors ${
                       active
                         ? 'border-sky-400 bg-sky-500/20 text-sky-200 ring-1 ring-sky-400/40'
                         : 'border-slate-700 bg-slate-900 text-slate-200 hover:border-slate-500'
@@ -1062,7 +1122,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         key={`pick-f-${f.id}`}
                         type="button"
                         onClick={() => onToggleSelectedFormation(f.id)}
-                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                        className={`flex min-h-[48px] items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
                           isPicked
                             ? 'border-emerald-400 bg-emerald-950/35 text-emerald-200'
                             : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
@@ -1103,7 +1163,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         key={`pick-s-${s.id}`}
                         type="button"
                         onClick={() => onToggleSelectedStrategy(s.id)}
-                        className={`flex items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
+                        className={`flex min-h-[48px] items-start justify-between gap-2 rounded-xl border p-2.5 text-left text-xs transition-colors ${
                           isPicked
                             ? 'border-sky-400 bg-sky-950/35 text-sky-200'
                             : 'border-slate-800 bg-slate-900/70 text-slate-300 hover:border-slate-600'
@@ -1145,7 +1205,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <button
               type="button"
               onClick={() => setSquadViewMode('PITCH')}
-              className={`min-h-[44px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+              className={`min-h-[48px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
                 squadViewMode === 'PITCH'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -1156,7 +1216,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <button
               type="button"
               onClick={() => setSquadViewMode('SEASON_STATS')}
-              className={`min-h-[44px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
+              className={`min-h-[48px] rounded-lg px-3.5 text-xs font-bold transition-colors ${
                 squadViewMode === 'SEASON_STATS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -1195,7 +1255,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 type="button"
                 onClick={() => setTacticalAnalysisOpen(false)}
                 aria-label="Tutup analisis taktik"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -1436,7 +1496,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <button
               type="button"
               onClick={() => setTacticalAnalysisOpen(false)}
-              className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
             >
               Tutup Analisis
             </button>
@@ -1645,7 +1705,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
             <button
               type="button"
               onClick={() => setSwapSource(null)}
-              className="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/40 bg-slate-900 px-3 text-xs font-semibold text-amber-200 hover:bg-slate-800"
+              className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-lg border border-amber-400/40 bg-slate-900 px-3 text-xs font-semibold text-amber-200 hover:bg-slate-800"
             >
               <X className="h-3.5 w-3.5" />
               Batal
@@ -1761,7 +1821,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               <button
                 type="button"
                 onClick={onAutoRepairLineup}
-                className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
               >
                 <Zap className="h-3.5 w-3.5" />
                 Perbaiki Lineup Otomatis
@@ -2104,7 +2164,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     type="button"
                     onClick={() => setInspected(null)}
                     aria-label="Tutup Info Pemain"
-                    className="inline-flex h-9 w-9 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                    className="inline-flex h-12 w-12 items-center justify-center rounded-lg text-slate-400 hover:bg-slate-800 hover:text-slate-100"
                   >
                     <X className="h-4 w-4" />
                   </button>
@@ -2245,7 +2305,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onSetCaptain(inspectedDetails.player.id)}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                  className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
                     gamerClub.captainId === inspectedDetails.player.id
                       ? 'border-amber-400 bg-amber-400 text-slate-950'
                       : 'border-amber-500/40 bg-amber-500/10 text-amber-300 hover:bg-amber-500/20'
@@ -2261,7 +2321,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onSetViceCaptain(inspectedDetails.player.id)}
-                  className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
+                  className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border px-3 text-xs font-bold transition-colors ${
                     gamerClub.viceCaptainId === inspectedDetails.player.id
                       ? 'border-sky-400 bg-sky-400 text-slate-950'
                       : 'border-sky-500/40 bg-sky-500/10 text-sky-300 hover:bg-sky-500/20'
@@ -2283,7 +2343,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setSwapSource(null)}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 text-sm font-bold text-amber-200 transition-colors hover:bg-amber-500/25"
                 >
                   <X className="h-4 w-4" />
                   <span>Batalkan Mode Tukar</span>
@@ -2294,7 +2354,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   onClick={() => {
                     if (inspected) setSwapSource(inspected);
                   }}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-4 text-sm font-bold text-slate-950 transition-colors hover:bg-emerald-400"
                 >
                   <ArrowLeftRight className="h-4 w-4" />
                   <span>Tukar Posisi Pemain Ini</span>
@@ -2359,7 +2419,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     <button
                       type="button"
                       onClick={() => handleTapPlayer('startingXI', idx, p.id)}
-                      className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 text-left"
+                      className="flex min-h-[48px] min-w-0 flex-1 flex-wrap items-center gap-1.5 text-left"
                     >
                       <span className="w-8 shrink-0 font-mono text-[10px] font-bold text-slate-400">
                         {slot.assignedPos}
@@ -2367,37 +2427,27 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                       <span className="truncate font-medium text-slate-100">
                         {p.name}
                       </span>
-                      {suspRem > 0 && (
-                        <span
-                          title={
-                            p.activeSuspensionReason ?? `Skorsing ${suspRem} Laga`
-                          }
-                          className="shrink-0 rounded border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-rose-200"
-                        >
-                          SKORSING ({suspRem} Laga)
-                        </span>
-                      )}
-                      {injRem > 0 && (
-                        <span
-                          title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
-                          className="shrink-0 rounded border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-rose-200"
-                        >
-                          CEDERA ({injRem} Laga)
-                        </span>
-                      )}
-                      {isLowStamina && (
-                        <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
-                          STAMINA RENDAH ({Math.round(p.stamina)}%)
-                        </span>
-                      )}
+                      {(() => {
+                        const lineupBadge = formatPlayerLineupStatusBadge(
+                          toLineupStatusEntity(p, injRem, suspRem)
+                        );
+                        return (
+                          <span
+                            className={`shrink-0 rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                              lineupBadge.tone === 'BLOCKED'
+                                ? 'border-rose-500/60 bg-rose-600/25 text-rose-200'
+                                : lineupBadge.tone === 'WARNING'
+                                  ? 'border-amber-400/60 bg-amber-400/20 text-amber-200'
+                                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            }`}
+                          >
+                            {lineupBadge.badgeText}
+                          </span>
+                        );
+                      })()}
                       {isOutOfPos && (
                         <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
                           LUAR POSISI (-{outOfPosPenaltyPct}%)
-                        </span>
-                      )}
-                      {isYellowRisk && (
-                        <span className="shrink-0 rounded border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[9px] font-extrabold text-amber-200">
-                          RAWAN SKORSING (2 KK)
                         </span>
                       )}
                       {isRhythmRecovering && (
@@ -2537,46 +2587,30 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               TWO-WAY (Sisa: {twStatus.remainingCallUps}/12 Laga)
                             </span>
                           )}
-                          {suspRem > 0 && (
-                            <span
-                              title={
-                                p.activeSuspensionReason ??
-                                `Skorsing ${suspRem} Laga`
-                              }
-                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200"
-                            >
-                              SKORSING ({suspRem} Laga)
-                            </span>
-                          )}
-                          {injRem > 0 && (
-                            <span
-                              title={`${p.activeInjuryDiagnosis ?? 'Cedera Laga'} (${getInjuryCauseCategoryLabel(p.activeInjuryCause)})`}
-                              className="inline-flex shrink-0 items-center gap-1 rounded-md border border-rose-500/60 bg-rose-600/25 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-rose-200"
-                            >
-                              CEDERA ({injRem} Laga)
-                            </span>
-                          )}
-                          {isLowStamina && (
-                            <span className="inline-flex shrink-0 items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
-                              STAMINA RENDAH ({Math.round(p.stamina)}%)
-                            </span>
-                          )}
-                          {isYellowRisk && (
-                            <span className="inline-flex shrink-0 items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
-                              RAWAN SKORSING (2 KK)
-                            </span>
-                          )}
+                          {(() => {
+                            const lineupBadge = formatPlayerLineupStatusBadge(
+                              toLineupStatusEntity(p, injRem, suspRem)
+                            );
+                            return (
+                              <span
+                                className={`inline-flex shrink-0 items-center rounded-md border px-1.5 py-0.5 font-mono text-[10px] font-extrabold ${
+                                  lineupBadge.tone === 'BLOCKED'
+                                    ? 'border-rose-500/60 bg-rose-600/25 text-rose-200'
+                                    : lineupBadge.tone === 'WARNING'
+                                      ? 'border-amber-400/60 bg-amber-400/20 text-amber-200'
+                                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                }`}
+                              >
+                                {lineupBadge.badgeText}
+                              </span>
+                            );
+                          })()}
                           {isRhythmRecovering && (
                             <span
                               title={`Baru pulih dari cedera berat (${p.rhythmRecoveryMatchesRemaining} laga pemulihan ritme tersisa)`}
                               className="inline-flex shrink-0 items-center gap-1 rounded-md border border-amber-400/50 bg-amber-500/15 px-1.5 py-0.5 font-mono text-[10px] font-bold text-amber-200"
                             >
                               ⚡ Pemulihan Ritme
-                            </span>
-                          )}
-                          {isUnavailable && (
-                            <span className="shrink-0 text-[10px] font-semibold text-rose-300">
-                              (Dinonaktifkan — Tak bisa dipasang)
                             </span>
                           )}
                         </div>
@@ -2995,7 +3029,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               type="button"
                               disabled={!canPromoteMain}
                               onClick={() => onPromoteTwoWay(tw.id)}
-                              className={`inline-flex min-h-[38px] flex-1 items-center justify-center rounded-xl px-3 text-xs font-extrabold transition-colors ${
+                              className={`inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl px-3 text-xs font-extrabold transition-colors ${
                                 canPromoteMain
                                   ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                                   : 'cursor-not-allowed border border-slate-700 bg-slate-900 text-slate-500'
@@ -3014,7 +3048,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                   onClick={() =>
                                     onRecallTwoWayFromMatchday(tw.id)
                                   }
-                                  className="inline-flex min-h-[38px] items-center justify-center rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
+                                  className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-xs font-bold text-amber-200 hover:bg-amber-500/25"
                                 >
                                   Kembalikan ke Akademi
                                 </button>
@@ -3026,7 +3060,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                                   onClick={() =>
                                     onCallUpTwoWayToMatchday(tw.id)
                                   }
-                                  className={`inline-flex min-h-[38px] items-center justify-center rounded-xl px-3 text-xs font-bold transition-colors ${
+                                  className={`inline-flex min-h-[48px] items-center justify-center rounded-xl px-3 text-xs font-bold transition-colors ${
                                     twCheck.eligible && !twUnavailable
                                       ? 'border border-sky-500/45 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
                                       : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'

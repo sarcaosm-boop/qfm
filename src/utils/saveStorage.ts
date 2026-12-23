@@ -44,6 +44,13 @@ import {
   idbGetCached,
   idbGetItem,
 } from './indexedDbStorage';
+import { generateUniqueCareerSeed } from '../engine/careerSeedAndMatchLockEngine';
+import type { DynamicTrait } from '../engine/dynamicTraitsAndSalaryEngine';
+import {
+  normalizeLegacyTraitIds,
+  pruneOfflineCareerStoragePayload,
+  resolveUnifiedTraitDefinition,
+} from '../engine/seasonResetReservesAndLegacyBridge';
 
 export const AUTOSAVE_KEY = 'qfm_autosave_v1';
 export const ALL_TIME_H2H_KEY = 'qfm_all_time_h2h_v1';
@@ -116,6 +123,28 @@ interface StoredSaveEnvelope {
   state: GameState;
 }
 
+function normalizeSavedTraitArray(
+  traits?: DynamicTrait[]
+): DynamicTrait[] | undefined {
+  if (!Array.isArray(traits) || traits.length === 0) return traits;
+  const seen = new Set<string>();
+  const normalized: DynamicTrait[] = [];
+  for (const trait of traits) {
+    const [mappedId] = normalizeLegacyTraitIds([trait.id]);
+    if (!mappedId || seen.has(mappedId)) continue;
+    seen.add(mappedId);
+    const def = resolveUnifiedTraitDefinition(mappedId);
+    normalized.push({
+      ...trait,
+      id: mappedId,
+      name: def?.name ?? trait.name,
+      polarity: def?.polarity ?? trait.polarity,
+      description: def?.description ?? trait.description,
+    });
+  }
+  return normalized;
+}
+
 export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState | null {
   if (
     !parsed ||
@@ -134,7 +163,10 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
 
   const normalizedCoaches: Record<string, Coach> = {};
   for (const [cid, rawCoach] of Object.entries(parsed.coaches)) {
-    normalizedCoaches[cid] = enrichCoachBaselineFields(rawCoach);
+    const enriched = enrichCoachBaselineFields(rawCoach);
+    normalizedCoaches[cid] = enriched.traits
+      ? { ...enriched, traits: normalizeSavedTraitArray(enriched.traits) }
+      : enriched;
   }
 
   const usedNumbersByClub: Record<string, Set<number>> = {};
@@ -221,10 +253,16 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
         teamOfTheSeason: rawP.careerAwards?.teamOfTheSeason ?? 0,
       },
     };
-    normalizedPlayers[id] = enrichPlayerBaselineFields(
+    const enrichedPlayer = enrichPlayerBaselineFields(
       baseNormalized,
       usedNumbersByClub[clubKey]
     ) as Player;
+    normalizedPlayers[id] = enrichedPlayer.traits
+      ? {
+          ...enrichedPlayer,
+          traits: normalizeSavedTraitArray(enrichedPlayer.traits),
+        }
+      : enrichedPlayer;
   }
 
   const allFormationsList = Object.values(parsed.formations);
@@ -302,11 +340,15 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       reserveAcademyRoster:
         Array.isArray(rawC.reserveAcademyRoster) &&
         rawC.reserveAcademyRoster.length > 0
-          ? rawC.reserveAcademyRoster.map((rp) => ({ ...rp }))
+          ? rawC.reserveAcademyRoster.map((rp) => ({
+              ...rp,
+              traits: normalizeSavedTraitArray(rp.traits),
+            }))
           : getRealReservePlayersForClub(
               { id: rawC.id || cid, name: rawC.name },
               clubIdx
             ),
+      presidentTraits: normalizeSavedTraitArray(rawC.presidentTraits),
       captainId:
         rawC.captainId && normalizedPlayers[rawC.captainId]
           ? rawC.captainId
@@ -342,8 +384,25 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     players: normalizedPlayers,
   });
 
+  const gamerClubNormalized = Object.values(normalizedClubs).find(
+    (c) => c.isGamer
+  );
+  const resolvedCareerSeed =
+    typeof cleanParsed.careerSeed === 'number' &&
+    Number.isFinite(cleanParsed.careerSeed) &&
+    cleanParsed.careerSeed > 0
+      ? Math.floor(cleanParsed.careerSeed)
+      : generateUniqueCareerSeed(gamerClubNormalized?.id ?? 'default_club');
+  const resolvedCareerId =
+    typeof cleanParsed.careerId === 'string' &&
+    cleanParsed.careerId.trim().length > 0
+      ? cleanParsed.careerId
+      : `career_${gamerClubNormalized?.id ?? 'default'}_${resolvedCareerSeed}`;
+
   return {
     ...cleanParsed,
+    careerSeed: resolvedCareerSeed,
+    careerId: resolvedCareerId,
     coaches: cleanParsed.coaches,
     clubs: cleanParsed.clubs,
     players: cleanParsed.players,
@@ -658,6 +717,22 @@ export function compactGameStateForStorage(state: GameState): GameState {
     }
   }
 
+  const prunedPayload = pruneOfflineCareerStoragePayload({
+    newsFeed: Array.isArray(state.publishedMediaNews)
+      ? state.publishedMediaNews
+      : [],
+    publishedNewsTemplateIds: Array.isArray(state.publishedMediaTemplateIds)
+      ? state.publishedMediaTemplateIds
+      : [],
+    usedPressQuestionIds: Array.isArray(state.usedPressQuestionIds)
+      ? state.usedPressQuestionIds
+      : [],
+    dynamicRivalries: Array.isArray(state.dynamicRivalries)
+      ? state.dynamicRivalries
+      : [],
+    matchHistory: dedupedH2hHistory,
+  });
+
   return {
     ...state,
     clubs: compactedClubs,
@@ -680,29 +755,27 @@ export function compactGameStateForStorage(state: GameState): GameState {
           ).slice(0, UNIFIED_HISTORY_LIMITS.MAX_EVENT_HISTORY),
         }
       : undefined,
-    publishedMediaNews: Array.isArray(state.publishedMediaNews)
-      ? state.publishedMediaNews.slice(0, UNIFIED_HISTORY_LIMITS.MAX_NEWS_FEED)
-      : [],
-    publishedMediaTemplateIds: Array.isArray(state.publishedMediaTemplateIds)
-      ? state.publishedMediaTemplateIds.slice(
-          -UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS
-        )
-      : [],
+    publishedMediaNews: (
+      prunedPayload.newsFeed ?? []
+    ) as GameState['publishedMediaNews'],
+    publishedMediaTemplateIds: (
+      prunedPayload.publishedNewsTemplateIds ?? []
+    ).slice(-UNIFIED_HISTORY_LIMITS.MAX_PUBLISHED_TEMPLATE_IDS),
     activeDispute: state.activeDispute ?? null,
     lastDisputeWeekByTemplate: state.lastDisputeWeekByTemplate ?? {},
-    dynamicRivalries: Array.isArray(state.dynamicRivalries)
-      ? state.dynamicRivalries.slice(0, 12)
-      : [],
-    usedPressQuestionIds: Array.isArray(state.usedPressQuestionIds)
-      ? state.usedPressQuestionIds.slice(-30)
-      : [],
+    dynamicRivalries: (
+      prunedPayload.dynamicRivalries ?? []
+    ) as GameState['dynamicRivalries'],
+    usedPressQuestionIds: prunedPayload.usedPressQuestionIds ?? [],
     pendingPressQuestions: Array.isArray(state.pendingPressQuestions)
       ? state.pendingPressQuestions.slice(0, 2)
       : [],
     lastFinancialLedger: state.lastFinancialLedger ?? null,
     leagueHistory: {
       ...state.leagueHistory,
-      headToHeadHistory: dedupedH2hHistory,
+      headToHeadHistory: (
+        prunedPayload.matchHistory ?? dedupedH2hHistory
+      ) as GameState['leagueHistory']['headToHeadHistory'],
       committedMatchweekKeys: dedupedCommittedWeeks,
     },
   };

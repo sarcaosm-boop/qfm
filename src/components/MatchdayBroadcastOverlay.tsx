@@ -110,11 +110,25 @@ import {
 import {
   createInitialInMatchDisciplineState,
   evaluateTacticalSubstitutionEffect,
-  triggerManagerTouchlineReaction,
   type InMatchDisciplineAndMedicalState,
   type ManagerTouchlineExpression,
 } from '../engine/matchDisciplineVarTouchlineEngine';
+import {
+  getTouchlineAvailabilityStatus,
+  triggerManagerTouchlineReactionV2,
+  type TouchlineCooldownState,
+} from '../engine/balancingAndAntiExploitEngine';
+import { buildStreamlinedPostMatchHub } from '../engine/triggersRivalryEscalationAndMobileUx';
+import type {
+  CleanUiConditionalEvent,
+  CleanUiNewsItem,
+} from '../engine/quantumPitchGrandIntegration';
 import type { ActivePressConferenceQuestion } from '../data/pressConference25Engine';
+import type { MatchSessionLockRecord } from '../engine/careerSeedAndMatchLockEngine';
+import {
+  createInitialMatchMomentumState,
+  type LiveMatchMomentumState,
+} from '../data/matchCommentary100Engine';
 
 const COMMENTARY_AUDIO_STORAGE_KEY = 'ecfm_commentary_audio_en';
 const MATCH_AUDIO_MODE_STORAGE_KEY = 'ecfm_match_audio_mode';
@@ -180,12 +194,58 @@ interface MatchdayBroadcastOverlayProps {
   dualAudioEngineRef?: React.MutableRefObject<MatchDualAudioEngine | null>;
   isCoachTouchlineBanned?: boolean;
   pressConferenceQuestions?: ActivePressConferenceQuestion[];
+  flashEvents?: CleanUiConditionalEvent[];
+  choiceEvent?: CleanUiConditionalEvent | null;
   onAnswerPressQuestion?: (
     question: ActivePressConferenceQuestion,
     optionId: 'A' | 'B' | 'C'
   ) => void;
   onApplyMidMatchIntervention?: (updatedResult: MatchSimulationResult) => void;
+  lockedMatchSession?: MatchSessionLockRecord | null;
+  onKickoffLockMatch?: (payload: {
+    initialMomentumState: LiveMatchMomentumState;
+    initialDisciplineState: InMatchDisciplineAndMedicalState;
+  }) => MatchSessionLockRecord | null;
+  onCheckpointLockedMatch?: (patch: {
+    currentMinute: number;
+    userGoals: number;
+    opponentGoals: number;
+    momentumState: LiveMatchMomentumState;
+    disciplineState: InMatchDisciplineAndMedicalState;
+    commentaryLog: string[];
+  }) => void;
   onComplete: () => void;
+}
+
+function resolveLockedResumeEntryIndex(
+  entries: LiveCommentaryEntry[],
+  locked: MatchSessionLockRecord
+): number {
+  if (entries.length === 0) return 0;
+  if (
+    locked.currentMinute >= 90 &&
+    locked.commentaryLog.some(
+      (l) =>
+        l.toUpperCase().includes('FULL-TIME') ||
+        l.toUpperCase().includes('PELUIT PANJANG')
+    )
+  ) {
+    return entries.length - 1;
+  }
+  const lastLog = locked.commentaryLog[locked.commentaryLog.length - 1];
+  if (lastLog) {
+    const exactIdx = entries.findIndex((e) => e.commentary === lastLog);
+    if (exactIdx >= 0) return exactIdx;
+  }
+  let bestIdx = 0;
+  for (let i = 0; i < entries.length; i += 1) {
+    if (entries[i].minute <= locked.currentMinute) {
+      bestIdx = i;
+    } else {
+      break;
+    }
+  }
+  return bestIdx;
 }
 
 const CRUCIAL_EVENT_TYPES = new Set<LiveCommentaryEntry['eventType']>([
@@ -662,8 +722,13 @@ export const MatchdayBroadcastOverlay: React.FC<
   dualAudioEngineRef,
   isCoachTouchlineBanned = false,
   pressConferenceQuestions = [],
+  flashEvents = [],
+  choiceEvent = null,
   onAnswerPressQuestion,
   onApplyMidMatchIntervention,
+  lockedMatchSession = null,
+  onKickoffLockMatch,
+  onCheckpointLockedMatch,
   onComplete,
 }) => {
   const localDualAudioRef = useRef<MatchDualAudioEngine | null>(null);
@@ -679,9 +744,23 @@ export const MatchdayBroadcastOverlay: React.FC<
     }
     return localDualAudioRef.current;
   }, [dualAudioEngineRef]);
-  const [phase, setPhase] = useState<BroadcastPhase>('PRE_MATCH');
-  const [currentEntryIndex, setCurrentEntryIndex] = useState<number>(0);
-  const [typedCharCount, setTypedCharCount] = useState<number>(0);
+  const [phase, setPhase] = useState<BroadcastPhase>(() =>
+    lockedMatchSession ? 'LIVE_MATCH' : 'PRE_MATCH'
+  );
+  const [currentEntryIndex, setCurrentEntryIndex] = useState<number>(() =>
+    lockedMatchSession
+      ? resolveLockedResumeEntryIndex(
+          matchResult.threePhaseBroadcast.phase2LiveMatch.entries,
+          lockedMatchSession
+        )
+      : 0
+  );
+  const [typedCharCount, setTypedCharCount] = useState<number>(() => {
+    if (!lockedMatchSession) return 0;
+    const entries = matchResult.threePhaseBroadcast.phase2LiveMatch.entries;
+    const idx = resolveLockedResumeEntryIndex(entries, lockedMatchSession);
+    return entries[idx]?.commentary.length ?? 0;
+  });
   const [isPaused, setIsPaused] = useState<boolean>(false);
   const [speed, setSpeed] = useState<PlaybackSpeed>(1);
   const [isScrolledUp, setIsScrolledUp] = useState<boolean>(false);
@@ -729,11 +808,17 @@ export const MatchdayBroadcastOverlay: React.FC<
   const [matchDisciplineState, setMatchDisciplineState] =
     useState<InMatchDisciplineAndMedicalState>(
       () =>
-        matchResult.matchDisciplineState ?? createInitialInMatchDisciplineState()
+        lockedMatchSession?.disciplineState ??
+        matchResult.matchDisciplineState ??
+        createInitialInMatchDisciplineState()
     );
   const [touchlineMomentumOffset, setTouchlineMomentumOffset] = useState<number>(0);
   const [touchlineTickerNote, setTouchlineTickerNote] = useState<string | null>(null);
-  const [touchlineCooldownUntilMin, setTouchlineCooldownUntilMin] = useState<number>(0);
+  const [touchlineCooldownState, setTouchlineCooldownState] =
+    useState<TouchlineCooldownState>({
+      lastExpressionMinute: null,
+      expressionsUsedInMatch: 0,
+    });
   const autoOpenedInjurySubIdsRef = useRef<Set<string>>(new Set());
   const [frozenModalState, setFrozenModalState] = useState<{
     minute: number;
@@ -892,14 +977,48 @@ export const MatchdayBroadcastOverlay: React.FC<
 
   const matchIdentityKey = `${matchweek}_${matchResult.homeClubId}_${matchResult.awayClubId}`;
   const lastMatchIdentityKeyRef = useRef<string>(matchIdentityKey);
+  const appliedMatchLockIdRef = useRef<string | null>(
+    lockedMatchSession?.matchId ?? null
+  );
+  const lastCheckpointKeyRef = useRef<string>('');
+
+  // Pulihkan state siaran langsung apabila match lock session dimuat setelah mount
+  useEffect(() => {
+    if (!lockedMatchSession) return;
+    if (appliedMatchLockIdRef.current === lockedMatchSession.matchId) return;
+    appliedMatchLockIdRef.current = lockedMatchSession.matchId;
+    if (
+      phase === 'LIVE_MATCH' &&
+      lockedMatchSession.currentMinute === 0 &&
+      lockedMatchSession.commentaryLog.length === 0
+    ) {
+      return;
+    }
+    const resumeIdx = resolveLockedResumeEntryIndex(
+      liveEntries,
+      lockedMatchSession
+    );
+    setPhase('LIVE_MATCH');
+    setCurrentEntryIndex(resumeIdx);
+    setTypedCharCount(liveEntries[resumeIdx]?.commentary.length ?? 0);
+    setMatchDisciplineState(lockedMatchSession.disciplineState);
+    setIsPaused(false);
+  }, [lockedMatchSession, liveEntries, phase]);
 
   // Reset state only when switching to a NEW match fixture (do NOT reset on mid-match intervention updates)
   useEffect(() => {
     if (lastMatchIdentityKeyRef.current === matchIdentityKey) return;
     lastMatchIdentityKeyRef.current = matchIdentityKey;
-    setPhase('PRE_MATCH');
-    setCurrentEntryIndex(0);
-    setTypedCharCount(0);
+    const resumeIdx = lockedMatchSession
+      ? resolveLockedResumeEntryIndex(liveEntries, lockedMatchSession)
+      : 0;
+    appliedMatchLockIdRef.current = lockedMatchSession?.matchId ?? null;
+    lastCheckpointKeyRef.current = '';
+    setPhase(lockedMatchSession ? 'LIVE_MATCH' : 'PRE_MATCH');
+    setCurrentEntryIndex(resumeIdx);
+    setTypedCharCount(
+      lockedMatchSession ? liveEntries[resumeIdx]?.commentary.length ?? 0 : 0
+    );
     setIsPaused(false);
     setIsScrolledUp(false);
     setH2hViewTab('SEASON');
@@ -925,7 +1044,7 @@ export const MatchdayBroadcastOverlay: React.FC<
     postMatchTriggeredRef.current = false;
     lastSpokenEntryKeyRef.current = null;
     stopAllMatchAudio();
-  }, [matchIdentityKey]);
+  }, [matchIdentityKey, lockedMatchSession, liveEntries]);
 
   // Atomically commit Matchweek N results as soon as Phase 3 (POST_MATCH) or Phase 4 opens
   useEffect(() => {
@@ -1741,16 +1860,45 @@ export const MatchdayBroadcastOverlay: React.FC<
       ),
     };
 
-    onApplyMidMatchIntervention?.({
+    const updatedFinalResult: MatchSimulationResult = {
       ...updatedResult,
       matchDisciplineState: syncedDisciplineForResult,
-    });
+    };
+    onApplyMidMatchIntervention?.(updatedFinalResult);
 
     // Posisikan indeks komentar langsung tepat di momen intervensi pertama (atau lanjutan setelah menit beku)
     const nextIdx = Math.min(
       Math.max(0, updatedResult.threePhaseBroadcast.phase2LiveMatch.entries.length - 1),
       preservedRawEntries.length
     );
+    const nextEntries = updatedResult.threePhaseBroadcast.phase2LiveMatch.entries;
+    const nextCheckpointEntry = nextEntries[nextIdx];
+    const isUserH = userSide === 'HOME';
+    const nextMomSnap = nextCheckpointEntry?.liveMomentumSnapshot;
+    const baseMom = createInitialMatchMomentumState(
+      matchResult.supporterImpact?.effectiveMatchdayAtmosphere ?? 75
+    );
+    onCheckpointLockedMatch?.({
+      currentMinute: nextCheckpointEntry?.minute ?? minute,
+      userGoals: isUserH
+        ? nextCheckpointEntry?.runningHomeGoals ?? frozenModalState.homeScore
+        : nextCheckpointEntry?.runningAwayGoals ?? frozenModalState.awayScore,
+      opponentGoals: isUserH
+        ? nextCheckpointEntry?.runningAwayGoals ?? frozenModalState.awayScore
+        : nextCheckpointEntry?.runningHomeGoals ?? frozenModalState.homeScore,
+      momentumState: {
+        ...baseMom,
+        userMomentum: nextMomSnap?.userMomentum ?? baseMom.userMomentum,
+        stadiumEnergy: nextMomSnap?.stadiumEnergy ?? baseMom.stadiumEnergy,
+        opponentComposure:
+          nextMomSnap?.opponentComposure ?? baseMom.opponentComposure,
+      },
+      disciplineState: syncedDisciplineForResult,
+      commentaryLog: nextEntries
+        .slice(Math.max(0, nextIdx - 29), nextIdx + 1)
+        .map((e) => e.commentary),
+    });
+
     setCurrentEntryIndex(nextIdx);
     setTypedCharCount(0);
     setTacticsModalOpen(false);
@@ -1786,6 +1934,7 @@ export const MatchdayBroadcastOverlay: React.FC<
     selectedPhilosophyInput,
     pendingSubPairs,
     onApplyMidMatchIntervention,
+    onCheckpointLockedMatch,
   ]);
 
   // Compute estimated xG and Open-Play vs Set-Piece breakdown from real match stats & goal types
@@ -1923,6 +2072,21 @@ export const MatchdayBroadcastOverlay: React.FC<
       coachTouchlineBanRemaining > 0 ||
       matchDisciplineState.managerSentOffInMatch
   );
+  const touchlineAvailability = useMemo(
+    () =>
+      getTouchlineAvailabilityStatus({
+        currentMinute: latestEntry?.minute ?? 1,
+        isCoachTouchlineBanned: isEffectiveCoachTouchlineBanned,
+        managerSentOffInMatch: matchDisciplineState.managerSentOffInMatch,
+        cooldownState: touchlineCooldownState,
+      }),
+    [
+      latestEntry?.minute,
+      isEffectiveCoachTouchlineBanned,
+      matchDisciplineState.managerSentOffInMatch,
+      touchlineCooldownState,
+    ]
+  );
 
   useEffect(() => {
     if (
@@ -1955,24 +2119,28 @@ export const MatchdayBroadcastOverlay: React.FC<
         return;
       }
       const curMin = latestEntry?.minute ?? 1;
-      if (curMin < touchlineCooldownUntilMin) {
-        setInterventionBanner(
-          `Instruksi pinggir lapangan siap kembali di menit ${touchlineCooldownUntilMin}'.`
-        );
-        window.setTimeout(() => setInterventionBanner(null), 2200);
-        return;
-      }
       const coachName =
         (userClubObj?.coachId ? coaches?.[userClubObj.coachId]?.name : undefined) ??
         'Pelatih Kepala';
       const roll = ((curMin * 37 + matchweek * 19 + expression.length * 11) % 100) / 100;
-      const { outcome, nextState } = triggerManagerTouchlineReaction({
+      const reactionRes = triggerManagerTouchlineReactionV2({
         minute: curMin,
         coachName,
         expression,
-        state: matchDisciplineState,
+        isCoachTouchlineBanned: isEffectiveCoachTouchlineBanned,
+        cooldownState: touchlineCooldownState,
+        disciplineState: matchDisciplineState,
         randomRoll: roll,
       });
+      if (!reactionRes.triggered || !reactionRes.outcome) {
+        setInterventionBanner(
+          `Instruksi pinggir lapangan belum tersedia (${touchlineAvailability.statusBadge}).`
+        );
+        window.setTimeout(() => setInterventionBanner(null), 2200);
+        return;
+      }
+      const outcome = reactionRes.outcome;
+      const nextState = reactionRes.nextDisciplineState;
       const simDisc = matchResult.matchDisciplineState;
       const mergedDiscipline: InMatchDisciplineAndMedicalState = {
         ...nextState,
@@ -2003,14 +2171,36 @@ export const MatchdayBroadcastOverlay: React.FC<
             : nextState.newSuspensionsInMatch,
       };
       setMatchDisciplineState(mergedDiscipline);
+      setTouchlineCooldownState(reactionRes.nextCooldownState);
       onApplyMidMatchIntervention?.({
         ...matchResult,
         matchDisciplineState: mergedDiscipline,
       });
+      const baseMom = createInitialMatchMomentumState(
+        matchResult.supporterImpact?.effectiveMatchdayAtmosphere ?? 75
+      );
+      const curMomSnap = latestEntry?.liveMomentumSnapshot;
+      onCheckpointLockedMatch?.({
+        currentMinute: curMin,
+        userGoals: isUserHome
+          ? latestEntry?.runningHomeGoals ?? 0
+          : latestEntry?.runningAwayGoals ?? 0,
+        opponentGoals: isUserHome
+          ? latestEntry?.runningAwayGoals ?? 0
+          : latestEntry?.runningHomeGoals ?? 0,
+        momentumState: {
+          ...baseMom,
+          userMomentum: curMomSnap?.userMomentum ?? baseMom.userMomentum,
+          stadiumEnergy: curMomSnap?.stadiumEnergy ?? baseMom.stadiumEnergy,
+          opponentComposure:
+            curMomSnap?.opponentComposure ?? baseMom.opponentComposure,
+        },
+        disciplineState: mergedDiscipline,
+        commentaryLog: visibleEntries.slice(-30).map((e) => e.commentary),
+      });
       setTouchlineMomentumOffset((prev) =>
         Math.max(-20, Math.min(20, prev + outcome.silentMomentumDelta))
       );
-      setTouchlineCooldownUntilMin(curMin + 6);
       setTouchlineTickerNote(outcome.tickerText);
       const alertPrefix = outcome.managerRedCardIssued
         ? 'KARTU MERAH PELATIH — '
@@ -2024,13 +2214,17 @@ export const MatchdayBroadcastOverlay: React.FC<
       coaches,
       isEffectiveCoachTouchlineBanned,
       isLiveComplete,
-      latestEntry?.minute,
+      isUserHome,
+      latestEntry,
       matchDisciplineState,
       matchResult,
       matchweek,
       onApplyMidMatchIntervention,
-      touchlineCooldownUntilMin,
+      onCheckpointLockedMatch,
+      touchlineAvailability.statusBadge,
+      touchlineCooldownState,
       userClubObj?.coachId,
+      visibleEntries,
     ]
   );
 
@@ -2271,6 +2465,40 @@ export const MatchdayBroadcastOverlay: React.FC<
       ),
     [activePressQuestionsList, answeredPressByQuestionId]
   );
+  const streamlinedPostMatchHub = useMemo(() => {
+    const cleanMediaArticles: CleanUiNewsItem[] = publishedMediaNews
+      .slice(0, 3)
+      .map((art) => ({
+        id: art.id,
+        templateId: art.templateId,
+        week: art.week,
+        outletLabel: art.outletLabel,
+        headline: art.headline,
+        body: art.body,
+      }));
+    return buildStreamlinedPostMatchHub({
+      userClubName: userClubObj?.name ?? (isUserHome ? homeName : awayName),
+      opponentClubName: oppClubObj?.name ?? (isUserHome ? awayName : homeName),
+      userGoals: isUserHome ? matchResult.homeGoals : matchResult.awayGoals,
+      opponentGoals: isUserHome ? matchResult.awayGoals : matchResult.homeGoals,
+      pressQuestions: activePressQuestionsList,
+      mediaArticles: cleanMediaArticles,
+      flashEvents,
+      choiceEvent,
+    });
+  }, [
+    activePressQuestionsList,
+    awayName,
+    choiceEvent,
+    flashEvents,
+    homeName,
+    isUserHome,
+    matchResult.awayGoals,
+    matchResult.homeGoals,
+    oppClubObj?.name,
+    publishedMediaNews,
+    userClubObj?.name,
+  ]);
 
   const handleFinishMatchdayWithAtmosphere = () => {
     if (activePressQuestionsList.length > 0) {
@@ -2631,6 +2859,56 @@ export const MatchdayBroadcastOverlay: React.FC<
     matchResult.supporterImpact?.effectiveMatchdayAtmosphere ?? 75;
   const isDerbyFixture = Boolean(matchResult.rivalry?.isRivalry);
 
+  // Simpan checkpoint laga terkunci pada kejadian krusial (GOL, KARTU, CEDERA, HALFTIME, FULLTIME)
+  useEffect(() => {
+    if (phase !== 'LIVE_MATCH' || !onCheckpointLockedMatch || !activeEntry) {
+      return;
+    }
+    const isCrucialCheckpoint =
+      activeEntry.eventType === 'GOAL' ||
+      activeEntry.eventType === 'CARD' ||
+      activeEntry.eventType === 'INJURY' ||
+      activeEntry.eventType === 'HALFTIME' ||
+      activeEntry.eventType === 'FULLTIME' ||
+      isLiveComplete;
+    if (!isCrucialCheckpoint) return;
+
+    const cpKey = `${safeCurrentIdx}_${activeEntry.minute}_${activeEntry.eventType}_${isLiveComplete ? 1 : 0}`;
+    if (lastCheckpointKeyRef.current === cpKey) return;
+    lastCheckpointKeyRef.current = cpKey;
+
+    const baseMom = createInitialMatchMomentumState(matchFanaticism);
+    const snap = activeEntry.liveMomentumSnapshot;
+    onCheckpointLockedMatch({
+      currentMinute: activeEntry.minute,
+      userGoals: isUserHome
+        ? activeEntry.runningHomeGoals
+        : activeEntry.runningAwayGoals,
+      opponentGoals: isUserHome
+        ? activeEntry.runningAwayGoals
+        : activeEntry.runningHomeGoals,
+      momentumState: {
+        ...baseMom,
+        userMomentum: snap?.userMomentum ?? baseMom.userMomentum,
+        stadiumEnergy: snap?.stadiumEnergy ?? baseMom.stadiumEnergy,
+        opponentComposure:
+          snap?.opponentComposure ?? baseMom.opponentComposure,
+      },
+      disciplineState: matchDisciplineState,
+      commentaryLog: visibleEntries.slice(-30).map((e) => e.commentary),
+    });
+  }, [
+    phase,
+    activeEntry,
+    safeCurrentIdx,
+    isLiveComplete,
+    isUserHome,
+    matchFanaticism,
+    matchDisciplineState,
+    visibleEntries,
+    onCheckpointLockedMatch,
+  ]);
+
   const handleStartLive = () => {
     const engine = getDualAudio();
     engine.unlockFromUserGesture();
@@ -2639,6 +2917,11 @@ export const MatchdayBroadcastOverlay: React.FC<
       isPaused: false,
       isMuted: audioMode === 'SENYAP',
       enableCommentary: audioMode === 'LENGKAP',
+    });
+    const initialMom = createInitialMatchMomentumState(matchFanaticism);
+    onKickoffLockMatch?.({
+      initialMomentumState: initialMom,
+      initialDisciplineState: matchDisciplineState,
     });
     lastSpokenEntryKeyRef.current = null;
     setCurrentEntryIndex(0);
@@ -2664,8 +2947,31 @@ export const MatchdayBroadcastOverlay: React.FC<
       enableCommentary: audioMode === 'LENGKAP',
     });
     const lastIdx = Math.max(0, totalEntries - 1);
-    const lastTextLen = liveEntries[lastIdx]?.commentary.length ?? 0;
-    lastSpokenEntryKeyRef.current = `${lastIdx}-${liveEntries[lastIdx]?.minute ?? ''}-${liveEntries[lastIdx]?.eventType ?? ''}`;
+    const lastEntry = liveEntries[lastIdx];
+    const lastTextLen = lastEntry?.commentary.length ?? 0;
+    lastSpokenEntryKeyRef.current = `${lastIdx}-${lastEntry?.minute ?? ''}-${lastEntry?.eventType ?? ''}`;
+    if (onCheckpointLockedMatch && lastEntry) {
+      const baseMom = createInitialMatchMomentumState(matchFanaticism);
+      const snap = lastEntry.liveMomentumSnapshot;
+      onCheckpointLockedMatch({
+        currentMinute: lastEntry.minute,
+        userGoals: isUserHome
+          ? lastEntry.runningHomeGoals
+          : lastEntry.runningAwayGoals,
+        opponentGoals: isUserHome
+          ? lastEntry.runningAwayGoals
+          : lastEntry.runningHomeGoals,
+        momentumState: {
+          ...baseMom,
+          userMomentum: snap?.userMomentum ?? baseMom.userMomentum,
+          stadiumEnergy: snap?.stadiumEnergy ?? baseMom.stadiumEnergy,
+          opponentComposure:
+            snap?.opponentComposure ?? baseMom.opponentComposure,
+        },
+        disciplineState: matchDisciplineState,
+        commentaryLog: liveEntries.slice(-30).map((e) => e.commentary),
+      });
+    }
     setCurrentEntryIndex(lastIdx);
     setTypedCharCount(lastTextLen);
     setIsPaused(false);
@@ -3447,7 +3753,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 type="button"
                 onClick={handleCycleAudioMode}
                 title="Aktif/nonaktifkan Suara Komentator Inggris & audio stadion"
-                className={`inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-sans text-[10px] font-bold whitespace-nowrap transition-colors sm:text-[11px] ${
+                className={`inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-md border px-2 py-1 font-sans text-[10px] font-bold whitespace-nowrap transition-colors sm:text-[11px] ${
                   audioMode === 'LENGKAP'
                     ? 'border-amber-400/50 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25'
                     : audioMode === 'SUPORTER_SAJA'
@@ -3468,7 +3774,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 type="button"
                 onClick={() => setDisplaySettingsOpen(true)}
                 aria-expanded={displaySettingsOpen}
-                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 font-sans text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-500/25"
+                className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-md border border-sky-500/45 bg-sky-500/15 px-2.5 py-1 font-sans text-[11px] font-bold text-sky-200 transition-colors hover:bg-sky-500/25"
               >
                 <Settings className="h-3.5 w-3.5 shrink-0" />
                 <span>Layar</span>
@@ -3478,7 +3784,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 type="button"
                 onClick={() => setShowLiveDetails((open) => !open)}
                 aria-expanded={showLiveDetails}
-                className="inline-flex min-h-[34px] shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-sans text-[11px] font-bold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-white"
+                className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-md border border-slate-700 bg-slate-950 px-2 py-1 font-sans text-[11px] font-bold text-slate-200 transition-colors hover:border-emerald-400/50 hover:text-white"
               >
                 <span className="hidden sm:inline">Detail Laga</span>
                 <span className="sm:hidden">Detail</span>
@@ -3600,6 +3906,22 @@ export const MatchdayBroadcastOverlay: React.FC<
           {/* Reaksi Pinggir Lapangan (Touchline) & Status Disiplin Pelatih */}
           {!isLiveComplete && (latestEntry?.minute ?? 1) < 95 && (
             <div className="mx-auto mt-1.5 max-w-4xl space-y-1">
+              <div className="flex items-center justify-between gap-2 px-0.5 text-[10px]">
+                <span className="font-bold uppercase tracking-wider text-slate-400">
+                  Instruksi Pinggir Lapangan
+                </span>
+                <span
+                  className={`rounded-md border px-2 py-0.5 font-mono font-extrabold ${
+                    touchlineAvailability.canTrigger
+                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      : isEffectiveCoachTouchlineBanned
+                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                        : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                  }`}
+                >
+                  {touchlineAvailability.statusBadge}
+                </span>
+              </div>
               {isEffectiveCoachTouchlineBanned && (
                 <div className="rounded-lg border border-rose-500/40 bg-rose-950/60 px-2.5 py-1.5 text-center text-[10px] font-bold text-rose-200">
                   {matchDisciplineState.managerSentOffInMatch
@@ -3641,10 +3963,10 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     key={btn.id}
                     type="button"
-                    disabled={isEffectiveCoachTouchlineBanned}
+                    disabled={!touchlineAvailability.canTrigger}
                     onClick={() => handleTouchlineReaction(btn.id)}
-                    className={`inline-flex min-h-[36px] items-center justify-center rounded-lg border px-1.5 font-bold transition-colors ${
-                      isEffectiveCoachTouchlineBanned
+                    className={`inline-flex min-h-[48px] items-center justify-center rounded-lg border px-1.5 font-bold transition-colors ${
+                      !touchlineAvailability.canTrigger
                         ? 'cursor-not-allowed border-slate-800 bg-slate-900/70 text-slate-500 opacity-55'
                         : btn.tone
                     }`}
@@ -3732,7 +4054,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   key={tab.id}
                   type="button"
                   onClick={() => setLiveViewTab(tab.id)}
-                  className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                  className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                     active
                       ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                       : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -3791,7 +4113,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 <button
                   type="button"
                   onClick={() => setLiveStatsSide('HOME')}
-                  className={`min-h-[44px] truncate rounded-xl border px-2 text-xs font-bold transition-colors ${
+                  className={`min-h-[48px] truncate rounded-xl border px-2 text-xs font-bold transition-colors ${
                     liveStatsSide === 'HOME'
                       ? 'border-emerald-400 bg-emerald-500/20 text-emerald-300'
                       : 'border-slate-800 bg-slate-950/60 text-slate-300'
@@ -3802,7 +4124,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 <button
                   type="button"
                   onClick={() => setLiveStatsSide('AWAY')}
-                  className={`min-h-[44px] truncate rounded-xl border px-2 text-xs font-bold transition-colors ${
+                  className={`min-h-[48px] truncate rounded-xl border px-2 text-xs font-bold transition-colors ${
                     liveStatsSide === 'AWAY'
                       ? 'border-sky-400 bg-sky-500/20 text-sky-300'
                       : 'border-slate-800 bg-slate-950/60 text-slate-300'
@@ -4064,7 +4386,7 @@ export const MatchdayBroadcastOverlay: React.FC<
               <button
                 type="button"
                 onClick={handleJumpToLatest}
-                className="pointer-events-auto inline-flex min-h-[38px] items-center gap-1.5 rounded-full border border-emerald-400/70 bg-slate-900/95 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg shadow-black/60 hover:bg-slate-800"
+                className="pointer-events-auto inline-flex min-h-[48px] items-center gap-1.5 rounded-full border border-emerald-400/70 bg-slate-900/95 px-4 py-1.5 text-xs font-bold text-emerald-200 shadow-lg shadow-black/60 hover:bg-slate-800"
               >
                 <ArrowDown className="h-3.5 w-3.5 animate-bounce" />
                 <span>Ke Menit Terbaru</span>
@@ -4083,7 +4405,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   setPostMatchSubTab('RESULT_STATS');
                   setPhase('POST_MATCH');
                 }}
-                className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
               >
                 <span>Peluit Panjang — Baca Pasca-Pertandingan</span>
                 <ArrowRight className="h-4 w-4 shrink-0" />
@@ -4117,7 +4439,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     }
                     setIsPaused(next);
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-bold text-slate-100 hover:border-emerald-400/50"
+                  className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3.5 text-xs font-bold text-slate-100 hover:border-emerald-400/50"
                 >
                   {isPaused ? (
                     <>
@@ -4140,7 +4462,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={() => handleChangeSpeed(1)}
-                    className={`inline-flex min-h-[44px] min-w-[40px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
+                    className={`inline-flex min-h-[48px] min-w-[48px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
                       speed === 1
                         ? 'bg-emerald-500 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -4151,7 +4473,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={() => handleChangeSpeed(2)}
-                    className={`inline-flex min-h-[44px] min-w-[40px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
+                    className={`inline-flex min-h-[48px] min-w-[48px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
                       speed === 2
                         ? 'bg-amber-400 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -4162,7 +4484,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={() => handleChangeSpeed(3)}
-                    className={`inline-flex min-h-[44px] min-w-[40px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
+                    className={`inline-flex min-h-[48px] min-w-[48px] items-center justify-center px-2.5 text-xs font-bold transition-colors ${
                       speed === 3
                         ? 'bg-rose-400 text-slate-950'
                         : 'text-slate-300 hover:text-white'
@@ -4178,7 +4500,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <button
                     type="button"
                     onClick={handleOpenTacticsModal}
-                    className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl border border-indigo-400/60 bg-indigo-500/20 px-3 text-xs font-extrabold text-indigo-100 transition-colors hover:bg-indigo-500/30"
+                    className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl border border-indigo-400/60 bg-indigo-500/20 px-3 text-xs font-extrabold text-indigo-100 transition-colors hover:bg-indigo-500/30"
                   >
                     <Users className="h-4 w-4 text-indigo-300" />
                     <span>Jeda &amp; Taktik</span>
@@ -4188,7 +4510,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                 <button
                   type="button"
                   onClick={handleSkipToFulltime}
-                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+                  className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
                 >
                   <SkipForward className="h-4 w-4 shrink-0" />
                   <span className="hidden sm:inline">Langsung Hasil Akhir</span>
@@ -4223,7 +4545,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   type="button"
                   onClick={() => setDisplaySettingsOpen(false)}
                   aria-label="Tutup pengaturan layar"
-                  className="inline-flex h-9 w-9 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                  className="inline-flex h-12 w-12 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
                 >
                   <X className="h-5 w-5" />
                 </button>
@@ -4300,7 +4622,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                             commentaryFontSize: opt.id,
                           })
                         }
-                        className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                        className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold transition-colors ${
                           active
                             ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
                             : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
@@ -4333,7 +4655,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         !matchDisplaySettings.showPlayerNamesOnPitch,
                     })
                   }
-                  className={`min-h-[36px] shrink-0 rounded-xl border px-3.5 text-xs font-extrabold transition-colors ${
+                  className={`min-h-[48px] shrink-0 rounded-xl border px-3.5 text-xs font-extrabold transition-colors ${
                     matchDisplaySettings.showPlayerNamesOnPitch
                       ? 'border-sky-400/70 bg-sky-500/20 text-sky-100'
                       : 'border-slate-700 bg-slate-900 text-slate-400'
@@ -4373,7 +4695,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         key={opt.id}
                         type="button"
                         onClick={() => handleSetAudioMode(opt.id)}
-                        className={`flex min-h-[44px] items-center justify-between rounded-xl border px-3.5 text-left text-xs font-bold transition-colors ${
+                        className={`flex min-h-[48px] items-center justify-between rounded-xl border px-3.5 text-left text-xs font-bold transition-colors ${
                           active
                             ? 'border-amber-400/70 bg-amber-500/20 text-amber-100'
                             : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
@@ -4394,7 +4716,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     handleSetAudioMode('LENGKAP');
                     testMatchAudioSuite();
                   }}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-emerald-500/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25"
                 >
                   <span>🔊 Tes Audio</span>
                 </button>
@@ -4459,7 +4781,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setTacticsModalOpen(false);
                       setPendingSubOutId(null);
                     }}
-                    className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
+                    className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-slate-300 hover:text-white"
                     aria-label="Tutup Panel Taktik"
                   >
                     <X className="h-4 w-4" />
@@ -4478,7 +4800,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <select
                       value={selectedFormationInput}
                       onChange={(e) => setSelectedFormationInput(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
                     >
                       {formationOptionList.map((f) => (
                         <option key={f.id} value={f.id}>
@@ -4494,7 +4816,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <select
                       value={selectedPhilosophyInput}
                       onChange={(e) => setSelectedPhilosophyInput(e.target.value)}
-                      className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
+                      className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-bold text-white focus:border-emerald-400 focus:outline-none"
                     >
                       {philosophyOptionList.map((p) => (
                         <option key={p} value={p}>
@@ -4630,7 +4952,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                                     prev === pt.player.id ? null : pt.player.id
                                   )
                                 }
-                                className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                                className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
                                   isSelectedOut
                                     ? 'border-amber-400 bg-amber-500/20'
                                     : queuedOut
@@ -4718,7 +5040,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                                     ]);
                                     setPendingSubOutId(null);
                                   }}
-                                  className={`flex w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
+                                  className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left transition-colors ${
                                     canSelect
                                       ? 'border-sky-500/60 bg-sky-500/15 hover:bg-sky-500/25'
                                       : 'border-slate-800 bg-slate-950/70 opacity-75'
@@ -4757,14 +5079,14 @@ export const MatchdayBroadcastOverlay: React.FC<
                     setTacticsModalOpen(false);
                     setPendingSubOutId(null);
                   }}
-                  className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:bg-slate-800"
+                  className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:bg-slate-800"
                 >
                   Kembali
                 </button>
                 <button
                   type="button"
                   onClick={handleApplyTacticalIntervention}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 sm:flex-initial"
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 shadow-lg transition-colors hover:bg-emerald-400 sm:flex-initial"
                 >
                   <Play className="h-4 w-4" />
                   <span>Terapkan &amp; Lanjutkan Laga</span>
@@ -4805,10 +5127,11 @@ export const MatchdayBroadcastOverlay: React.FC<
               const isActive = phase === step.id;
               const isDone = step.num < currentNum;
               const canClick =
-                step.num < currentNum ||
-                step.id === 'PRE_MATCH' ||
-                ((step.id === 'POST_MATCH' || step.id === 'MEDIA_SOCIAL') &&
-                  isLiveComplete);
+                step.id === 'PRE_MATCH'
+                  ? phase === 'PRE_MATCH'
+                  : step.num < currentNum ||
+                    ((step.id === 'POST_MATCH' || step.id === 'MEDIA_SOCIAL') &&
+                      isLiveComplete);
               return (
                 <li key={step.id}>
                   <button
@@ -4824,7 +5147,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       }
                       setPhase(step.id);
                     }}
-                    className={`flex min-h-[38px] w-full items-center justify-center gap-1.5 rounded-lg border px-2 text-[10px] font-bold whitespace-nowrap transition-colors sm:min-h-[44px] sm:px-3 sm:text-[11px] ${
+                    className={`flex min-h-[48px] w-full items-center justify-center gap-1.5 rounded-lg border px-2 text-[10px] font-bold whitespace-nowrap transition-colors sm:min-h-[48px] sm:px-3 sm:text-[11px] ${
                       isActive
                         ? 'border-emerald-400 bg-emerald-500 text-slate-950'
                         : isDone
@@ -5041,7 +5364,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <button
                       type="button"
                       onClick={() => setPreMatchModalOpen(true)}
-                      className="inline-flex min-h-[46px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/20 sm:w-auto"
+                      className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 px-5 text-xs font-bold text-amber-200 transition-colors hover:bg-amber-500/20 sm:w-auto"
                     >
                       <History className="h-4 w-4 shrink-0" />
                       <span>Gali Head-to-Head &amp; Keunggulan Formasi →</span>
@@ -5085,7 +5408,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         type="button"
                         onClick={() => setPreMatchModalOpen(false)}
                         aria-label="Tutup detail pra-laga"
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
                       >
                         <X className="h-5 w-5" />
                       </button>
@@ -5206,7 +5529,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                           role="tab"
                           aria-selected={h2hViewTab === 'SEASON'}
                           onClick={() => setH2hViewTab('SEASON')}
-                          className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
+                          className={`min-h-[48px] rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
                             h2hViewTab === 'SEASON'
                               ? 'bg-emerald-500 text-slate-950'
                               : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
@@ -5219,7 +5542,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                           role="tab"
                           aria-selected={h2hViewTab === 'ALL_TIME'}
                           onClick={() => setH2hViewTab('ALL_TIME')}
-                          className={`rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
+                          className={`min-h-[48px] rounded-lg px-3 py-1.5 text-[11px] font-extrabold transition-colors ${
                             h2hViewTab === 'ALL_TIME'
                               ? 'bg-amber-400 text-slate-950'
                               : 'text-slate-300 hover:bg-slate-800/70 hover:text-white'
@@ -5368,7 +5691,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <button
                       type="button"
                       onClick={() => setPreMatchModalOpen(false)}
-                      className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+                      className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
                     >
                       Tutup Detail
                     </button>
@@ -5394,7 +5717,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setPostMatchSubTab('RESULT_STATS');
                       setPhase('POST_MATCH');
                     }}
-                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                    className={`min-h-[48px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                       postMatchSubTab === 'RESULT_STATS'
                         ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                         : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
@@ -5408,7 +5731,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setPostMatchSubTab('PRESS_CONF');
                       setPhase('POST_MATCH');
                     }}
-                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                    className={`min-h-[48px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                       postMatchSubTab === 'PRESS_CONF'
                         ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                         : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
@@ -5433,7 +5756,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       setPostMatchSubTab('MEDIA_PHASE');
                       setPhase('MEDIA_SOCIAL');
                     }}
-                    className={`min-h-[44px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                    className={`min-h-[48px] rounded-lg px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                       postMatchSubTab === 'MEDIA_PHASE'
                         ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                         : 'border border-transparent bg-slate-900 font-semibold text-slate-300 hover:text-white'
@@ -5638,12 +5961,62 @@ export const MatchdayBroadcastOverlay: React.FC<
                       </div>
                     )}
 
+                    {/* Hub Terpadu Pasca-Laga Menuju Kantor Klub (TMP-02) */}
+                    {(streamlinedPostMatchHub.flashEvents.length > 0 ||
+                      streamlinedPostMatchHub.choiceEvent ||
+                      streamlinedPostMatchHub.mediaArticles.length > 0) && (
+                      <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3">
+                        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                          <span className="text-[10px] font-extrabold uppercase tracking-wider text-amber-300">
+                            Hub Pasca-Laga · {streamlinedPostMatchHub.headlineScore}
+                          </span>
+                          <span className="font-mono text-[10px] text-slate-400">
+                            {streamlinedPostMatchHub.pressQuestions.length} Sesi Pers
+                          </span>
+                        </div>
+                        {streamlinedPostMatchHub.choiceEvent && (
+                          <div className="rounded-xl border border-amber-500/40 bg-amber-950/30 px-2.5 py-2 text-[11px]">
+                            <div className="font-bold text-amber-200">
+                              Agenda Kantor Klub: {streamlinedPostMatchHub.choiceEvent.title}
+                            </div>
+                            <p className="mt-0.5 text-[10px] leading-snug text-slate-300">
+                              {streamlinedPostMatchHub.choiceEvent.renderedDescription}
+                            </p>
+                          </div>
+                        )}
+                        {streamlinedPostMatchHub.flashEvents.slice(0, 2).map((ev) => (
+                          <div
+                            key={ev.id}
+                            className="rounded-xl border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[11px]"
+                          >
+                            <div className="font-bold text-slate-100">{ev.title}</div>
+                            <p className="mt-0.5 text-[10px] leading-snug text-slate-400">
+                              {ev.renderedDescription}
+                            </p>
+                          </div>
+                        ))}
+                        {streamlinedPostMatchHub.mediaArticles.slice(0, 1).map((art) => (
+                          <div
+                            key={art.id}
+                            className="rounded-xl border border-slate-800 bg-slate-950/75 px-2.5 py-2 text-[11px]"
+                          >
+                            <div className="text-[9px] font-extrabold uppercase tracking-wider text-emerald-300">
+                              {art.outletLabel}
+                            </div>
+                            <div className="mt-0.5 font-bold text-white">
+                              {art.headline}
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
+
                     {/* Modal Detail Opsional */}
                     <div className="grid grid-cols-3 gap-1.5">
                       <button
                         type="button"
                         onClick={() => setPostStatsModalOpen(true)}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20"
+                        className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-2 text-[11px] font-bold text-sky-200 hover:bg-sky-500/20"
                       >
                         <Shield className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">Statistik</span>
@@ -5651,7 +6024,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <button
                         type="button"
                         onClick={() => setPostRatingsModalOpen(true)}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20"
+                        className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2 text-[11px] font-bold text-amber-200 hover:bg-amber-500/20"
                       >
                         <Star className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">Rating</span>
@@ -5662,7 +6035,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                           onEnterMediaPhase?.();
                           setMediaNewsModalOpen(true);
                         }}
-                        className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/20"
+                        className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-emerald-500/40 bg-emerald-500/10 px-2 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/20"
                       >
                         <Newspaper className="h-3.5 w-3.5 shrink-0" />
                         <span className="truncate">Berita Liga</span>
@@ -6023,7 +6396,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         type="button"
                         onClick={() => setPostStatsModalOpen(false)}
                         aria-label="Tutup rincian statistik"
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
                       >
                         <X className="h-5 w-5" />
                       </button>
@@ -6224,7 +6597,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <button
                       type="button"
                       onClick={() => setPostStatsModalOpen(false)}
-                      className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+                      className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
                     >
                       Tutup Rincian Statistik
                     </button>
@@ -6258,7 +6631,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         type="button"
                         onClick={() => setPostRatingsModalOpen(false)}
                         aria-label="Tutup rating pemain"
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
                       >
                         <X className="h-5 w-5" />
                       </button>
@@ -6274,7 +6647,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         role="tab"
                         aria-selected={ratingsTeamTab === 'HOME'}
                         onClick={() => setRatingsTeamTab('HOME')}
-                        className={`rounded-lg px-3 py-2 text-xs font-extrabold transition-colors ${
+                        className={`min-h-[48px] rounded-lg px-3 py-2 text-xs font-extrabold transition-colors ${
                           ratingsTeamTab === 'HOME'
                             ? 'bg-emerald-500 text-slate-950'
                             : 'text-slate-300 hover:text-white'
@@ -6287,7 +6660,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         role="tab"
                         aria-selected={ratingsTeamTab === 'AWAY'}
                         onClick={() => setRatingsTeamTab('AWAY')}
-                        className={`rounded-lg px-3 py-2 text-xs font-extrabold transition-colors ${
+                        className={`min-h-[48px] rounded-lg px-3 py-2 text-xs font-extrabold transition-colors ${
                           ratingsTeamTab === 'AWAY'
                             ? 'bg-sky-400 text-slate-950'
                             : 'text-slate-300 hover:text-white'
@@ -6400,7 +6773,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <button
                       type="button"
                       onClick={() => setPostRatingsModalOpen(false)}
-                      className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+                      className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
                     >
                       Tutup Rating Pemain
                     </button>
@@ -6435,7 +6808,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                         type="button"
                         onClick={() => setMediaNewsModalOpen(false)}
                         aria-label="Tutup berita liga"
-                        className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
+                        className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-white"
                       >
                         <X className="h-5 w-5" />
                       </button>
@@ -6499,7 +6872,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                     <button
                       type="button"
                       onClick={() => setMediaNewsModalOpen(false)}
-                      className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+                      className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
                     >
                       Tutup Berita Liga
                     </button>

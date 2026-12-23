@@ -14,6 +14,11 @@ import {
   getQualitativePotentialColor,
   getQualitativePotentialLabel,
 } from '../utils/scoutingLabel';
+import { calculateAdjustedPlayerValuation } from '../engine/balancingAndAntiExploitEngine';
+import type {
+  DynastyPlayerEntity,
+  TacticalPosition,
+} from '../types/dynasty';
 
 interface PlayerProfileModalProps {
   player: Player | null;
@@ -76,6 +81,56 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
           yearsWithClub: effectiveContract?.yearsWithClub ?? 2,
           potential: pot,
         });
+  const valuationEntity: DynastyPlayerEntity = {
+    id: player.id,
+    name: player.name,
+    age: player.age,
+    shirtNumber: player.shirtNumber ?? 0,
+    overall: ovr,
+    potential: pot,
+    primaryPosition: player.primaryPos as TacticalPosition,
+    secondaryPositions: (player.secondaryPositions ?? []) as TacticalPosition[],
+    attributes: {
+      pace: player.pace ?? ovr,
+      shooting: player.shooting ?? ovr,
+      passing: player.passing ?? ovr,
+      dribbling: player.dribbling ?? ovr,
+      defending: player.defending ?? ovr,
+      physical: player.physical ?? ovr,
+      vision: player.vision ?? ovr,
+      heading: player.heading ?? ovr,
+      goalkeeping: player.goalkeeping ?? 20,
+    },
+    stamina,
+    marketValue:
+      player.marketValue ??
+      Math.max(0.5, (effectiveContract?.annualSalary ?? 1.2) * 3.5),
+    injuryMatchesRemaining: injured,
+    suspendedMatchesRemaining: suspended,
+    suspensionMatchesRemaining: suspended,
+    yellowCardsAccumulated:
+      player.yellowCardsAccumulated ?? player.yellowCards ?? 0,
+    yellowCardsSeason: player.seasonYellowCards ?? player.yellowCards ?? 0,
+    redCardsSeason: player.seasonRedCards ?? 0,
+    seasonStats: {
+      appearances: player.seasonApps ?? 0,
+      goals: player.seasonGoals ?? 0,
+      assists: player.seasonAssists ?? 0,
+      cleanSheets: player.seasonCleanSheets ?? 0,
+      averageRating: player.seasonAvgRating ?? 6.5,
+    },
+    traits: resolvedTraits,
+    contract: effectiveContract ?? {
+      annualSalary: 1.2,
+      yearsRemaining: 2,
+      contractType: 'STANDARD',
+      yearsWithClub: 1,
+      hasTeamOption: false,
+      isTwoWay: false,
+      twoWayCallUpsUsed: 0,
+    },
+  };
+  const adjustedValuation = calculateAdjustedPlayerValuation(valuationEntity);
 
   const attrs = [
     { label: 'Kecepatan', value: player.pace ?? ovr },
@@ -140,7 +195,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Tutup profil pemain"
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+            className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
           >
             <X className="h-4 w-4" />
           </button>
@@ -285,6 +340,15 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
                 {effectiveContract.yearsRemaining} musim
                 {effectiveContract.hasTeamOption ? ' (+Opsi 1 Thn)' : ''}
               </span>
+              <span className="text-slate-400">Nilai Jual Pasar</span>
+              <span className="text-right font-mono font-bold text-amber-300 tabular-nums">
+                €{adjustedValuation.adjustedMarketValue.toFixed(2)}M
+              </span>
+              {adjustedValuation.transferBlockedReason && (
+                <div className="col-span-2 mt-1 rounded-lg border border-rose-500/40 bg-rose-950/30 px-2.5 py-1.5 text-[11px] font-semibold text-rose-200">
+                  {adjustedValuation.transferBlockedReason}
+                </div>
+              )}
               {effectiveContract.yearsWithClub >= 2 && !isTwoWay && (
                 <>
                   <span className="text-slate-400">Status Khusus</span>
@@ -313,7 +377,7 @@ export const PlayerProfileModal: React.FC<PlayerProfileModalProps> = ({
               onPromoteTwoWay(player.id);
               onClose();
             }}
-            className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+            className="mt-4 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
           >
             Promosikan ke Tim Utama
           </button>

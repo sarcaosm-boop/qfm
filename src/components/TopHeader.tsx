@@ -165,7 +165,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 type="button"
                 onClick={onOpenFyiModal}
                 aria-label="Panduan Pemula & FYI Sistem"
-                className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
+                className="inline-flex min-h-[48px] min-w-[48px] items-center justify-center gap-1.5 rounded-xl border border-amber-500/40 bg-amber-500/10 px-2.5 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/20"
               >
                 <Lightbulb className="h-4 w-4 shrink-0 text-amber-300" />
                 <span className="hidden md:inline">FYI Sistem</span>
@@ -179,7 +179,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 setMenuOpen(true);
               }}
               aria-label="Save / Load Karier"
-              className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
+              className="inline-flex min-h-[48px] min-w-[48px] items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
             >
               <Save className="h-4 w-4 text-emerald-400" />
               <span className="hidden lg:inline">Save / Load</span>
@@ -219,7 +219,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 type="button"
                 onClick={() => setMenuOpen(false)}
                 aria-label="Tutup Menu"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex h-12 w-12 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -254,7 +254,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                     onLoadFromSlot(autoSaveSummary.slotKey, 'Auto-Save');
                     setMenuOpen(false);
                   }}
-                  className="inline-flex min-h-[44px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-bold text-slate-950 hover:bg-emerald-400"
+                  className="inline-flex min-h-[48px] shrink-0 items-center gap-1.5 rounded-lg bg-emerald-500 px-4 text-xs font-bold text-slate-950 hover:bg-emerald-400"
                 >
                   <FolderOpen className="h-3.5 w-3.5" />
                   <span>Muat</span>
@@ -321,7 +321,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                         <button
                           type="button"
                           onClick={() => onSaveToManualSlot(idx)}
-                          className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
+                          className="inline-flex min-h-[48px] items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 text-xs font-bold text-emerald-300 hover:bg-emerald-500/25"
                         >
                           <Save className="h-3.5 w-3.5" />
                           <span>{slot ? 'Timpa' : 'Simpan'}</span>
@@ -335,7 +335,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                               onLoadFromSlot(slot.slotKey, `Slot ${slotNum}`);
                               setMenuOpen(false);
                             }}
-                            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
+                            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-lg border border-sky-500/40 bg-sky-500/15 px-3.5 text-xs font-bold text-sky-300 hover:bg-sky-500/25"
                           >
                             <FolderOpen className="h-3.5 w-3.5" />
                             <span>Muat</span>
@@ -344,7 +344,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                             type="button"
                             onClick={() => onDeleteManualSlot(idx)}
                             aria-label={`Hapus Slot ${slotNum}`}
-                            className="inline-flex min-h-[44px] min-w-[44px] items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
+                            className="inline-flex min-h-[48px] min-w-[48px] items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-400 hover:border-rose-500/40 hover:text-rose-300"
                           >
                             <Trash2 className="h-4 w-4" />
                           </button>
@@ -363,7 +363,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                 onClick={() => {
                   onExportSave();
                 }}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-emerald-500/50 hover:bg-slate-800"
               >
                 <Download className="h-4 w-4 shrink-0 text-emerald-400" />
                 <span>Simpan Berkas Karier</span>
@@ -372,7 +372,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
               <button
                 type="button"
                 onClick={() => fileInputRef.current?.click()}
-                className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-amber-500/50 hover:bg-slate-800"
+                className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-700 bg-slate-950/80 px-4 text-xs font-semibold text-slate-100 transition-colors hover:border-amber-500/50 hover:bg-slate-800"
               >
                 <Upload className="h-4 w-4 shrink-0 text-amber-400" />
                 <span>Muat Berkas Karier</span>
@@ -394,14 +394,14 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                           setMenuOpen(false);
                           onResetGame();
                         }}
-                        className="min-h-[44px] flex-1 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500"
+                        className="min-h-[48px] flex-1 rounded-xl bg-rose-600 px-4 text-xs font-bold text-white hover:bg-rose-500"
                       >
                         Ya, Mulai Baru
                       </button>
                       <button
                         type="button"
                         onClick={() => setConfirmReset(false)}
-                        className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-700"
+                        className="min-h-[48px] flex-1 rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-semibold text-slate-200 hover:bg-slate-700"
                       >
                         Batal
                       </button>
@@ -411,7 +411,7 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                   <button
                     type="button"
                     onClick={() => setConfirmReset(true)}
-                    className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-950/30"
+                    className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-slate-800 bg-slate-950/60 px-4 text-xs font-semibold text-rose-300 transition-colors hover:border-rose-500/40 hover:bg-rose-950/30"
                   >
                     <RotateCcw className="h-4 w-4 shrink-0" />
                     <span>Mulai Karier Baru</span>

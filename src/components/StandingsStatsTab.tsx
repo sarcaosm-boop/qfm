@@ -542,7 +542,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <button
               type="button"
               onClick={() => setStatLeaderTab('GOALS')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
                 statLeaderTab === 'GOALS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -554,7 +554,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <button
               type="button"
               onClick={() => setStatLeaderTab('ASSISTS')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
                 statLeaderTab === 'ASSISTS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -566,7 +566,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <button
               type="button"
               onClick={() => setStatLeaderTab('GOALKEEPERS')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
                 statLeaderTab === 'GOALKEEPERS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -578,7 +578,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <button
               type="button"
               onClick={() => setStatLeaderTab('DUELS')}
-              className={`inline-flex min-h-[38px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
+              className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-2.5 text-xs font-semibold transition-colors ${
                 statLeaderTab === 'DUELS'
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-400 hover:text-slate-100'
@@ -709,7 +709,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                 type="button"
                 onClick={() => setSelectedClubId(null)}
                 aria-label="Tutup Detail Klub"
-                className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -959,7 +959,7 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
             <button
               type="button"
               onClick={() => setSelectedClubId(null)}
-              className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
             >
               Tutup Detail Klub
             </button>

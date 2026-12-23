@@ -621,7 +621,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                 <button
                   type="button"
                   onClick={onAutoFillRemainingSlots}
-                  className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
+                  className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-semibold text-slate-200 hover:bg-slate-800"
                 >
                   <Wand2 className="h-3.5 w-3.5 text-amber-400" />
                   <span>Auto-Isi Sisa ({23 - filledCount})</span>
@@ -649,7 +649,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                   <button
                     type="button"
                     onClick={() => setShowRefFormationPicker((v) => !v)}
-                    className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300"
+                    className="min-h-[48px] rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-[11px] font-semibold text-slate-300 hover:border-emerald-500/40 hover:text-emerald-300"
                   >
                     {showRefFormationPicker
                       ? 'Tutup Acuan'
@@ -676,7 +676,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                           key={f.id}
                           type="button"
                           onClick={() => handleToggleRefFormation(f.id)}
-                          className={`rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+                          className={`min-h-[48px] rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                             active
                               ? 'border-emerald-500 bg-emerald-500/20 text-emerald-300'
                               : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
@@ -771,7 +771,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                       type="button"
                       disabled={!clickable}
                       onClick={() => clickable && onSelectActiveSlot(slot.slotIndex)}
-                      className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
                         p
                           ? 'border-emerald-500/30 bg-emerald-950/20'
                           : isActive
@@ -828,7 +828,7 @@ export const InitialDraftScreen: React.FC<InitialDraftScreenProps> = ({
                       type="button"
                       disabled={!clickable}
                       onClick={() => clickable && onSelectActiveSlot(slot.slotIndex)}
-                      className={`flex min-h-[38px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
+                      className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-left text-xs transition-colors ${
                         p
                           ? 'border-emerald-500/30 bg-emerald-950/20'
                           : isActive

@@ -124,7 +124,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('SEASON_ARCHIVE')}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
               subTab === 'SEASON_ARCHIVE'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -136,7 +136,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('ALL_TIME_RECORDS')}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
               subTab === 'ALL_TIME_RECORDS'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -148,7 +148,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('CLUB_SEASON')}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
               subTab === 'CLUB_SEASON'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -160,7 +160,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
           <button
             type="button"
             onClick={() => setSubTab('CLUB_ALL_TIME')}
-            className={`inline-flex min-h-[40px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
               subTab === 'CLUB_ALL_TIME'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-400 hover:text-slate-100'
@@ -235,7 +235,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                     key={`arch-btn-${arch.season}`}
                     type="button"
                     onClick={() => setSelectedSeason(arch.season)}
-                    className={`rounded-xl border px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
+                    className={`min-h-[48px] rounded-xl border px-3 py-1.5 font-mono text-xs font-bold transition-colors ${
                       activeArchive.season === arch.season
                         ? 'border-amber-400 bg-amber-400 text-slate-950'
                         : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500'
@@ -732,7 +732,7 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
             <select
               value={selectedClub?.id ?? ''}
               onChange={(e) => setSelectedClubId(e.target.value)}
-              className="min-h-[42px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-100 focus:border-amber-400 focus:outline-none sm:w-72"
+              className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-100 focus:border-amber-400 focus:outline-none sm:w-72"
             >
               {allClubsSorted.map((c) => (
                 <option key={c.id} value={c.id}>

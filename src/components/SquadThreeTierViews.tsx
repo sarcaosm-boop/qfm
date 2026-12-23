@@ -30,6 +30,69 @@ import {
 import { getPositionLine } from '../utils/clubVisuals';
 import { StartingXISwapModal } from './StartingXISwapModal';
 import { TacticalFormationPitch2D } from './TacticalFormationPitch2D';
+import { formatPlayerLineupStatusBadge } from '../engine/triggersRivalryEscalationAndMobileUx';
+import type {
+  DynastyPlayerEntity,
+  TacticalPosition,
+} from '../types/dynasty';
+
+function toLineupBadgeEntity(
+  player: Player,
+  injRem: number,
+  suspRem: number
+): DynastyPlayerEntity {
+  const ovr = player.overall ?? player.baseOvr;
+  return {
+    id: player.id,
+    name: player.name,
+    age: player.age,
+    shirtNumber: player.shirtNumber ?? 0,
+    overall: ovr,
+    potential: player.potential ?? ovr,
+    primaryPosition: player.primaryPos as TacticalPosition,
+    secondaryPositions: (player.secondaryPositions ?? []) as TacticalPosition[],
+    attributes: {
+      pace: player.pace ?? ovr,
+      shooting: player.shooting ?? ovr,
+      passing: player.passing ?? ovr,
+      dribbling: player.dribbling ?? ovr,
+      defending: player.defending ?? ovr,
+      physical: player.physical ?? ovr,
+      vision: player.vision ?? ovr,
+      heading: player.heading ?? ovr,
+      goalkeeping: player.goalkeeping ?? 20,
+    },
+    stamina: Math.round(player.stamina ?? 0),
+    injuryMatchesRemaining: injRem,
+    suspendedMatchesRemaining: suspRem,
+    suspensionMatchesRemaining: suspRem,
+    yellowCardsAccumulated:
+      player.yellowCardsAccumulated ?? player.yellowCards ?? 0,
+    yellowCardsSeason:
+      player.seasonYellowCards ??
+      player.yellowCardsAccumulated ??
+      player.yellowCards ??
+      0,
+    redCardsSeason: player.seasonRedCards ?? 0,
+    seasonStats: {
+      appearances: player.seasonApps ?? 0,
+      goals: player.seasonGoals ?? 0,
+      assists: player.seasonAssists ?? 0,
+      cleanSheets: player.seasonCleanSheets ?? 0,
+      averageRating: player.seasonAvgRating ?? 6.5,
+    },
+    traits: player.traits,
+    contract: player.contract ?? {
+      annualSalary: 1,
+      yearsRemaining: 1,
+      contractType: 'STANDARD',
+      yearsWithClub: 1,
+      hasTeamOption: false,
+      isTwoWay: false,
+      twoWayCallUpsUsed: 0,
+    },
+  };
+}
 
 function getLineBadgeCls(pos: string): string {
   const line = getPositionLine(pos as PositionCode);
@@ -159,7 +222,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
             <button
               type="button"
               onClick={onAutoRepairLineup}
-              className="inline-flex min-h-[44px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 sm:flex-none"
+              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 sm:flex-none"
             >
               <Sparkles className="h-3.5 w-3.5" />
               <span>Perbaiki</span>
@@ -169,7 +232,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
             type="button"
             disabled={hasLeagueMatch && !isReadyToKickoff}
             onClick={hasLeagueMatch ? onStartMatch : onAdvanceCalendarWeek}
-            className={`inline-flex min-h-[44px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors sm:flex-none ${
+            className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors sm:flex-none ${
               hasLeagueMatch && !isReadyToKickoff
                 ? 'cursor-not-allowed bg-slate-800 text-slate-500'
                 : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
@@ -186,7 +249,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('XI')}
-          className={`min-h-[44px] rounded-xl px-2 text-xs transition-all ${
+          className={`min-h-[48px] rounded-xl px-2 text-xs transition-all ${
             subTab === 'XI'
               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -197,7 +260,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('BENCH')}
-          className={`min-h-[44px] rounded-xl px-2 text-xs transition-all ${
+          className={`min-h-[48px] rounded-xl px-2 text-xs transition-all ${
             subTab === 'BENCH'
               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -221,7 +284,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
               <button
                 type="button"
                 onClick={() => setXiViewMode('PITCH')}
-                className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
                   xiViewMode === 'PITCH'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-300 hover:text-white'
@@ -233,7 +296,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
               <button
                 type="button"
                 onClick={() => setXiViewMode('LIST')}
-                className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
+                className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
                   xiViewMode === 'LIST'
                     ? 'bg-emerald-600 text-white shadow-sm'
                     : 'text-slate-300 hover:text-white'
@@ -250,7 +313,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
                   aria-label="Pilih Formasi Tim"
                   value={gamerClub.formationId}
                   onChange={(e) => onChangeFormation(e.target.value)}
-                  className="min-h-[38px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 font-mono text-[11px] font-extrabold text-emerald-300 focus:border-emerald-400 focus:outline-none"
+                  className="min-h-[48px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 font-mono text-[11px] font-extrabold text-emerald-300 focus:border-emerald-400 focus:outline-none"
                 >
                   {Object.values(formations).map((f) => (
                     <option key={f.id} value={f.id}>
@@ -263,7 +326,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
               <button
                 type="button"
                 onClick={onAutoArrangeBestXI}
-                className="inline-flex min-h-[38px] shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 hover:border-emerald-400/50"
+                className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 hover:border-emerald-400/50"
               >
                 <Sparkles className="h-3 w-3 text-emerald-400" />
                 <span>Terbaik</span>
@@ -340,14 +403,29 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
                               · Luar Posisi
                             </span>
                           )}
-                          {inj && (
-                            <span className="font-bold text-rose-300">· Cedera</span>
-                          )}
-                          {!inj && susp && (
-                            <span className="font-bold text-amber-300">
-                              · Skorsing
-                            </span>
-                          )}
+                          {(() => {
+                            const injRem = getPlayerInjuredRemaining(player);
+                            const suspRem = Math.max(
+                              getPlayerSuspendedRemaining(player),
+                              suspendedSet.has(player.id) ? 1 : 0
+                            );
+                            const badge = formatPlayerLineupStatusBadge(
+                              toLineupBadgeEntity(player, injRem, suspRem)
+                            );
+                            return (
+                              <span
+                                className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                                  badge.tone === 'BLOCKED'
+                                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                    : badge.tone === 'WARNING'
+                                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                }`}
+                              >
+                                {badge.badgeText}
+                              </span>
+                            );
+                          })()}
                         </div>
                       </div>
                     </div>
@@ -406,13 +484,31 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
                     <div className="truncate font-display text-sm font-bold text-white">
                       {player.name}
                     </div>
-                    <div className="text-[10px] text-slate-400">
-                      Usia {player.age}
-                      {inj
-                        ? ' · Cedera'
-                        : susp
-                          ? ' · Skorsing'
-                          : ' · Siap main'}
+                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
+                      <span>Usia {player.age}</span>
+                      {(() => {
+                        const injRem = getPlayerInjuredRemaining(player);
+                        const suspRem = Math.max(
+                          getPlayerSuspendedRemaining(player),
+                          suspendedSet.has(player.id) ? 1 : 0
+                        );
+                        const badge = formatPlayerLineupStatusBadge(
+                          toLineupBadgeEntity(player, injRem, suspRem)
+                        );
+                        return (
+                          <span
+                            className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                              badge.tone === 'BLOCKED'
+                                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
+                                : badge.tone === 'WARNING'
+                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
+                                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                            }`}
+                          >
+                            {badge.badgeText}
+                          </span>
+                        );
+                      })()}
                     </div>
                   </div>
                 </div>
@@ -529,7 +625,7 @@ export const TacticsSubSubTabView: React.FC<TacticsSubSubTabViewProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setSubTab(tab.id)}
-              className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+              className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                 active
                   ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                   : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'

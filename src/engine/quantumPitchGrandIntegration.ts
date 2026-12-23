@@ -1,10 +1,10 @@
 // ============================================================================
-// TAHAP 4B: GRAND UNIFIED INTEGRATION ENGINE (TAHAP 1 - TAHAP 4)
-// Connects:
-//  - Tahap 1: Match Injury, Card Suspensions, VAR, Touchline Reactions, Sub Audit
-//  - Tahap 2: Unlimited Tiered Traits (Common/Rare), Organic Drift, Financial Balance
-//  - Tahap 3: Internal Disputes (Realistic Prob) & Multi-Trigger Dynamic Rivalries
-//  - Tahap 4: 25 Contextual Press Conference Questions & Display Copy Auditor
+// TAHAP PERBAIKAN 1C: SINGLE-SOURCE-OF-TRUTH GRAND INTEGRATION ENGINE
+// Resolves:
+//  - BUG-01: Single unified weekly/post-match orchestrator (no duplicate runs)
+//  - BUG-02: Universal injury & suspension countdown across live, instant, & off-weeks
+//  - LOG-01: Unique per-career PRNG seed for organic trait & dispute variance
+//  - EXP-01: Clears locked match session atomically after state persistence
 // Game: Quantum Pitch: Football Tactic Sim | Developer: RIP: Rest in Passive
 // File: src/engine/quantumPitchGrandIntegration.ts
 // ============================================================================
@@ -12,20 +12,16 @@
 import { ClubEntity } from '../types/dynasty';
 import {
   validatePreMatchLineupEligibility,
-  advancePostMatchDisciplineAndMedical,
   InMatchDisciplineAndMedicalState,
   LineupEligibilityAudit,
 } from './matchDisciplineVarTouchlineEngine';
 import {
-  aggregateUnlimitedEntityTraits,
   advanceOrganicWeeklyVariables,
   applyOrganicDriftToAiClubs,
   TieredTraitModifiers,
   WeeklyFinancialLedger,
 } from './organicProgressionAndTraitsEngine';
 import {
-  evaluateWeeklyInternalDisputes,
-  evaluatePostMatchRivalryTriggers,
   getRivalryModifiersForOpponent,
   ActiveInternalDispute,
   DynamicRivalryRecord,
@@ -40,11 +36,29 @@ import {
   applyMediaNewsConsequence,
 } from '../data/mediaNews100Catalog';
 import {
-  selectWeeklyPressConferenceQuestions,
   auditAndVerifyDisplayCopy,
   ActivePressConferenceQuestion,
   PressWeeklyContext,
 } from '../data/pressConference25Engine';
+import {
+  generateUniqueCareerSeed,
+  getSeededUnitFloat,
+  clearMatchSessionLockAfterCompletion,
+} from './careerSeedAndMatchLockEngine';
+import { advanceUniversalRecoveryAndSuspensions } from './varMomentumAndMedicalFix';
+import {
+  aggregateTraitsWithDiminishingReturns,
+  calculate52WeekBalancedFinances,
+  evaluateFederationMatchDisciplineFine,
+  isPlayerEligibleForWeeklyGrowthCredit,
+  syncClubCashAndBoardState,
+} from './balancingAndAntiExploitEngine';
+import {
+  evaluateWeeklyInternalDisputesV2,
+  evaluatePostMatchRivalryTriggersV2,
+  selectContextualPressQuestionsV2,
+} from './triggersRivalryEscalationAndMobileUx';
+import { simulateWeeklyReserveSquadMatches } from './seasonResetReservesAndLegacyBridge';
 
 export interface CleanUiEventOption {
   id: 'A' | 'B' | 'C';
@@ -79,12 +93,15 @@ export interface PreMatchReadinessPacket {
 }
 
 export interface GrandWeeklyCycleInput {
+  careerSeed?: number;
   userClub: ClubEntity;
   aiClubs: ClubEntity[];
   opponentClub?: ClubEntity;
   userGoals?: number;
   opponentGoals?: number;
   isHomeMatchWeek: boolean;
+  isAwayMatchWeek?: boolean;
+  minutesPlayedByPlayerId?: Record<string, number>;
   leagueRank: number;
   opponentLeagueRank?: number;
   calendarWeek: number;
@@ -102,6 +119,7 @@ export interface GrandWeeklyCycleInput {
 }
 
 export interface GrandWeeklyCycleOutput {
+  careerSeed: number;
   updatedUserClub: ClubEntity;
   updatedAiClubs: ClubEntity[];
   financialLedger: WeeklyFinancialLedger;
@@ -137,7 +155,7 @@ export function buildPreMatchReadinessPacket(params: {
     selectedLineupIds.slice(0, 11).includes(p.id)
   );
 
-  const traitModifiers = aggregateUnlimitedEntityTraits({
+  const traitModifiers = aggregateTraitsWithDiminishingReturns({
     club: userClub,
     startingEleven:
       startingEleven.length > 0 ? startingEleven : userClub.roster.slice(0, 11),
@@ -159,8 +177,11 @@ export function buildPreMatchReadinessPacket(params: {
   };
 }
 
+export const computeUnifiedClubTraitModifiers =
+  aggregateTraitsWithDiminishingReturns;
+
 /**
- * 2. SIKLUS TERPADU PASCA-PERTANDINGAN & PERPINDAHAN PEKAN (TAHAP 1 -> 2 -> 3 -> 4)
+ * SATU-SATUNYA PINTU EKSEKUSI SIKLUS PASCA-PERTANDINGAN & PERPINDAHAN PEKAN (BUG-01)
  */
 export function executeGrandUnifiedWeeklyCycle(
   input: GrandWeeklyCycleInput
@@ -188,27 +209,54 @@ export function executeGrandUnifiedWeeklyCycle(
     usedPressQuestionIds,
   } = input;
 
+  const resolvedCareerSeed =
+    typeof input.careerSeed === 'number' && input.careerSeed > 0
+      ? input.careerSeed
+      : generateUniqueCareerSeed(userClub.id);
+
   let workingClub: ClubEntity = { ...userClub };
   let workingRivalries: DynamicRivalryRecord[] = [...dynamicRivalries];
 
-  const hasPlayedMatch =
+  const hasPlayedOfficialMatch =
     typeof userGoals === 'number' &&
     typeof opponentGoals === 'number' &&
     Boolean(opponentClub);
+  const resolvedIsAwayMatchWeek =
+    typeof input.isAwayMatchWeek === 'boolean'
+      ? input.isAwayMatchWeek
+      : hasPlayedOfficialMatch && !isHomeMatchWeek;
 
   // --------------------------------------------------------------------------
-  // LANGKAH 1 (TAHAP 1 & 3): DISIPLIN KARTU, CEDERA MEDIS, & RIVALITAS LAGA
+  // LANGKAH 1 (BUG-02): HITUNG MUNDUR CEDERA & SANKSI UNIVERSAL
+  // Berjalan baik pada live match, instant sim, maupun pekan jeda tanpa laga
   // --------------------------------------------------------------------------
-  if (hasPlayedMatch && matchDisciplineState && opponentClub) {
-    workingClub = advancePostMatchDisciplineAndMedical({
-      club: workingClub,
-      matchDisciplineState,
-    });
+  workingClub = advanceUniversalRecoveryAndSuspensions({
+    club: workingClub,
+    officialMatchPlayedThisWeek: hasPlayedOfficialMatch,
+    matchDisciplineState,
+  });
 
-    const totalCardsInMatch =
-      matchDisciplineState.userYellowCardPlayerIds.length +
-      matchDisciplineState.userRedCardPlayerIds.length * 2 +
-      matchDisciplineState.opponentRedCardCount * 2;
+  // Pembaruan rivalitas (PEM-03) & denda disiplin federasi (DAM-03) jika pertandingan resmi dimainkan
+  if (hasPlayedOfficialMatch && opponentClub) {
+    const totalCardsInMatch = matchDisciplineState
+      ? matchDisciplineState.userYellowCardPlayerIds.length +
+        matchDisciplineState.userRedCardPlayerIds.length * 2 +
+        matchDisciplineState.opponentRedCardCount * 2
+      : 0;
+
+    if (matchDisciplineState) {
+      const fineRes = evaluateFederationMatchDisciplineFine({
+        userYellowCount: matchDisciplineState.userYellowCardPlayerIds.length,
+        userRedCount: matchDisciplineState.userRedCardPlayerIds.length,
+      });
+      if (fineRes.fineMillions > 0 || fineRes.boardTrustPenalty !== 0) {
+        workingClub = syncClubCashAndBoardState({
+          club: workingClub,
+          cashDeltaMillions: -fineRes.fineMillions,
+          boardDelta: fineRes.boardTrustPenalty,
+        });
+      }
+    }
 
     const userKeyPlayer = [...workingClub.roster].sort(
       (a, b) => b.overall - a.overall
@@ -217,7 +265,7 @@ export function executeGrandUnifiedWeeklyCycle(
       (a, b) => b.overall - a.overall
     )[0];
 
-    workingRivalries = evaluatePostMatchRivalryTriggers({
+    workingRivalries = evaluatePostMatchRivalryTriggersV2({
       userClub: workingClub,
       opponentClub,
       userGoals: userGoals!,
@@ -226,28 +274,116 @@ export function executeGrandUnifiedWeeklyCycle(
       opponentLeagueRank,
       calendarWeek,
       totalCardsInMatch,
-      userHadInjuryInMatch: matchDisciplineState.newInjuriesInMatch.length > 0,
-      managerProtestOrCardInMatch:
-        matchDisciplineState.managerYellowCardsInMatch > 0 ||
-        matchDisciplineState.managerSentOffInMatch,
+      userHadInjuryInMatch: Boolean(
+        matchDisciplineState &&
+          matchDisciplineState.newInjuriesInMatch.length > 0
+      ),
+      managerProtestOrCardInMatch: Boolean(
+        matchDisciplineState &&
+          (matchDisciplineState.managerYellowCardsInMatch > 0 ||
+            matchDisciplineState.managerSentOffInMatch)
+      ),
+      userKeyPlayerId: userKeyPlayer?.id ?? 'USER_KEY',
       userKeyPlayerName: userKeyPlayer?.name ?? 'Pemain Inti',
+      opponentKeyPlayerId: oppKeyPlayer?.id ?? 'OPP_KEY',
       opponentKeyPlayerName: oppKeyPlayer?.name ?? 'Bintang Lawan',
       existingRivalries: workingRivalries,
     });
   }
 
   // --------------------------------------------------------------------------
-  // LANGKAH 2 (TAHAP 2): PERUBAHAN ORGANIK VARIABEL, TRAIT TANPA BATAS, & KAS
+  // LANGKAH 2 (LOG-01, DAM-01, DAM-02, EXP-02, EXP-04, HUB-06):
+  // PERUBAHAN ORGANIK, KEUANGAN 52 PEKAN, KREDIT MENIT >= 25, & CADANGAN
   // --------------------------------------------------------------------------
-  const recentStarterIds = workingClub.roster.slice(0, 11).map((p) => p.id);
-  const organicReport = advanceOrganicWeeklyVariables({
-    userClub: workingClub,
+  const seededWeekOffset = Math.floor(
+    getSeededUnitFloat(resolvedCareerSeed, `ORG_W${calendarWeek}`) * 100
+  );
+  const fitRosterPlayers = workingClub.roster.filter(
+    (p) =>
+      (p.injuryMatchesRemaining ?? 0) === 0 &&
+      (p.suspensionMatchesRemaining ?? p.suspendedMatchesRemaining ?? 0) === 0
+  );
+  const recentStarterIds = (
+    input.minutesPlayedByPlayerId
+      ? fitRosterPlayers.filter((p) =>
+          isPlayerEligibleForWeeklyGrowthCredit({
+            playerId: p.id,
+            minutesPlayedByPlayerId: input.minutesPlayedByPlayerId!,
+          })
+        )
+      : fitRosterPlayers.slice(0, 11)
+  ).map((p) => p.id);
+
+  const traitTotals = aggregateTraitsWithDiminishingReturns({
+    club: workingClub,
+    startingEleven: fitRosterPlayers.slice(0, 11),
+  });
+
+  const balancedLedger = calculate52WeekBalancedFinances({
+    club: workingClub,
     leagueRank,
     calendarWeek,
     isHomeMatchWeek,
-    recentStarterIds,
+    isAwayMatchWeek: resolvedIsAwayMatchWeek,
+    traitWeeklyCashDelta: traitTotals.weeklyCashFlowDeltaMillions,
   });
-  workingClub = organicReport.updatedUserClub;
+
+  const organicReport = advanceOrganicWeeklyVariables({
+    userClub: workingClub,
+    leagueRank,
+    calendarWeek: calendarWeek + (seededWeekOffset % 3),
+    isHomeMatchWeek,
+    isAwayMatchWeek: resolvedIsAwayMatchWeek,
+    recentStarterIds,
+    minutesPlayedByPlayerId: input.minutesPlayedByPlayerId,
+  });
+  workingClub = {
+    ...organicReport.updatedUserClub,
+    ...(workingClub.reserveAcademyRoster &&
+    workingClub.reserveAcademyRoster.length > 0
+      ? {
+          reserveAcademyRoster: simulateWeeklyReserveSquadMatches({
+            reserveRoster: organicReport.updatedUserClub.reserveAcademyRoster ?? [],
+            calendarWeek,
+            youthGrowthMultiplier: traitTotals.youthGrowthMultiplier,
+          }).updatedReserveRoster,
+        }
+      : {}),
+  };
+
+  // Sinkronkan saldo kas & ledger resmi menggunakan calculate52WeekBalancedFinances
+  const preOrganicCash =
+    userClub.cashBalance ?? userClub.finances?.treasuryCash ?? 10;
+  const fineDiff =
+    (workingClub.cashBalance ?? preOrganicCash) -
+    (organicReport.updatedUserClub.cashBalance ?? preOrganicCash);
+  const syncedCash = Math.max(
+    0,
+    Math.round(
+      (preOrganicCash + balancedLedger.netWeeklyCashDelta + Math.min(0, fineDiff)) *
+        100
+    ) / 100
+  );
+  workingClub = {
+    ...workingClub,
+    cashBalance: syncedCash,
+    finances: workingClub.finances
+      ? {
+          ...workingClub.finances,
+          treasuryCash: syncedCash,
+        }
+      : workingClub.finances,
+  };
+
+  const syncedFinancialLedger: WeeklyFinancialLedger = {
+    matchdayGateIncome: balancedLedger.matchdayGateIncome,
+    broadcastAndSolidarityIncome: balancedLedger.broadcastAndSolidarityIncome,
+    weeklyWageExpense: balancedLedger.weeklyWageExpense,
+    facilityAndTravelExpense: balancedLedger.facilityAndTravelExpense,
+    luxuryTaxPenalty: balancedLedger.luxuryTaxPenalty,
+    netWeeklyCashDelta: balancedLedger.netWeeklyCashDelta,
+    totalClubPayroll: balancedLedger.totalClubPayroll,
+  };
 
   const updatedAiClubs = applyOrganicDriftToAiClubs({
     aiClubs,
@@ -255,12 +391,18 @@ export function executeGrandUnifiedWeeklyCycle(
   });
 
   // --------------------------------------------------------------------------
-  // LANGKAH 3 (TAHAP 3): EVALUASI PERSELISIHAN INTERNAL (PROBABILITAS WAJAR)
+  // LANGKAH 3 (LOG-01, PEM-01, EXP-06): PERSELISIHAN INTERNAL V2 + SEED UNIK
   // --------------------------------------------------------------------------
-  const disputeOutcome = evaluateWeeklyInternalDisputes({
+  const seededDisputeSeedWeek =
+    calendarWeek +
+    Math.floor(
+      getSeededUnitFloat(resolvedCareerSeed, `DSP_W${calendarWeek}`) * 11
+    );
+
+  const disputeOutcome = evaluateWeeklyInternalDisputesV2({
     userClub: workingClub,
     leagueRank,
-    calendarWeek,
+    calendarWeek: seededDisputeSeedWeek,
     winStreak,
     lossStreak,
     currentActiveDispute: activeDispute,
@@ -324,18 +466,23 @@ export function executeGrandUnifiedWeeklyCycle(
   });
 
   // --------------------------------------------------------------------------
-  // LANGKAH 5 (TAHAP 4): 25 PERTANYAAN KONFERENSI PERS KONTEKSTUAL
+  // LANGKAH 5 (TAHAP 4, DAM-04, PEM-02, PEM-05): KONFERENSI PERS V2
   // --------------------------------------------------------------------------
-  const payroll = workingClub.roster.reduce(
+  const activePayroll = workingClub.roster.reduce(
     (sum, p) => sum + (p.contract?.annualSalary ?? 0),
     0
   );
+  const reservePayroll = (workingClub.reserveAcademyRoster ?? []).reduce(
+    (sum, p) => sum + (p.contract?.annualSalary ?? 0),
+    0
+  );
+  const payroll = activePayroll + reservePayroll;
   const featuredPlayer = [...workingClub.roster].sort(
     (a, b) => b.overall - a.overall
   )[0];
-  const youngPlayer = (workingClub.reserveAcademyRoster ?? []).find(
-    (p) => p.age <= 21
-  );
+  const youngPlayer =
+    workingClub.roster.find((p) => p.age <= 21) ??
+    (workingClub.reserveAcademyRoster ?? []).find((p) => p.age <= 21);
 
   const pressContext: PressWeeklyContext = {
     userClub: workingClub,
@@ -379,7 +526,7 @@ export function executeGrandUnifiedWeeklyCycle(
     youngPlayerName: youngPlayer?.name,
   };
 
-  const pressQuestions = selectWeeklyPressConferenceQuestions({
+  const pressQuestions = selectContextualPressQuestionsV2({
     context: pressContext,
     usedQuestionIds: usedPressQuestionIds,
     count: 2,
@@ -429,10 +576,16 @@ export function executeGrandUnifiedWeeklyCycle(
     });
   }
 
+  // --------------------------------------------------------------------------
+  // LANGKAH 7 (EXP-01): BUKA KUNCI SESI LAGA SETELAH SIKLUS SELESAI
+  // --------------------------------------------------------------------------
+  clearMatchSessionLockAfterCompletion();
+
   return {
+    careerSeed: resolvedCareerSeed,
     updatedUserClub: workingClub,
     updatedAiClubs,
-    financialLedger: organicReport.financialLedger,
+    financialLedger: syncedFinancialLedger,
     pressConferenceQuestions: pressQuestions,
     publishedNewsItems: cleanNews,
     pendingChoiceEvent: eventEval.choiceEvent

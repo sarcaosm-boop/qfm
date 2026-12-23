@@ -11,6 +11,7 @@ import {
   getTraitDefinitionById,
   type TraitRarityTier,
 } from '../engine/organicProgressionAndTraitsEngine';
+import { formatCompactTraitBadgesFor360px } from '../engine/triggersRivalryEscalationAndMobileUx';
 
 interface TraitBadgeListProps {
   traits?: Array<DynamicTrait | string> | null;
@@ -108,7 +109,23 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
   emptyText,
 }) => {
   const [selectedTrait, setSelectedTrait] = useState<DynamicTrait | null>(null);
-  const list = Array.isArray(traits) ? traits.map(normalizeTraitItem) : [];
+  const [expandedAllTraits, setExpandedAllTraits] = useState(false);
+  const rawTraits = Array.isArray(traits) ? traits : [];
+  const compactSummary = formatCompactTraitBadgesFor360px(rawTraits, 3);
+  const normalizedById = new Map(
+    rawTraits.map((item) => {
+      const entry = normalizeTraitItem(item);
+      return [entry.trait.id, entry] as const;
+    })
+  );
+  const orderedBadges = expandedAllTraits
+    ? compactSummary.allBadges
+    : compactSummary.visibleBadges;
+  const list = orderedBadges.map((badge) => {
+    const existing = normalizedById.get(badge.id);
+    if (existing) return existing;
+    return normalizeTraitItem(badge.id);
+  });
 
   if (list.length === 0) {
     if (!emptyText) return null;
@@ -175,7 +192,7 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
               setSelectedTrait(null);
             }}
             aria-label="Tutup detail sifat"
-            className="inline-flex min-h-[40px] min-w-[40px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800/80 text-slate-300 transition hover:bg-slate-700 hover:text-white"
+            className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800/80 text-slate-300 transition hover:bg-slate-700 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -209,7 +226,7 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
             e.stopPropagation();
             setSelectedTrait(null);
           }}
-          className="mt-4 inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-white transition hover:bg-slate-700"
+          className="mt-4 inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-white transition hover:bg-slate-700"
         >
           Tutup
         </button>
@@ -220,7 +237,7 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
   if (variant === 'compact') {
     return (
       <>
-        <div className="flex flex-wrap gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
           {list.map((entry, idx) => {
             const tierMeta = getTierBadgeMeta(entry.tier);
             return (
@@ -245,6 +262,20 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
               </button>
             );
           })}
+          {compactSummary.hiddenCount > 0 && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                setExpandedAllTraits((prev) => !prev);
+              }}
+              className="inline-flex min-h-[48px] items-center justify-center rounded-lg border border-amber-400/45 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+            >
+              {expandedAllTraits
+                ? 'Tampilkan 3 Teratas'
+                : `+${compactSummary.hiddenCount} Lainnya`}
+            </button>
+          )}
         </div>
         {modalNode}
       </>
@@ -298,6 +329,20 @@ export const TraitBadgeList: React.FC<TraitBadgeListProps> = ({
             </button>
           );
         })}
+        {compactSummary.hiddenCount > 0 && (
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              setExpandedAllTraits((prev) => !prev);
+            }}
+            className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-amber-400/45 bg-amber-500/15 px-3 text-xs font-extrabold text-amber-200 transition hover:bg-amber-500/25"
+          >
+            {expandedAllTraits
+              ? 'Ringkas Menjadi 3 Sifat Teratas'
+              : `+${compactSummary.hiddenCount} Lainnya`}
+          </button>
+        )}
       </div>
       {modalNode}
     </>

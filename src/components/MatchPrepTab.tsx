@@ -126,14 +126,14 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
             <button
               type="button"
               onClick={onOpenLineup}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               Atur Susunan Laga
             </button>
             <button
               type="button"
               onClick={onOpenTactics}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               Ubah Taktik
             </button>
@@ -245,7 +245,7 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
             <button
               type="button"
               onClick={onAutoRepairLineup}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-4 text-xs font-extrabold text-amber-200 hover:bg-amber-500/25"
             >
               <Sparkles className="h-4 w-4" />
               <span>Susun Otomatis Pemain Siap</span>
@@ -274,14 +274,14 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
             <button
               type="button"
               onClick={onOpenLineup}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               Atur Susunan Laga
             </button>
             <button
               type="button"
               onClick={onOpenTactics}
-              className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3 text-xs font-bold text-slate-100 hover:bg-slate-700"
             >
               Ubah Taktik
             </button>

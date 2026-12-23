@@ -31,8 +31,8 @@ export const PrimaryCtaButton: React.FC<PrimaryCtaButtonProps> = ({
 
   const sizing =
     size === 'md'
-      ? 'px-4 py-2.5 text-xs sm:text-sm'
-      : 'px-6 py-3.5 text-sm sm:text-base';
+      ? 'min-h-[48px] px-4 py-2.5 text-xs sm:text-sm'
+      : 'min-h-[48px] px-6 py-3.5 text-sm sm:text-base';
 
   return (
     <button

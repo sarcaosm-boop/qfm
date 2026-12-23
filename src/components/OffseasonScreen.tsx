@@ -245,14 +245,14 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                     <button
                       type="button"
                       onClick={() => onResolveTeamOption(p.id, true)}
-                      className="min-h-[38px] rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950"
+                      className="min-h-[48px] rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950"
                     >
                       Aktifkan +1 Thn
                     </button>
                     <button
                       type="button"
                       onClick={() => onResolveTeamOption(p.id, false)}
-                      className="min-h-[38px] rounded-lg border border-rose-500/40 px-3 text-[11px] font-bold text-rose-300"
+                      className="min-h-[48px] rounded-lg border border-rose-500/40 px-3 text-[11px] font-bold text-rose-300"
                     >
                       Lepas
                     </button>
@@ -280,14 +280,14 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       <button
                         type="button"
                         onClick={() => onResignExpiredFa(p.id)}
-                        className="min-h-[38px] rounded-lg bg-sky-500 px-3 text-[11px] font-bold text-slate-950"
+                        className="min-h-[48px] rounded-lg bg-sky-500 px-3 text-[11px] font-bold text-slate-950"
                       >
                         Perpanjang 2 Thn
                       </button>
                       <button
                         type="button"
                         onClick={() => onDismissExpiredFa(p.id)}
-                        className="min-h-[38px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-300"
+                        className="min-h-[48px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-300"
                       >
                         Lepas
                       </button>
@@ -341,7 +341,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                       key={c.id}
                       type="button"
                       onClick={() => onSelectReplacementCoach(c.id)}
-                      className={`rounded-xl border p-3 text-left text-xs ${
+                      className={`min-h-[48px] rounded-xl border p-3 text-left text-xs ${
                         gamerClub.coachId === c.id
                           ? 'border-emerald-400 bg-emerald-500/15'
                           : 'border-slate-700 bg-slate-950/70'
@@ -376,7 +376,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setProgressionFilter('GAMER')}
-                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold ${
+                  className={`min-h-[48px] rounded-lg px-3 text-[11px] font-bold ${
                     progressionFilter === 'GAMER'
                       ? 'bg-emerald-500 text-slate-950'
                       : 'bg-slate-800 text-slate-300'
@@ -387,7 +387,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                 <button
                   type="button"
                   onClick={() => setProgressionFilter('ALL')}
-                  className={`min-h-[34px] rounded-lg px-3 text-[11px] font-bold ${
+                  className={`min-h-[48px] rounded-lg px-3 text-[11px] font-bold ${
                     progressionFilter === 'ALL'
                       ? 'bg-emerald-500 text-slate-950'
                       : 'bg-slate-800 text-slate-300'
@@ -457,7 +457,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                   key={String(r)}
                   type="button"
                   onClick={() => setRoundFilter(r)}
-                  className={`min-h-[38px] rounded-xl px-3 text-xs font-bold ${
+                  className={`min-h-[48px] rounded-xl px-3 text-xs font-bold ${
                     roundFilter === r
                       ? 'bg-amber-400 text-slate-950'
                       : 'bg-slate-800 text-slate-200'
@@ -469,7 +469,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
               <select
                 value={posFilter}
                 onChange={(e) => setPosFilter(e.target.value)}
-                className="min-h-[38px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+                className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
               >
                 <option value="ALL">Semua Posisi</option>
                 {POS_OPTIONS.map((p) => (
@@ -538,7 +538,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                     type="button"
                     disabled={isDrafted || noPick || isFull}
                     onClick={() => onDraftProspect(prospect)}
-                    className={`min-h-[40px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
+                    className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
                       isDrafted
                         ? 'bg-emerald-500/20 text-emerald-300'
                         : noPick || isFull
@@ -578,7 +578,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
             <button
               type="button"
               onClick={onStartNextSeason}
-              className="inline-flex min-h-[46px] items-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
+              className="inline-flex min-h-[48px] items-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 hover:bg-emerald-400"
             >
               <Play className="h-4 w-4 fill-current" />
               <span>Mulai Pekan 1 Musim #{offseasonState.newSeasonNumber}</span>
@@ -637,7 +637,7 @@ export const OffseasonScreen: React.FC<OffseasonScreenProps> = ({
                         fa.contract.isTwoWay
                       )
                     }
-                    className="min-h-[38px] rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                    className="min-h-[48px] rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
                   >
                     Rekrut
                   </button>

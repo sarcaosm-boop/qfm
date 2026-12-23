@@ -69,7 +69,7 @@ export const TechStatsLeadersCard: React.FC<TechStatsLeadersCardProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setCat(tab.id)}
-              className={`min-h-[44px] rounded-xl px-1 text-[11px] leading-tight transition-all ${
+              className={`min-h-[48px] rounded-xl px-1 text-[11px] leading-tight transition-all ${
                 active
                   ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                   : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'

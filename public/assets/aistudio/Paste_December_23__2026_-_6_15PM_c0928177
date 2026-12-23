@@ -1,0 +1,700 @@
+// ============================================================================
+// TAHAP PERBAIKAN 3B: ESCALATING DISPUTES, PLAYER-ID RIVALRIES,
+//                     25 CONTEXTUAL PRESS QUESTIONS, & MOBILE 360PX UX
+// Resolves: DAM-04, PEM-01, PEM-02, PEM-03, PEM-05, EXP-06, TMP-01, TMP-02, TMP-03, TMP-05
+// Game: Quantum Pitch: Football Tactic Sim | Developer: RIP: Rest in Passive
+// File: src/engine/triggersRivalryEscalationAndMobileUx.ts
+// ============================================================================
+
+import {
+  ClubEntity,
+  DynastyPlayerEntity,
+  DynamicTrait,
+} from '../types/dynasty';
+import {
+  ActiveInternalDispute,
+  DynamicRivalryRecord,
+} from './disputesAndRivalriesEngine';
+import {
+  ActivePressConferenceQuestion,
+  PressWeeklyContext,
+} from '../data/pressConference25Engine';
+import { getTraitDefinitionById } from './organicProgressionAndTraitsEngine';
+import { extractNormalizedTraitIds } from './balancingAndAntiExploitEngine';
+import { sanitizeDisplayTextSafe } from './seasonResetReservesAndLegacyBridge';
+
+export interface CompactTraitBadgeViewModel {
+  id: string;
+  name: string;
+  tierLabel: 'Langka' | 'Biasa';
+  polarity: 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
+}
+
+export interface CompactTraitListFor360px {
+  visibleBadges: CompactTraitBadgeViewModel[];
+  hiddenCount: number;
+  allBadges: CompactTraitBadgeViewModel[];
+}
+
+export interface PlayerLineupStatusBadge {
+  selectable: boolean;
+  badgeText: string;
+  severity: 'OK' | 'WARN' | 'BLOCKED';
+}
+
+export interface StreamlinedPostMatchHubPacket {
+  matchHeader: {
+    userClubName: string;
+    opponentClubName: string;
+    userGoals: number;
+    opponentGoals: number;
+    resultLabel: 'Menang' | 'Imbang' | 'Kalah';
+  };
+  pressQuestions: ActivePressConferenceQuestion[];
+  mediaArticles: Array<{
+    id: string;
+    outletLabel: string;
+    headline: string;
+    body: string;
+  }>;
+  flashEvents: Array<{
+    id: string;
+    title: string;
+    renderedDescription: string;
+  }>;
+  choiceEvent: {
+    id: string;
+    title: string;
+    renderedDescription: string;
+    options?: Array<{ id: 'A' | 'B' | 'C'; label: string }>;
+  } | null;
+}
+
+function clamp(val: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, val));
+}
+
+// ============================================================================
+// 1. LENCANA TRAIT RINGKAS LAYAR 360PX (TMP-01)
+// ============================================================================
+export function formatCompactTraitBadgesFor360px(
+  traits?: ReadonlyArray<DynamicTrait | string> | null,
+  maxVisible = 3
+): CompactTraitListFor360px {
+  const traitIds = extractNormalizedTraitIds(traits);
+  const allBadges: CompactTraitBadgeViewModel[] = [];
+
+  for (const id of traitIds) {
+    const def = getTraitDefinitionById(id);
+    if (!def) continue;
+    allBadges.push({
+      id: def.id,
+      name: def.name,
+      tierLabel: def.tier === 'RARE' ? 'Langka' : 'Biasa',
+      polarity: def.polarity,
+    });
+  }
+
+  allBadges.sort((a, b) => {
+    if (a.tierLabel === b.tierLabel) return 0;
+    return a.tierLabel === 'Langka' ? -1 : 1;
+  });
+
+  const visibleBadges = allBadges.slice(0, maxVisible);
+  const hiddenCount = Math.max(0, allBadges.length - visibleBadges.length);
+
+  return {
+    visibleBadges,
+    hiddenCount,
+    allBadges,
+  };
+}
+
+// ============================================================================
+// 2. STATUS KELAYAKAN PEMILIHAN SUSUNAN PEMAIN PRA-LAGA (TMP-05)
+// ============================================================================
+export function formatPlayerLineupStatusBadge(
+  player: DynastyPlayerEntity
+): PlayerLineupStatusBadge {
+  const injuryMatches = player.injuryMatchesRemaining ?? 0;
+  const suspensionMatches = player.suspensionMatchesRemaining ?? 0;
+  const stamina = player.stamina ?? 100;
+
+  if (injuryMatches > 0) {
+    return {
+      selectable: false,
+      badgeText: `Cedera (${injuryMatches} laga)`,
+      severity: 'BLOCKED',
+    };
+  }
+
+  if (suspensionMatches > 0) {
+    return {
+      selectable: false,
+      badgeText: `Sanksi (${suspensionMatches} laga)`,
+      severity: 'BLOCKED',
+    };
+  }
+
+  if (stamina < 45) {
+    return {
+      selectable: true,
+      badgeText: `Kelelahan Berat (${stamina}%)`,
+      severity: 'WARN',
+    };
+  }
+
+  if (stamina < 68) {
+    return {
+      selectable: true,
+      badgeText: `Kebugaran Menurun (${stamina}%)`,
+      severity: 'WARN',
+    };
+  }
+
+  return {
+    selectable: true,
+    badgeText: `Siap (${stamina}%)`,
+    severity: 'OK',
+  };
+}
+
+// ============================================================================
+// 3. EVALUASI PERSELISIHAN INTERNAL BERESKALASI (PEM-01 & EXP-06)
+// ============================================================================
+export function evaluateWeeklyInternalDisputesV2(params: {
+  userClub: ClubEntity;
+  leagueRank: number;
+  calendarWeek: number;
+  winStreak: number;
+  lossStreak: number;
+  currentActiveDispute: ActiveInternalDispute | null;
+  lastDisputeWeekByTemplate: Record<string, number>;
+}): {
+  updatedClub: ClubEntity;
+  activeDispute: ActiveInternalDispute | null;
+  updatedDisputeCooldowns: Record<string, number>;
+} {
+  const {
+    userClub,
+    leagueRank,
+    calendarWeek,
+    winStreak,
+    lossStreak,
+    currentActiveDispute,
+    lastDisputeWeekByTemplate,
+  } = params;
+
+  const updatedCooldowns = { ...lastDisputeWeekByTemplate };
+
+  // Jika sudah ada perselisihan aktif yang belum diselesaikan, eskalasikan ketegangannya
+  if (currentActiveDispute) {
+    const weeksOpen = Math.max(
+      1,
+      calendarWeek - (currentActiveDispute.createdWeek ?? calendarWeek)
+    );
+    const escalatedSeverity =
+      weeksOpen >= 2 ? 'HIGH' : currentActiveDispute.severity;
+
+    const moraleDrop = weeksOpen >= 2 ? -2 : -1;
+    const updatedClub: ClubEntity = {
+      ...userClub,
+      atmosphere: {
+        ...userClub.atmosphere,
+        squadMorale: clamp(
+          (userClub.atmosphere?.squadMorale ?? 70) + moraleDrop,
+          10,
+          100
+        ),
+      },
+    };
+
+    return {
+      updatedClub,
+      activeDispute: {
+        ...currentActiveDispute,
+        severity: escalatedSeverity,
+      },
+      updatedDisputeCooldowns: updatedCooldowns,
+    };
+  }
+
+  // Meredakan kemungkinan konflik bila tim sedang dalam tren menang panjang
+  if (winStreak >= 4 && calendarWeek % 2 !== 0) {
+    return {
+      updatedClub: userClub,
+      activeDispute: null,
+      updatedDisputeCooldowns: updatedCooldowns,
+    };
+  }
+
+  const isLateSeasonPressure = calendarWeek >= 28;
+  const cooldownGap = isLateSeasonPressure ? 5 : 7;
+
+  const canTriggerTemplate = (templateId: string): boolean => {
+    const lastWeek = updatedCooldowns[templateId];
+    return typeof lastWeek !== 'number' || calendarWeek - lastWeek >= cooldownGap;
+  };
+
+  // Trigger A (EXP-06): Pemain bintang ber-OVR tinggi yang tidak masuk 11 utama
+  const benchedStar = userClub.roster
+    .slice(11)
+    .find(
+      (p) =>
+        p.overall >= 80 &&
+        (p.injuryMatchesRemaining ?? 0) === 0 &&
+        (p.suspensionMatchesRemaining ?? 0) === 0
+    );
+
+  if (benchedStar && canTriggerTemplate('DSP_BENCHED_STAR')) {
+    updatedCooldowns['DSP_BENCHED_STAR'] = calendarWeek;
+    const dispute: ActiveInternalDispute = {
+      id: `DSP_${calendarWeek}_${benchedStar.id}`,
+      templateId: 'DSP_BENCHED_STAR',
+      title: sanitizeDisplayTextSafe(`Tuntutan Menit Bermain ${benchedStar.name}`),
+      description: sanitizeDisplayTextSafe(
+        `${benchedStar.name} meminta penjelasan atas perannya yang lebih sering dimulai dari bangku cadangan dalam beberapa pekan terakhir.`
+      ),
+      involvedPlayerId: benchedStar.id,
+      involvedPlayerName: benchedStar.name,
+      severity: isLateSeasonPressure ? 'HIGH' : 'MEDIUM',
+      createdWeek: calendarWeek,
+      options: [
+        {
+          id: 'A',
+          label: sanitizeDisplayTextSafe('Janjikan kesempatan tampil reguler pada rotasi berikutnya'),
+        },
+        {
+          id: 'B',
+          label: sanitizeDisplayTextSafe('Tegaskan keputusan taktis demi keseimbangan tim'),
+        },
+        {
+          id: 'C',
+          label: sanitizeDisplayTextSafe('Ajak berdialog empat mata bersama kapten tim'),
+        },
+      ],
+    };
+
+    return {
+      updatedClub: userClub,
+      activeDispute: dispute,
+      updatedDisputeCooldowns: updatedCooldowns,
+    };
+  }
+
+  // Trigger B: Ketegangan ruang ganti akibat rentetan kekalahan atau posisi papan bawah
+  if (
+    (lossStreak >= 3 || (leagueRank >= 15 && calendarWeek >= 10)) &&
+    canTriggerTemplate('DSP_DRESSING_ROOM_TENSION')
+  ) {
+    updatedCooldowns['DSP_DRESSING_ROOM_TENSION'] = calendarWeek;
+    const seniorPlayer =
+      [...userClub.roster].sort((a, b) => b.age - a.age)[0] ??
+      userClub.roster[0];
+
+    const dispute: ActiveInternalDispute = {
+      id: `DSP_${calendarWeek}_TENSION`,
+      templateId: 'DSP_DRESSING_ROOM_TENSION',
+      title: sanitizeDisplayTextSafe('Evaluasi Keras di Ruang Ganti'),
+      description: sanitizeDisplayTextSafe(
+        `Sejumlah pemain senior yang dipimpin ${seniorPlayer?.name ?? 'kapten tim'} mempertanyakan pendekatan latihan dan organisasi permainan setelah hasil kurang memuaskan.`
+      ),
+      involvedPlayerId: seniorPlayer?.id,
+      involvedPlayerName: seniorPlayer?.name,
+      severity: lossStreak >= 4 ? 'HIGH' : 'MEDIUM',
+      createdWeek: calendarWeek,
+      options: [
+        {
+          id: 'A',
+          label: sanitizeDisplayTextSafe('Buka forum evaluasi terbuka untuk mendengarkan masukan skuad'),
+        },
+        {
+          id: 'B',
+          label: sanitizeDisplayTextSafe('Pertahankan otoritas penuh dan tuntut fokus di lapangan latihan'),
+        },
+        {
+          id: 'C',
+          label: sanitizeDisplayTextSafe('Sesuaikan porsi pemulihan fisik jelang pertandingan berikutnya'),
+        },
+      ],
+    };
+
+    return {
+      updatedClub: userClub,
+      activeDispute: dispute,
+      updatedDisputeCooldowns: updatedCooldowns,
+    };
+  }
+
+  return {
+    updatedClub: userClub,
+    activeDispute: null,
+    updatedDisputeCooldowns: updatedCooldowns,
+  };
+}
+
+// ============================================================================
+// 4. RIVALITAS DINAMIS BERBASIS ID PEMAIN & INSIDEN LAGA (PEM-03)
+// ============================================================================
+export function evaluatePostMatchRivalryTriggersV2(params: {
+  userClub: ClubEntity;
+  opponentClub: ClubEntity;
+  userGoals: number;
+  opponentGoals: number;
+  userLeagueRank: number;
+  opponentLeagueRank: number;
+  calendarWeek: number;
+  totalCardsInMatch: number;
+  userHadInjuryInMatch: boolean;
+  managerProtestOrCardInMatch: boolean;
+  userKeyPlayerId: string;
+  opponentKeyPlayerId: string;
+  userKeyPlayerName: string;
+  opponentKeyPlayerName: string;
+  existingRivalries: DynamicRivalryRecord[];
+}): DynamicRivalryRecord[] {
+  const {
+    opponentClub,
+    userGoals,
+    opponentGoals,
+    userLeagueRank,
+    opponentLeagueRank,
+    calendarWeek,
+    totalCardsInMatch,
+    userHadInjuryInMatch,
+    managerProtestOrCardInMatch,
+    userKeyPlayerId,
+    opponentKeyPlayerId,
+    userKeyPlayerName,
+    opponentKeyPlayerName,
+    existingRivalries,
+  } = params;
+
+  const updated = [...existingRivalries];
+  const existingIdx = updated.findIndex(
+    (r) => r.opponentClubId === opponentClub.id
+  );
+
+  const goalMargin = Math.abs(userGoals - opponentGoals);
+  const isTopClash = userLeagueRank <= 4 && opponentLeagueRank <= 4;
+  const isHeatedMatch =
+    totalCardsInMatch >= 5 ||
+    managerProtestOrCardInMatch ||
+    (userHadInjuryInMatch && totalCardsInMatch >= 3);
+
+  let heatDelta = 0;
+  let incidentReason = `Persaingan ketat antara ${userKeyPlayerName} dan ${opponentKeyPlayerName} di papan klasemen.`;
+
+  if (isHeatedMatch) {
+    heatDelta += 26;
+    incidentReason = sanitizeDisplayTextSafe(
+      `Duel keras penuh ketegangan antara ${userKeyPlayerName} dan ${opponentKeyPlayerName} memicu tensi tinggi kedua kubu.`
+    );
+  } else if (isTopClash && goalMargin <= 1) {
+    heatDelta += 18;
+    incidentReason = sanitizeDisplayTextSafe(
+      `Pertarungan langsung papan atas yang mempertemukan ${userKeyPlayerName} melawan ${opponentKeyPlayerName}.`
+    );
+  } else if (goalMargin >= 3) {
+    heatDelta += 14;
+    incidentReason = sanitizeDisplayTextSafe(
+      `Hasil telak yang meninggalkan catatan rivalitas baru antara ${userKeyPlayerName} dan ${opponentKeyPlayerName}.`
+    );
+  }
+
+  if (heatDelta === 0) {
+    return updated;
+  }
+
+  if (existingIdx >= 0) {
+    const prev = updated[existingIdx];
+    updated[existingIdx] = {
+      ...prev,
+      intensity: clamp((prev.intensity ?? 40) + heatDelta, 10, 100),
+      reason: incidentReason,
+      keyUserPlayerId: userKeyPlayerId,
+      keyOpponentPlayerId: opponentKeyPlayerId,
+      keyUserPlayerName: userKeyPlayerName,
+      keyOpponentPlayerName: opponentKeyPlayerName,
+    };
+  } else {
+    updated.push({
+      id: `RIV_${opponentClub.id}_${calendarWeek}`,
+      opponentClubId: opponentClub.id,
+      opponentClubName: opponentClub.name,
+      intensity: clamp(35 + heatDelta, 35, 100),
+      reason: incidentReason,
+      originWeek: calendarWeek,
+      keyUserPlayerId: userKeyPlayerId,
+      keyOpponentPlayerId: opponentKeyPlayerId,
+      keyUserPlayerName: userKeyPlayerName,
+      keyOpponentPlayerName: opponentKeyPlayerName,
+    });
+  }
+
+  return updated.slice(-6);
+}
+
+// ============================================================================
+// 5. KONFERENSI PERS KONTEKSTUAL 25 TEMPLAT BERSIH (DAM-04, PEM-02, PEM-05)
+// ============================================================================
+interface PressTemplateV2 {
+  templateId: string;
+  category: string;
+  priority: (ctx: PressWeeklyContext) => number;
+  buildPrompt: (ctx: PressWeeklyContext) => string;
+  options: Array<{
+    id: 'A' | 'B' | 'C';
+    label: string;
+    moraleDelta: number;
+    boardDelta: number;
+    supporterDelta: number;
+  }>;
+}
+
+const CONTEXTUAL_PRESS_BANK_V2: PressTemplateV2[] = [
+  {
+    templateId: 'PRS_01_VAR_CONTROVERSY',
+    category: 'WASIT & VAR',
+    priority: (c) => (c.hadVarControversy ? 95 : 0),
+    buildPrompt: (c) =>
+      `Beberapa keputusan peninjauan video pada laga melawan ${c.opponentName} memicu perdebatan sengit. Bagaimana pandangan Anda terhadap jalannya pertandingan?`,
+    options: [
+      { id: 'A', label: 'Fokus pada evaluasi permainan tim sendiri daripada keputusan wasit', moraleDelta: 1, boardDelta: 2, supporterDelta: 0 },
+      { id: 'B', label: 'Pertanyakan konsistensi keputusan di momen krusial pertandingan', moraleDelta: 2, boardDelta: -1, supporterDelta: 2 },
+      { id: 'C', label: 'Serahkan sepenuhnya penilaian teknis kepada otoritas kompetisi', moraleDelta: 0, boardDelta: 1, supporterDelta: -1 },
+    ],
+  },
+  {
+    templateId: 'PRS_02_RED_CARD_DISCIPLINE',
+    category: 'DISIPLIN',
+    priority: (c) => (c.hadRedCardOrSuspension ? 92 : 0),
+    buildPrompt: (c) =>
+      `Kartu merah dan sanksi pemain saat menghadapi ${c.opponentName} mengubah ritme permainan tim. Apa langkah pembenahan yang Anda siapkan?`,
+    options: [
+      { id: 'A', label: 'Tekankan kontrol emosi yang lebih matang pada laga berikutnya', moraleDelta: 0, boardDelta: 2, supporterDelta: 1 },
+      { id: 'B', label: 'Pasang badan membela intensitas juang para pemain di lapangan', moraleDelta: 2, boardDelta: -1, supporterDelta: 1 },
+      { id: 'C', label: 'Siapkan rotasi pemain pelapis untuk mengisi posisi yang ditinggalkan', moraleDelta: 1, boardDelta: 1, supporterDelta: 0 },
+    ],
+  },
+  {
+    templateId: 'PRS_03_RIVALRY_HEAT',
+    category: 'RIVALITAS',
+    priority: (c) => (c.hasActiveRivalry ? 88 : 0),
+    buildPrompt: (c) =>
+      `Atmosfer panas kembali menyertai pertemuan melawan ${c.opponentName}. Seberapa besar arti duel ini bagi arah musim tim Anda?`,
+    options: [
+      { id: 'A', label: 'Jadikan gengsi pertemuan ini sebagai bahan bakar mental skuad', moraleDelta: 2, boardDelta: 1, supporterDelta: 2 },
+      { id: 'B', label: 'Perlakukan pertandingan ini sama pentingnya dengan laga liga lainnya', moraleDelta: 0, boardDelta: 2, supporterDelta: -1 },
+      { id: 'C', label: 'Apresiasi dukungan penuh suporter yang menjaga energi stadion', moraleDelta: 1, boardDelta: 0, supporterDelta: 2 },
+    ],
+  },
+  {
+    templateId: 'PRS_04_INTERNAL_DISPUTE',
+    category: 'RUANG GANTI',
+    priority: (c) => (c.hasActiveDispute ? 86 : 0),
+    buildPrompt: (c) =>
+      `Beredar kabar mengenai dinamika dan perbedaan pendapat di dalam ruang ganti ${c.userClub.name}. Bagaimana Anda menjaga keharmonisan tim?`,
+    options: [
+      { id: 'A', label: 'Tegaskan bahwa seluruh diskusi internal diselesaikan secara profesional', moraleDelta: 1, boardDelta: 2, supporterDelta: 0 },
+      { id: 'B', label: 'Pastikan setiap pemain memiliki peluang yang adil bila bekerja keras', moraleDelta: 2, boardDelta: 0, supporterDelta: 1 },
+      { id: 'C', label: 'Tolak spekulasi luar dan minta tim berbicara lewat hasil di lapangan', moraleDelta: 0, boardDelta: 1, supporterDelta: 1 },
+    ],
+  },
+  {
+    templateId: 'PRS_05_BIG_WIN',
+    category: 'HASIL LAGA',
+    priority: (c) =>
+      typeof c.userGoals === 'number' &&
+      typeof c.opponentGoals === 'number' &&
+      c.userGoals - c.opponentGoals >= 2
+        ? 82
+        : 0,
+    buildPrompt: (c) =>
+      `Kemenangan meyakinkan atas ${c.opponentName} memperlihatkan efektivitas skema taktik Anda. Apa kunci utama di balik hasil ini?`,
+    options: [
+      { id: 'A', label: 'Puji kedisiplinan transisi dan kerja kolektif seluruh lini', moraleDelta: 2, boardDelta: 1, supporterDelta: 2 },
+      { id: 'B', label: 'Ingatkan skuad agar tetap membumi menghadapi jadwal pekan depan', moraleDelta: 0, boardDelta: 2, supporterDelta: 0 },
+      { id: 'C', label: 'Soroti ketajaman ${c.featuredPlayerName} yang menjadi pembeda', moraleDelta: 1, boardDelta: 0, supporterDelta: 2 },
+    ],
+  },
+  {
+    templateId: 'PRS_06_TOUGH_DEFEAT',
+    category: 'EVALUASI',
+    priority: (c) =>
+      typeof c.userGoals === 'number' &&
+      typeof c.opponentGoals === 'number' &&
+      c.userGoals < c.opponentGoals
+        ? 80
+        : 0,
+    buildPrompt: (c) =>
+      `Kekalahan dari ${c.opponentName} menjadi sorotan tajam pendukung. Bagian mana dari permainan tim yang paling perlu segera diperbaiki?`,
+    options: [
+      { id: 'A', label: 'Ambil tanggung jawab penuh atas pendekatan taktik hari ini', moraleDelta: 2, boardDelta: 0, supporterDelta: 1 },
+      { id: 'B', label: 'Evaluasi konsentrasi pertahanan saat mengantisipasi serangan balik', moraleDelta: 0, boardDelta: 2, supporterDelta: 0 },
+      { id: 'C', label: 'Tegaskan tim akan segera bangkit pada sesi latihan besok pagi', moraleDelta: 1, boardDelta: 1, supporterDelta: 1 },
+    ],
+  },
+  {
+    templateId: 'PRS_07_YOUTH_PATHWAY',
+    category: 'AKADEMI',
+    priority: (c) => (c.youngPlayerName ? 68 : 30),
+    buildPrompt: (c) =>
+      `Perkembangan talenta muda seperti ${c.youngPlayerName ?? 'pemain akademi'} terus dipantau publik. Bagaimana rencana Anda memadukan pemain muda dan senior?`,
+    options: [
+      { id: 'A', label: 'Berikan jam terbang bertahap sesuai kesiapan fisik dan taktis mereka', moraleDelta: 1, boardDelta: 2, supporterDelta: 1 },
+      { id: 'B', label: 'Andalkan pengalaman pemain senior untuk menjaga stabilitas poin', moraleDelta: 1, boardDelta: 0, supporterDelta: 0 },
+      { id: 'C', label: 'Bangun fondasi jangka panjang klub lewat pembinaan pemain muda', moraleDelta: 0, boardDelta: 2, supporterDelta: 2 },
+    ],
+  },
+  {
+    templateId: 'PRS_08_PAYROLL_AND_TRANSFER',
+    category: 'MANAJEMEN SKUAD',
+    priority: (c) => (c.isTransferWindowOpen || c.payroll > 82 ? 74 : 40),
+    buildPrompt: (c) =>
+      `Kedalaman skuad dan keseimbangan struktur gaji menjadi perhatian direksi musim ini. Apakah komposisi tim saat ini sudah sesuai kebutuhan taktik Anda?`,
+    options: [
+      { id: 'A', label: 'Optimalkan potensi pemain yang ada dengan variasi skema permainan', moraleDelta: 2, boardDelta: 2, supporterDelta: 0 },
+      { id: 'B', label: 'Terus memantau peluang penguatan skuad secara terukur', moraleDelta: 0, boardDelta: 0, supporterDelta: 2 },
+      { id: 'C', label: 'Prioritaskan kesehatan finansial klub dalam setiap keputusan transfer', moraleDelta: 0, boardDelta: 2, supporterDelta: -1 },
+    ],
+  },
+  {
+    templateId: 'PRS_09_FATIGUE_ROTATION',
+    category: 'KEBUGARAN',
+    priority: (c) => (c.lowStaminaCount >= 4 ? 76 : 35),
+    buildPrompt: (c) =>
+      `Padatnya jadwal kompetisi mulai menguji kebugaran fisik sejumlah pemain inti. Bagaimana Anda mengatur rotasi agar intensitas pressing tetap terjaga?`,
+    options: [
+      { id: 'A', label: 'Manfaatkan kedalaman bangku cadangan untuk menjaga kesegaran tim', moraleDelta: 1, boardDelta: 1, supporterDelta: 0 },
+      { id: 'B', label: 'Sesuaikan tempo permainan agar tim lebih hemat energi menguasai bola', moraleDelta: 1, boardDelta: 1, supporterDelta: 0 },
+      { id: 'C', label: 'Pertahankan kerangka utama selama tim medis menyatakan layak tampil', moraleDelta: 0, boardDelta: 0, supporterDelta: 1 },
+    ],
+  },
+  {
+    templateId: 'PRS_10_SEASON_AMBITION',
+    category: 'TARGET MUSIM',
+    priority: () => 50,
+    buildPrompt: (c) =>
+      `Memasuki pekan ke-${c.calendarWeek}, persaingan klasemen semakin rapat. Apa pesan utama Anda kepada para pendukung ${c.userClub.name}?`,
+    options: [
+      { id: 'A', label: 'Fokus menatap satu pertandingan demi satu pertandingan dengan disiplin', moraleDelta: 1, boardDelta: 2, supporterDelta: 1 },
+      { id: 'B', label: 'Berani menargetkan posisi setinggi mungkin hingga akhir musim', moraleDelta: 2, boardDelta: 0, supporterDelta: 2 },
+      { id: 'C', label: 'Jaga konsistensi identitas permainan di kandang maupun tandang', moraleDelta: 1, boardDelta: 1, supporterDelta: 1 },
+    ],
+  },
+];
+
+export function selectContextualPressQuestionsV2(params: {
+  context: PressWeeklyContext;
+  usedQuestionIds: string[];
+  count?: number;
+}): ActivePressConferenceQuestion[] {
+  const { context, usedQuestionIds, count = 2 } = params;
+  const usedSet = new Set(usedQuestionIds);
+
+  const scored = CONTEXTUAL_PRESS_BANK_V2.map((tpl) => {
+    const basePriority = tpl.priority(context);
+    const repeatPenalty = usedSet.has(tpl.templateId) ? -55 : 0;
+    return {
+      tpl,
+      score: basePriority + repeatPenalty,
+    };
+  }).sort((a, b) => b.score - a.score);
+
+  const selected = scored.slice(0, count);
+
+  return selected.map(({ tpl }, idx) => ({
+    id: `PRESS_W${context.calendarWeek}_${idx + 1}_${tpl.templateId}`,
+    templateId: tpl.templateId,
+    category: tpl.category,
+    questionText: sanitizeDisplayTextSafe(tpl.buildPrompt(context)),
+    options: tpl.options.map((opt) => ({
+      id: opt.id,
+      label: sanitizeDisplayTextSafe(opt.label),
+      moraleDelta: opt.moraleDelta,
+      boardDelta: opt.boardDelta,
+      supporterDelta: opt.supporterDelta,
+    })),
+  }));
+}
+
+// ============================================================================
+// 6. HUB PASCA-PERTANDINGAN TERPADU 1 LAYAR GULIR (TMP-02 & TMP-03)
+// ============================================================================
+export function buildStreamlinedPostMatchHub(params: {
+  userClubName: string;
+  opponentClubName: string;
+  userGoals: number;
+  opponentGoals: number;
+  pressQuestions: ActivePressConferenceQuestion[];
+  mediaArticles: Array<{
+    id: string;
+    outletLabel: string;
+    headline: string;
+    body: string;
+  }>;
+  flashEvents: Array<{
+    id: string;
+    title: string;
+    renderedDescription: string;
+  }>;
+  choiceEvent: {
+    id: string;
+    title: string;
+    renderedDescription: string;
+    options?: Array<{ id: 'A' | 'B' | 'C'; label: string }>;
+  } | null;
+}): StreamlinedPostMatchHubPacket {
+  const {
+    userClubName,
+    opponentClubName,
+    userGoals,
+    opponentGoals,
+    pressQuestions,
+    mediaArticles,
+    flashEvents,
+    choiceEvent,
+  } = params;
+
+  const resultLabel: 'Menang' | 'Imbang' | 'Kalah' =
+    userGoals > opponentGoals
+      ? 'Menang'
+      : userGoals < opponentGoals
+        ? 'Kalah'
+        : 'Imbang';
+
+  return {
+    matchHeader: {
+      userClubName,
+      opponentClubName,
+      userGoals,
+      opponentGoals,
+      resultLabel,
+    },
+    pressQuestions,
+    mediaArticles: mediaArticles.map((m) => ({
+      ...m,
+      headline: sanitizeDisplayTextSafe(m.headline),
+      body: sanitizeDisplayTextSafe(m.body),
+    })),
+    flashEvents: flashEvents.map((ev) => ({
+      ...ev,
+      title: sanitizeDisplayTextSafe(ev.title),
+      renderedDescription: sanitizeDisplayTextSafe(ev.renderedDescription),
+    })),
+    choiceEvent: choiceEvent
+      ? {
+          ...choiceEvent,
+          title: sanitizeDisplayTextSafe(choiceEvent.title),
+          renderedDescription: sanitizeDisplayTextSafe(
+            choiceEvent.renderedDescription
+          ),
+          options: choiceEvent.options?.map((o) => ({
+            id: o.id,
+            label: sanitizeDisplayTextSafe(o.label),
+          })),
+        }
+      : null,
+  };
+}

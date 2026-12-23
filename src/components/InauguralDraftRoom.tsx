@@ -326,7 +326,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
           type="button"
           disabled={pickDisabled}
           onClick={() => onPickCandidate(candidate.kind, candidate.id)}
-          className={`inline-flex min-h-[44px] w-full shrink-0 items-center justify-center rounded-xl px-4 text-xs font-extrabold transition-colors sm:w-auto ${
+          className={`inline-flex min-h-[48px] w-full shrink-0 items-center justify-center rounded-xl px-4 text-xs font-extrabold transition-colors sm:w-auto ${
             pickDisabled
               ? 'cursor-not-allowed border border-slate-800 bg-slate-800/50 text-slate-500'
               : isCoach
@@ -383,7 +383,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
             <button
               type="button"
               onClick={onFinalizeDraft}
-              className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Ringkasan Skuad</span>
               <ArrowRight className="h-4 w-4" />
@@ -486,7 +486,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
             <button
               type="button"
               onClick={() => setCategory('COACH')}
-              className="shrink-0 rounded-lg bg-violet-500/20 px-2.5 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30"
+              className="min-h-[48px] shrink-0 rounded-lg bg-violet-500/20 px-2.5 py-1 text-[11px] font-bold text-violet-200 hover:bg-violet-500/30"
             >
               Lihat Pelatih
             </button>
@@ -534,7 +534,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
             type="button"
             disabled={isUserTurn}
             onClick={onSimToUserTurn}
-            className={`inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border px-4 text-xs font-extrabold transition-colors ${
+            className={`inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border px-4 text-xs font-extrabold transition-colors ${
               isUserTurn
                 ? 'cursor-not-allowed border-slate-800 bg-slate-900/50 text-slate-500'
                 : 'border-sky-500/50 bg-sky-500/15 text-sky-200 hover:bg-sky-500/25'
@@ -547,7 +547,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
           <button
             type="button"
             onClick={() => setConfirmAutoOpen(true)}
-            className="inline-flex min-h-[44px] items-center justify-center gap-2 rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
+            className="inline-flex min-h-[48px] items-center justify-center gap-2 rounded-xl border border-amber-500/50 bg-amber-500/15 px-4 text-xs font-extrabold text-amber-200 transition-colors hover:bg-amber-500/25"
           >
             <Sparkles className="h-4 w-4" />
             <span>Auto-Draft Sisa Tim Utama</span>
@@ -591,7 +591,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                     onClick={() => {
                       if (!isLocked) setCategory(f.id);
                     }}
-                    className={`inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs whitespace-nowrap transition-all ${
+                    className={`inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1 rounded-xl border px-3 text-xs whitespace-nowrap transition-all ${
                       isLocked
                         ? 'cursor-not-allowed border-dashed border-slate-800 bg-slate-900/40 font-semibold text-slate-500 opacity-50'
                         : active
@@ -614,7 +614,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                   placeholder="Cari nama, posisi, atau filosofi..."
-                  className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
                 />
               </div>
 
@@ -624,7 +624,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                   value={sortBy}
                   onChange={(e) => setSortBy(e.target.value as DraftSortOption)}
                   aria-label="Urutkan kandidat"
-                  className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs font-semibold text-slate-100 focus:border-emerald-500 focus:outline-none"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs font-semibold text-slate-100 focus:border-emerald-500 focus:outline-none"
                 >
                   {sortOptions.map((opt) => (
                     <option key={opt.id} value={opt.id}>
@@ -745,7 +745,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
               <button
                 type="button"
                 onClick={() => setConfirmAutoOpen(false)}
-                className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
               >
                 Batal
               </button>
@@ -755,7 +755,7 @@ export const InauguralDraftRoom: React.FC<InauguralDraftRoomProps> = ({
                   setConfirmAutoOpen(false);
                   onAutoDraftRemaining();
                 }}
-                className="min-h-[44px] rounded-xl bg-amber-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
+                className="min-h-[48px] rounded-xl bg-amber-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-amber-400"
               >
                 Ya, Lanjutkan
               </button>

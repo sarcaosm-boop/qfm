@@ -128,7 +128,7 @@ export const StartingXISwapModal: React.FC<StartingXISwapModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Tutup daftar pengganti"
-            className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
+            className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700"
           >
             <X className="h-4 w-4" />
           </button>

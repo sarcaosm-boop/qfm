@@ -209,7 +209,7 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
             <button
               type="button"
               onClick={onBackToMenu}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+              className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Kembali</span>
@@ -290,7 +290,7 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
             <button
               type="button"
               onClick={onBackToTutorialSelect ?? onBackToMenu}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+              className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Kembali</span>
@@ -359,7 +359,7 @@ export const LandingMenuScreen: React.FC<LandingMenuScreenProps> = ({
             <button
               type="button"
               onClick={onBackToMenu}
-              className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+              className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
             >
               <ArrowLeft className="h-4 w-4" />
               <span>Kembali</span>

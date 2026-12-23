@@ -71,7 +71,7 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('STANDINGS')}
-          className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
             subTab === 'STANDINGS'
               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -82,7 +82,7 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('RESULTS')}
-          className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
             subTab === 'RESULTS'
               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -93,7 +93,7 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
         <button
           type="button"
           onClick={() => setSubTab('STATS')}
-          className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
             subTab === 'STATS'
               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -245,7 +245,7 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
                   key={cat.id}
                   type="button"
                   onClick={() => setStatsCategory(cat.id)}
-                  className={`min-h-[40px] rounded-xl border px-2 text-[11px] transition-all ${
+                  className={`min-h-[48px] rounded-xl border px-2 text-[11px] transition-all ${
                     active
                       ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                       : 'border-slate-700 bg-slate-800 font-semibold text-slate-200 hover:border-slate-500'

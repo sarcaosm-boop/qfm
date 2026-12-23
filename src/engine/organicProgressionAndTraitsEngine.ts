@@ -1,12 +1,30 @@
 // ============================================================================
-// TAHAP 2: UNLIMITED TIERED TRAITS (COMMON & RARE), FINANCIAL BALANCING,
-//          & ORGANIC PROGRESSION FOR ALL GAME VARIABLES
+// TAHAP 2 + PERBAIKAN 3: UNLIMITED TIERED TRAITS (DYNAMICTRAIT[] SAFE),
+//                         52-WEEK FINANCIAL BALANCING, & ORGANIC PROGRESSION
+// Resolves: DAM-01, DAM-02, EXP-02, EXP-04, LOG-06
 // Game: Quantum Pitch: Football Tactic Sim | Developer: RIP: Rest in Passive
 // File: src/engine/organicProgressionAndTraitsEngine.ts
 // ============================================================================
 
 import { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
 import type { DynamicTrait } from './dynamicTraitsAndSalaryEngine';
+import {
+  aggregateTraitsWithDiminishingReturns,
+  calculate52WeekBalancedFinances,
+  calculateBalancedWeeklyFinances,
+  isPlayerEligibleForWeeklyGrowthCredit,
+  normalizeDynamicTraitArray,
+  toDynamicTraitObject,
+  syncClubCashAndBoardState,
+  Balanced52WeekLedger,
+  WeeklyFinancialLedger,
+} from './balancingAndAntiExploitEngine';
+
+export {
+  calculate52WeekBalancedFinances,
+  calculateBalancedWeeklyFinances,
+};
+export type { Balanced52WeekLedger, WeeklyFinancialLedger };
 
 export type TraitRarityTier = 'COMMON' | 'RARE';
 export type TraitPolarity = 'POSITIVE' | 'NEUTRAL' | 'NEGATIVE';
@@ -17,15 +35,15 @@ export interface TieredTraitModifiers {
   midfieldControlDelta?: number;
   defenseRatingDelta?: number;
   setPieceDelta?: number;
-  staminaDrainMultiplier?: number; // 1.0 = normal, < 1 hemat, > 1 boros
-  injuryRiskMultiplier?: number; // 1.0 = normal
-  cardRiskMultiplier?: number; // 1.0 = normal
-  youthGrowthMultiplier?: number; // 1.0 = normal
-  weeklyCashFlowDeltaMillions?: number; // -0.35 s/d +0.45
-  weeklyMoraleDrift?: number; // -2 s/d +2
-  weeklyBoardTrustDrift?: number; // -2 s/d +2
-  weeklySupporterDrift?: number; // -2 s/d +2
-  homeAdvantageBonus?: number; // -0.04 s/d +0.06
+  staminaDrainMultiplier?: number;
+  injuryRiskMultiplier?: number;
+  cardRiskMultiplier?: number;
+  youthGrowthMultiplier?: number;
+  weeklyCashFlowDeltaMillions?: number;
+  weeklyMoraleDrift?: number;
+  weeklyBoardTrustDrift?: number;
+  weeklySupporterDrift?: number;
+  homeAdvantageBonus?: number;
 }
 
 export interface TieredTraitDefinition {
@@ -34,23 +52,14 @@ export interface TieredTraitDefinition {
   role: TraitHolderRole;
   tier: TraitRarityTier;
   polarity: TraitPolarity;
-  description: string; // Deskripsi karakter sepak bola alami tanpa narasi konsekuensi
-  evolvesToRareId?: string; // ID trait LANGKA hasil evolusi organik
+  description: string;
+  evolvesToRareId?: string;
   modifiers: TieredTraitModifiers;
-}
-
-export interface WeeklyFinancialLedger {
-  matchdayGateIncome: number;
-  broadcastAndCommercialIncome: number;
-  weeklyWageExpense: number;
-  facilityAndTravelExpense: number;
-  luxuryTaxPenalty: number;
-  netWeeklyCashDelta: number;
 }
 
 export interface OrganicWeeklyReport {
   updatedUserClub: ClubEntity;
-  financialLedger: WeeklyFinancialLedger;
+  financialLedger: Balanced52WeekLedger;
   newlyAcquiredTraits: Array<{
     holderName: string;
     trait: TieredTraitDefinition;
@@ -58,10 +67,6 @@ export interface OrganicWeeklyReport {
   }>;
 }
 
-// ============================================================================
-// 1. KATALOG TRAIT BERJENJANG (BIASA & LANGKA) DENGAN POLARITAS SEIMBANG
-//    (Tanpa batas jumlah trait yang dapat dimiliki satu individu/entitas)
-// ============================================================================
 export const TIERED_TRAIT_CATALOG: TieredTraitDefinition[] = [
   // --- PLAYER: POSITIVE (COMMON -> RARE) ---
   {
@@ -255,7 +260,7 @@ export const TIERED_TRAIT_CATALOG: TieredTraitDefinition[] = [
     modifiers: { staminaDrainMultiplier: 1.24 },
   },
 
-  // --- COACH TRAITS (POSITIVE, NEUTRAL, NEGATIVE) ---
+  // --- COACH TRAITS ---
   {
     id: 'TR_CO_COM_YOUTH_DEVELOPER',
     name: 'Pembina Talenta Muda',
@@ -273,7 +278,7 @@ export const TIERED_TRAIT_CATALOG: TieredTraitDefinition[] = [
     tier: 'RARE',
     polarity: 'POSITIVE',
     description: 'Mempercepat pematangan teknis dan taktis pemain muda secara menyeluruh.',
-    modifiers: { youthGrowthMultiplier: 1.40, weeklyBoardTrustDrift: 1, weeklyMoraleDrift: 1 },
+    modifiers: { youthGrowthMultiplier: 1.4, weeklyBoardTrustDrift: 1, weeklyMoraleDrift: 1 },
   },
   {
     id: 'TR_CO_COM_TACTICAL_PRAGMATIST',
@@ -303,7 +308,7 @@ export const TIERED_TRAIT_CATALOG: TieredTraitDefinition[] = [
     modifiers: { midfieldControlDelta: -1, weeklyBoardTrustDrift: -1 },
   },
 
-  // --- PRESIDENT TRAITS (POSITIVE, NEUTRAL, NEGATIVE) ---
+  // --- PRESIDENT TRAITS ---
   {
     id: 'TR_PR_COM_COMMERCIAL_MIND',
     name: 'Jaringan Sponsor Luas',
@@ -342,7 +347,7 @@ export const TIERED_TRAIT_CATALOG: TieredTraitDefinition[] = [
     modifiers: { weeklyBoardTrustDrift: -1 },
   },
 
-  // --- SUPPORTER TRAITS (POSITIVE, NEUTRAL, NEGATIVE) ---
+  // --- SUPPORTER TRAITS ---
   {
     id: 'TR_SU_COM_LOYAL_CURVA',
     name: 'Curva Setia Tanpa Henti',
@@ -394,30 +399,6 @@ function round2(val: number): number {
   return Math.round(val * 100) / 100;
 }
 
-function extractTraitId(entry: string | DynamicTrait): string {
-  return typeof entry === 'string' ? entry : entry.id;
-}
-
-function extractTraitIds(
-  list?: ReadonlyArray<string | DynamicTrait>
-): string[] {
-  if (!Array.isArray(list)) return [];
-  return list.map(extractTraitId);
-}
-
-function toDynamicTrait(
-  def: TieredTraitDefinition,
-  reason: string
-): DynamicTrait {
-  return {
-    id: def.id,
-    name: def.name,
-    polarity: def.polarity,
-    description: def.description,
-    acquiredReason: reason,
-  };
-}
-
 export function getTraitDefinitionById(
   id: string
 ): TieredTraitDefinition | undefined {
@@ -425,178 +406,34 @@ export function getTraitDefinitionById(
 }
 
 /**
- * 1. AGREGASI SELURUH TRAIT TANPA BATAS JUMLAH PER INDIVIDU
+ * Delegasi ke agregator berjenjang dengan Diminishing Returns (DAM-02)
  */
 export function aggregateUnlimitedEntityTraits(params: {
   club: ClubEntity;
   startingEleven: DynastyPlayerEntity[];
 }): Required<TieredTraitModifiers> {
-  const { club, startingEleven } = params;
-
-  const totals: Required<TieredTraitModifiers> = {
-    attackRatingDelta: 0,
-    midfieldControlDelta: 0,
-    defenseRatingDelta: 0,
-    setPieceDelta: 0,
-    staminaDrainMultiplier: 1.0,
-    injuryRiskMultiplier: 1.0,
-    cardRiskMultiplier: 1.0,
-    youthGrowthMultiplier: 1.0,
-    weeklyCashFlowDeltaMillions: 0,
-    weeklyMoraleDrift: 0,
-    weeklyBoardTrustDrift: 0,
-    weeklySupporterDrift: 0,
-    homeAdvantageBonus: 0,
-  };
-
-  const allTraitIds: string[] = [
-    ...extractTraitIds(club.coach?.traits),
-    ...extractTraitIds(club.president?.traits ?? club.presidentTraits),
-    ...extractTraitIds(club.supporters?.traits),
-  ];
-
-  for (const player of startingEleven) {
-    allTraitIds.push(...extractTraitIds(player.traits));
-  }
-
-  for (const id of allTraitIds) {
-    const def = TRAIT_MAP.get(id);
-    if (!def) continue;
-    const m = def.modifiers;
-
-    totals.attackRatingDelta += m.attackRatingDelta ?? 0;
-    totals.midfieldControlDelta += m.midfieldControlDelta ?? 0;
-    totals.defenseRatingDelta += m.defenseRatingDelta ?? 0;
-    totals.setPieceDelta += m.setPieceDelta ?? 0;
-    totals.weeklyCashFlowDeltaMillions += m.weeklyCashFlowDeltaMillions ?? 0;
-    totals.weeklyMoraleDrift += m.weeklyMoraleDrift ?? 0;
-    totals.weeklyBoardTrustDrift += m.weeklyBoardTrustDrift ?? 0;
-    totals.weeklySupporterDrift += m.weeklySupporterDrift ?? 0;
-    totals.homeAdvantageBonus += m.homeAdvantageBonus ?? 0;
-
-    if (m.staminaDrainMultiplier) {
-      totals.staminaDrainMultiplier *= m.staminaDrainMultiplier;
-    }
-    if (m.injuryRiskMultiplier) {
-      totals.injuryRiskMultiplier *= m.injuryRiskMultiplier;
-    }
-    if (m.cardRiskMultiplier) {
-      totals.cardRiskMultiplier *= m.cardRiskMultiplier;
-    }
-    if (m.youthGrowthMultiplier) {
-      totals.youthGrowthMultiplier *= m.youthGrowthMultiplier;
-    }
-  }
-
-  // Batas aman fisik agar perkalian banyak trait tidak ekstrem
-  totals.staminaDrainMultiplier = clamp(totals.staminaDrainMultiplier, 0.72, 1.45);
-  totals.injuryRiskMultiplier = clamp(totals.injuryRiskMultiplier, 0.70, 1.85);
-  totals.cardRiskMultiplier = clamp(totals.cardRiskMultiplier, 0.70, 1.85);
-  totals.youthGrowthMultiplier = clamp(totals.youthGrowthMultiplier, 0.75, 1.65);
-  totals.homeAdvantageBonus = clamp(totals.homeAdvantageBonus, -0.05, 0.12);
-
-  return totals;
+  return aggregateTraitsWithDiminishingReturns(params);
 }
 
-/**
- * 2. PERHITUNGAN NERACA KEUANGAN MINGGUAN YANG SEIMBANG (POIN 4)
- * Memasukkan pemasukan tiket/komersial sekaligus pengeluaran gaji, fasilitas, tandang, & pajak kemewahan.
- */
-export function calculateBalancedWeeklyFinances(params: {
-  club: ClubEntity;
-  leagueRank: number;
-  isHomeMatchWeek: boolean;
-  traitWeeklyCashDelta: number;
-}): WeeklyFinancialLedger {
-  const { club, leagueRank, isHomeMatchWeek, traitWeeklyCashDelta } = params;
-
-  const supporterMood = club.atmosphere?.supporterMood ?? 70;
-  const activePayroll = club.roster.reduce(
-    (sum, p) => sum + (p.contract?.annualSalary ?? 0),
-    0
-  );
-  const reservePayroll = (club.reserveAcademyRoster ?? []).reduce(
-    (sum, p) => sum + (p.contract?.annualSalary ?? 0),
-    0
-  );
-
-  // 1. Pemasukan hari pertandingan (hanya saat pekan laga kandang)
-  const rankFactor = clamp((21 - leagueRank) / 20, 0.35, 1.0);
-  const attendanceFactor = clamp(supporterMood / 100, 0.40, 1.05);
-  const matchdayGateIncome = isHomeMatchWeek
-    ? round2(0.32 + 0.58 * rankFactor * attendanceFactor)
-    : 0;
-
-  // 2. Pemasukan hak siar & sponsor rutin
-  const broadcastAndCommercialIncome = round2(
-    0.45 + 0.35 * rankFactor + traitWeeklyCashDelta
-  );
-
-  // 3. Pengeluaran gaji mingguan Skuad Utama + Tim Cadangan
-  const weeklyWageExpense = round2((activePayroll + reservePayroll) / 52);
-
-  // 4. Biaya perawatan fasilitas, medis, & logistik tandang
-  const facilityAndTravelExpense = round2(
-    0.24 + (isHomeMatchWeek ? 0.04 : 0.11)
-  );
-
-  // 5. Pajak kemewahan mingguan jika gaji Skuad Utama melampaui €85,0 Juta
-  const overCapAmount = Math.max(0, activePayroll - 85.0);
-  const luxuryTaxPenalty = round2(overCapAmount * 0.035);
-
-  const netWeeklyCashDelta = round2(
-    matchdayGateIncome +
-      broadcastAndCommercialIncome -
-      weeklyWageExpense -
-      facilityAndTravelExpense -
-      luxuryTaxPenalty
-  );
-
-  return {
-    matchdayGateIncome,
-    broadcastAndCommercialIncome,
-    weeklyWageExpense,
-    facilityAndTravelExpense,
-    luxuryTaxPenalty,
-    netWeeklyCashDelta,
-  };
-}
-
-/**
- * 3. EVOLUSI & PEROLEHAN TRAIT ORGANIK TANPA BATAS (POIN 6 & 12)
- * Pemain/pelatih dapat memperoleh trait BIASA baru atau berevolusi menjadi LANGKA secara organik.
- */
 function evaluateOrganicEntityTraitGrowth(params: {
   player: DynastyPlayerEntity;
   calendarWeek: number;
-  playedThisWeek: boolean;
+  earnedGrowthCredit: boolean;
 }): {
   updatedTraits: DynamicTrait[];
   acquired?: { trait: TieredTraitDefinition; isEvolution: boolean };
 } {
-  const { player, calendarWeek, playedThisWeek } = params;
-  const currentTraits: DynamicTrait[] = Array.isArray(player.traits)
-    ? player.traits.map((t) =>
-        typeof t === 'string'
-          ? toDynamicTrait(
-              TRAIT_MAP.get(t) ?? {
-                id: t,
-                name: t,
-                role: 'PLAYER',
-                tier: 'COMMON',
-                polarity: 'NEUTRAL',
-                description: '',
-                modifiers: {},
-              },
-              'Karakter bawaan'
-            )
-          : t
-      )
-    : [];
-  const currentIds = new Set(currentTraits.map((t) => t.id));
+  const { player, calendarWeek, earnedGrowthCredit } = params;
+  const currentTraits = normalizeDynamicTraitArray(player.traits);
+  const hasTraitId = (id: string) => currentTraits.some((t) => t.id === id);
 
-  // Cek evolusi dari COMMON -> RARE setiap kelipatan 8 pekan bagi pemain yang aktif bertanding
-  if (playedThisWeek && calendarWeek % 8 === 0) {
+  // EXP-04: Pemain pengganti menit akhir (< 25 menit) tidak memanen kredit evolusi trait
+  if (!earnedGrowthCredit) {
+    return { updatedTraits: currentTraits };
+  }
+
+  // Evolusi COMMON -> RARE setiap kelipatan 8 pekan
+  if (calendarWeek % 8 === 0) {
     for (let i = 0; i < currentTraits.length; i++) {
       const def = TRAIT_MAP.get(currentTraits[i].id);
       if (
@@ -604,14 +441,11 @@ function evaluateOrganicEntityTraitGrowth(params: {
         def.tier === 'COMMON' &&
         def.evolvesToRareId &&
         player.overall >= 78 &&
-        !currentIds.has(def.evolvesToRareId)
+        !hasTraitId(def.evolvesToRareId)
       ) {
         const rareDef = TRAIT_MAP.get(def.evolvesToRareId);
         if (rareDef) {
-          currentTraits[i] = toDynamicTrait(
-            rareDef,
-            `Berkembang dari ${def.name}`
-          );
+          currentTraits[i] = toDynamicTraitObject(rareDef);
           return {
             updatedTraits: currentTraits,
             acquired: { trait: rareDef, isEvolution: true },
@@ -621,13 +455,13 @@ function evaluateOrganicEntityTraitGrowth(params: {
     }
   }
 
-  // Cek perolehan trait baru organik (tanpa batas jumlah slot!) setiap kelipatan 10 pekan
-  if (playedThisWeek && calendarWeek % 10 === 0) {
+  // Perolehan trait baru organik tanpa batas slot setiap kelipatan 10 pekan
+  if (calendarWeek % 10 === 0) {
     const yellowCards =
       player.yellowCardsSeason ?? player.yellowCardsAccumulated ?? 0;
-    if (yellowCards >= 4 && !currentIds.has('TR_PL_COM_HOTHEAD')) {
+    if (yellowCards >= 4 && !hasTraitId('TR_PL_COM_HOTHEAD')) {
       const def = TRAIT_MAP.get('TR_PL_COM_HOTHEAD')!;
-      currentTraits.push(toDynamicTrait(def, 'Akumulasi disiplin laga'));
+      currentTraits.push(toDynamicTraitObject(def));
       return {
         updatedTraits: currentTraits,
         acquired: { trait: def, isEvolution: false },
@@ -637,11 +471,11 @@ function evaluateOrganicEntityTraitGrowth(params: {
     if (
       player.age >= 30 &&
       player.overall >= 79 &&
-      !currentIds.has('TR_PL_COM_LEADER') &&
-      !currentIds.has('TR_PL_RAR_CAPTAIN')
+      !hasTraitId('TR_PL_COM_LEADER') &&
+      !hasTraitId('TR_PL_RAR_CAPTAIN')
     ) {
       const def = TRAIT_MAP.get('TR_PL_COM_LEADER')!;
-      currentTraits.push(toDynamicTrait(def, 'Kepemimpinan veteran'));
+      currentTraits.push(toDynamicTraitObject(def));
       return {
         updatedTraits: currentTraits,
         acquired: { trait: def, isEvolution: false },
@@ -651,11 +485,11 @@ function evaluateOrganicEntityTraitGrowth(params: {
     if (
       player.age <= 22 &&
       player.overall >= 75 &&
-      !currentIds.has('TR_PL_COM_ENGINE') &&
-      !currentIds.has('TR_PL_RAR_METRONOME')
+      !hasTraitId('TR_PL_COM_ENGINE') &&
+      !hasTraitId('TR_PL_RAR_METRONOME')
     ) {
       const def = TRAIT_MAP.get('TR_PL_COM_ENGINE')!;
-      currentTraits.push(toDynamicTrait(def, 'Perkembangan pemain muda'));
+      currentTraits.push(toDynamicTraitObject(def));
       return {
         updatedTraits: currentTraits,
         acquired: { trait: def, isEvolution: false },
@@ -667,61 +501,86 @@ function evaluateOrganicEntityTraitGrowth(params: {
 }
 
 /**
- * 4. PERUBAHAN ORGANIK SELURUH VARIABEL GAME SETIAP PEKAN (POIN 12)
+ * PERUBAHAN ORGANIK SELURUH VARIABEL GAME (DAM-01, DAM-02, EXP-02, EXP-04, LOG-06)
  */
 export function advanceOrganicWeeklyVariables(params: {
   userClub: ClubEntity;
   leagueRank: number;
-  calendarWeek: number; // 1 - 52
+  calendarWeek: number;
   isHomeMatchWeek: boolean;
+  isAwayMatchWeek?: boolean;
   recentStarterIds: string[];
+  minutesPlayedByPlayerId?: Record<string, number>;
 }): OrganicWeeklyReport {
   const {
     userClub,
     leagueRank,
     calendarWeek,
     isHomeMatchWeek,
+    isAwayMatchWeek = false,
     recentStarterIds,
+    minutesPlayedByPlayerId,
   } = params;
 
   const startingEleven = userClub.roster.slice(0, 11);
   const starterSet = new Set(recentStarterIds);
-  const traitTotals = aggregateUnlimitedEntityTraits({
+  const traitTotals = aggregateTraitsWithDiminishingReturns({
     club: userClub,
     startingEleven,
   });
 
-  // A. Hitung Neraca Keuangan Mingguan
-  const financialLedger = calculateBalancedWeeklyFinances({
+  // DAM-01 & EXP-02: Neraca keuangan 52 pekan seimbang & pajak mencakup Skuad Utama + Tim Cadangan
+  const financialLedger = calculate52WeekBalancedFinances({
     club: userClub,
     leagueRank,
+    calendarWeek,
     isHomeMatchWeek,
+    isAwayMatchWeek,
     traitWeeklyCashDelta: traitTotals.weeklyCashFlowDeltaMillions,
   });
 
   const newlyAcquiredTraits: OrganicWeeklyReport['newlyAcquiredTraits'] = [];
 
-  // B. Pembaruan Organik Pemain (Kurva Usia, Stamina, Nilai Pasar, & Trait Tanpa Batas)
   const evolvePlayer = (
     p: DynastyPlayerEntity,
     isReserveSquad: boolean
   ): DynastyPlayerEntity => {
-    const playedThisWeek = starterSet.has(p.id) || isReserveSquad;
+    // EXP-04: Cek syarat minimal 25 menit bermain bila catatan menit tersedia
+    const earnedGrowthCredit = minutesPlayedByPlayerId
+      ? isPlayerEligibleForWeeklyGrowthCredit({
+          playerId: p.id,
+          minutesPlayedByPlayerId,
+          isReserveSquadMatchStarter: isReserveSquad,
+        })
+      : starterSet.has(p.id) || isReserveSquad;
 
-    // 1. Pemulihan stamina organik berbasis usia & trait
+    // LOG-06: Pemulihan stamina diferensial berdasarkan menit bermain aktual
+    const minsPlayed = minutesPlayedByPlayerId?.[p.id];
+    const workloadOffset =
+      typeof minsPlayed === 'number'
+        ? minsPlayed >= 75
+          ? -4
+          : minsPlayed >= 35
+            ? -1
+            : minsPlayed > 0
+              ? 1
+              : 5
+        : starterSet.has(p.id)
+          ? -2
+          : 3;
+
     const ageRecoveryBonus = p.age <= 23 ? 16 : p.age <= 29 ? 14 : 11;
     const drainFactor = 1 / traitTotals.staminaDrainMultiplier;
     const recoveredStamina = clamp(
-      Math.round(p.stamina + ageRecoveryBonus * drainFactor),
+      Math.round(p.stamina + (ageRecoveryBonus + workloadOffset) * drainFactor),
       25,
       100
     );
 
-    // 2. Perubahan kemampuan (OVR) organik berbasis kurva usia & jam terbang
     let nextOvr = p.overall;
     const potentialCap = p.potential ?? Math.min(96, p.overall + 6);
 
-    if (p.age <= 21 && playedThisWeek && calendarWeek % 7 === 0) {
+    if (p.age <= 21 && earnedGrowthCredit && calendarWeek % 7 === 0) {
       const growthChance = 0.42 * traitTotals.youthGrowthMultiplier;
       const roll = ((calendarWeek * 17 + p.overall) % 100) / 100;
       if (roll < growthChance && nextOvr < potentialCap) {
@@ -730,20 +589,18 @@ export function advanceOrganicWeeklyVariables(params: {
     } else if (
       p.age >= 22 &&
       p.age <= 27 &&
-      playedThisWeek &&
+      earnedGrowthCredit &&
       calendarWeek % 14 === 0
     ) {
       if (nextOvr < potentialCap && (calendarWeek + p.age) % 3 === 0) {
         nextOvr += 1;
       }
     } else if (p.age >= 33 && calendarWeek % 16 === 0) {
-      // Penurunan fisik bertahap pada usia veteran
       if (nextOvr > 62) {
         nextOvr -= 1;
       }
     }
 
-    // 3. Rekalibrasi nilai pasar organik
     const baseValByOvr = Math.pow(Math.max(1, nextOvr - 58), 1.65) * 0.14;
     const ageMultiplier =
       p.age <= 21 ? 1.28 : p.age <= 26 ? 1.15 : p.age <= 30 ? 0.92 : 0.55;
@@ -752,11 +609,10 @@ export function advanceOrganicWeeklyVariables(params: {
       round2(baseValByOvr * ageMultiplier)
     );
 
-    // 4. Evolusi / Penambahan Trait Tanpa Batas
     const traitEvolution = evaluateOrganicEntityTraitGrowth({
       player: { ...p, overall: nextOvr },
       calendarWeek,
-      playedThisWeek,
+      earnedGrowthCredit,
     });
 
     if (traitEvolution.acquired) {
@@ -776,62 +632,40 @@ export function advanceOrganicWeeklyVariables(params: {
     };
   };
 
-  // C. Pergeseran Organik Suasana Klub (Moral, Direksi, Suporter)
-  const rankPressureDelta =
-    leagueRank <= 4 ? 1 : leagueRank >= 16 ? -1 : 0;
+  const rankPressureDelta = leagueRank <= 4 ? 1 : leagueRank >= 16 ? -1 : 0;
 
-  const nextMorale = clamp(
-    Math.round(
-      (userClub.atmosphere?.squadMorale ?? 70) + traitTotals.weeklyMoraleDrift
-    ),
-    15,
-    100
-  );
-  const currentBoardTrust =
-    userClub.atmosphere?.boardTrust ??
-    userClub.atmosphere?.boardConfidence ??
-    70;
-  const nextBoardTrust = clamp(
-    Math.round(
-      currentBoardTrust + traitTotals.weeklyBoardTrustDrift + rankPressureDelta
-    ),
-    10,
-    100
-  );
-  const nextSupporterMood = clamp(
-    Math.round(
-      (userClub.atmosphere?.supporterMood ?? 70) +
-        traitTotals.weeklySupporterDrift +
-        rankPressureDelta
-    ),
-    10,
-    100
-  );
-
-  const currentCash =
-    userClub.cashBalance ?? userClub.finances?.treasuryCash ?? 10;
-  const nextCash = round2(
-    Math.max(0, currentCash + financialLedger.netWeeklyCashDelta)
-  );
+  // Sinkronisasi atomik finances.treasuryCash, cashBalance, boardConfidence, & atmosphere
+  const syncedClub = syncClubCashAndBoardState({
+    club: userClub,
+    cashDeltaMillions: financialLedger.netWeeklyCashDelta,
+    boardDelta: traitTotals.weeklyBoardTrustDrift + rankPressureDelta,
+    moraleDelta: traitTotals.weeklyMoraleDrift,
+    supporterDelta: traitTotals.weeklySupporterDrift + rankPressureDelta,
+  });
 
   const updatedUserClub: ClubEntity = {
-    ...userClub,
-    cashBalance: nextCash,
-    finances: userClub.finances
+    ...syncedClub,
+    presidentTraits: normalizeDynamicTraitArray(syncedClub.presidentTraits),
+    coach: syncedClub.coach
       ? {
-          ...userClub.finances,
-          treasuryCash: nextCash,
+          ...syncedClub.coach,
+          traits: normalizeDynamicTraitArray(syncedClub.coach.traits),
         }
-      : userClub.finances,
-    atmosphere: {
-      ...userClub.atmosphere,
-      squadMorale: nextMorale,
-      boardConfidence: nextBoardTrust,
-      boardTrust: nextBoardTrust,
-      supporterMood: nextSupporterMood,
-    },
-    roster: userClub.roster.map((p) => evolvePlayer(p, false)),
-    reserveAcademyRoster: (userClub.reserveAcademyRoster ?? []).map((p) =>
+      : syncedClub.coach,
+    president: syncedClub.president
+      ? {
+          ...syncedClub.president,
+          traits: normalizeDynamicTraitArray(syncedClub.president.traits),
+        }
+      : syncedClub.president,
+    supporters: syncedClub.supporters
+      ? {
+          ...syncedClub.supporters,
+          traits: normalizeDynamicTraitArray(syncedClub.supporters.traits),
+        }
+      : syncedClub.supporters,
+    roster: syncedClub.roster.map((p) => evolvePlayer(p, false)),
+    reserveAcademyRoster: (syncedClub.reserveAcademyRoster ?? []).map((p) =>
       evolvePlayer(p, true)
     ),
   };
@@ -843,9 +677,6 @@ export function advanceOrganicWeeklyVariables(params: {
   };
 }
 
-/**
- * 5. PERUBAHAN ORGANIK BAGI 19 KLUB RIVAL DI LIGA AGAR KLASEMEN & SKUAD AI DINAMIS
- */
 export function applyOrganicDriftToAiClubs(params: {
   aiClubs: ClubEntity[];
   calendarWeek: number;

@@ -187,7 +187,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
           <button
             type="button"
             onClick={onBackToModeSelect}
-            className="inline-flex min-h-[44px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
+            className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-800 bg-slate-900 px-3 text-xs font-bold text-slate-300 transition-colors hover:border-slate-700 hover:text-white"
           >
             <ArrowLeft className="h-4 w-4" />
             <span>Ganti Gaya Permainan</span>
@@ -226,7 +226,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
             <button
               type="button"
               onClick={onContinueCareer}
-              className="inline-flex min-h-[46px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+              className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 text-sm font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
             >
               <Play className="h-4 w-4 fill-current" />
               <span>Lanjutkan Karier</span>
@@ -279,7 +279,7 @@ export const ClubSelectionScreen: React.FC<ClubSelectionScreenProps> = ({
                 ? 'Cari klub, presiden, stadion, filosofi...'
                 : 'Cari klub, liga, atau filosofi...'
             }
-            className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-900 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
+            className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-900 pl-9 pr-3 text-xs text-slate-100 placeholder-slate-500 focus:border-emerald-500 focus:outline-none"
           />
         </div>
       </div>

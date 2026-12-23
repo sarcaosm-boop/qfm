@@ -466,7 +466,6 @@ export function advanceCalendarByOneWeek(params: {
       roster: updatedClub.roster.map((p) => ({
         ...p,
         stamina: Math.min(100, p.stamina + staminaGain),
-        injuryMatchesRemaining: Math.max(0, p.injuryMatchesRemaining - 1),
       })),
     };
     banner = `${completedWeekInfo.phaseTitle} selesai — pemain memulihkan kebugaran. Kini memasuki ${nextWeekInfo.displayLabel}.`;

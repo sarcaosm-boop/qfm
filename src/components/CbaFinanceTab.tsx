@@ -45,6 +45,11 @@ import {
   type CalendarWeekDescriptor,
 } from '../engine/footballCalendarEngine';
 import { TraitBadgeList } from './TraitBadgeList';
+import { calculateAdjustedPlayerValuation } from '../engine/balancingAndAntiExploitEngine';
+import type {
+  DynastyPlayerEntity,
+  TacticalPosition,
+} from '../types/dynasty';
 
 interface CbaFinanceTabProps {
   gamerClub: ClubState;
@@ -170,6 +175,62 @@ function round2(val: number): number {
 
 function formatEuroM(value: number): string {
   return `€${round2(value).toFixed(2)}M`;
+}
+
+function buildValuationEntity(
+  dp: DynastyPlayer,
+  simPlayer?: Player
+): DynastyPlayerEntity {
+  const inj =
+    simPlayer?.injuredMatchesRemaining ??
+    simPlayer?.injuryMatchesRemaining ??
+    simPlayer?.injuryWeeks ??
+    0;
+  const susp =
+    simPlayer?.suspendedMatchesRemaining ?? simPlayer?.suspendedWeeks ?? 0;
+  const ovr = dp.overall;
+  return {
+    id: dp.id,
+    name: dp.name,
+    age: dp.age,
+    shirtNumber: simPlayer?.shirtNumber ?? 0,
+    overall: ovr,
+    potential: dp.potential,
+    primaryPosition: (simPlayer?.primaryPos ?? dp.position) as TacticalPosition,
+    secondaryPositions: (simPlayer?.secondaryPositions ?? []) as TacticalPosition[],
+    attributes: {
+      pace: simPlayer?.pace ?? ovr,
+      shooting: simPlayer?.shooting ?? ovr,
+      passing: simPlayer?.passing ?? ovr,
+      dribbling: simPlayer?.dribbling ?? ovr,
+      defending: simPlayer?.defending ?? ovr,
+      physical: simPlayer?.physical ?? ovr,
+      vision: simPlayer?.vision ?? ovr,
+      heading: simPlayer?.heading ?? ovr,
+      goalkeeping: simPlayer?.goalkeeping ?? 20,
+    },
+    stamina: simPlayer?.stamina ?? dp.stamina,
+    marketValue:
+      simPlayer?.marketValue ??
+      Math.max(0.5, dp.contract.annualSalary * 3.5),
+    injuryMatchesRemaining: inj,
+    suspendedMatchesRemaining: susp,
+    suspensionMatchesRemaining: susp,
+    yellowCardsAccumulated:
+      simPlayer?.yellowCardsAccumulated ?? simPlayer?.yellowCards ?? 0,
+    yellowCardsSeason:
+      simPlayer?.seasonYellowCards ?? simPlayer?.yellowCards ?? 0,
+    redCardsSeason: simPlayer?.seasonRedCards ?? 0,
+    seasonStats: {
+      appearances: simPlayer?.seasonApps ?? 0,
+      goals: simPlayer?.seasonGoals ?? 0,
+      assists: simPlayer?.seasonAssists ?? 0,
+      cleanSheets: simPlayer?.seasonCleanSheets ?? 0,
+      averageRating: simPlayer?.seasonAvgRating ?? 6.5,
+    },
+    traits: dp.traits,
+    contract: dp.contract,
+  };
 }
 
 export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
@@ -603,6 +664,9 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
       age: player.age,
       yearsWithClub: player.contract.yearsWithClub,
     });
+    const valuation = calculateAdjustedPlayerValuation(
+      buildValuationEntity(player, players[player.id])
+    );
     const waiveCheck = previewWaiveImpact({
       playerId: player.id,
       roster: cbaState.roster,
@@ -715,10 +779,18 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </span>
             </div>
             <div className="text-[10px] text-slate-400">
-              Harga pasar: {formatEuroM(fairValue)}
+              Nilai jual: {formatEuroM(valuation.adjustedMarketValue)}
+            </div>
+            <div className="text-[10px] text-slate-500">
+              Standar gaji: {formatEuroM(fairValue)}/thn
             </div>
           </div>
         </div>
+        {valuation.transferBlockedReason && (
+          <div className="mt-2 rounded-lg border border-rose-500/40 bg-rose-950/25 px-2.5 py-1.5 text-[10px] font-semibold text-rose-200">
+            {valuation.transferBlockedReason}
+          </div>
+        )}
 
         {/* Action Buttons */}
         <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-800/80 pt-2.5">
@@ -726,7 +798,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             <button
               type="button"
               onClick={() => openNegotiationModal(player)}
-              className="min-h-[44px] rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
+              className="min-h-[48px] rounded-xl border border-sky-500/40 bg-sky-500/15 px-3 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25"
             >
               Negosiasi Kontrak
             </button>
@@ -737,7 +809,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               type="button"
               onClick={() => onExerciseTeamOption(player.id)}
               title={`Aktifkan kontrak tahun ke-4 sebesar ${formatEuroM(optionSalary)}/thn`}
-              className="min-h-[44px] rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
+              className="min-h-[48px] rounded-xl border border-amber-500/45 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/25"
             >
               Aktifkan Opsi Tahun Ke-4
             </button>
@@ -748,7 +820,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               type="button"
               disabled={!canPromote}
               onClick={() => onPromoteTwoWay(player.id)}
-              className="min-h-[44px] rounded-xl bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+              className="min-h-[48px] rounded-xl bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
             >
               Promosikan ke Tim Utama
             </button>
@@ -759,7 +831,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
             disabled={!canWaive}
             title={waiveCheck?.blockedReason ?? 'Putus kontrak pemain'}
             onClick={() => openWaiveModal(player)}
-            className="min-h-[44px] rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
+            className="min-h-[48px] rounded-xl border border-rose-500/40 bg-rose-500/15 px-3 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
           >
             Putus Kontrak
           </button>
@@ -817,14 +889,14 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     onResetCbaFromSquad();
                     setResetConfirmOpen(false);
                   }}
-                  className="min-h-[44px] rounded-lg bg-amber-500 px-3 text-[11px] font-bold text-slate-950"
+                  className="min-h-[48px] rounded-lg bg-amber-500 px-3 text-[11px] font-bold text-slate-950"
                 >
                   Ya
                 </button>
                 <button
                   type="button"
                   onClick={() => setResetConfirmOpen(false)}
-                  className="min-h-[44px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-200"
+                  className="min-h-[48px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-200"
                 >
                   Batal
                 </button>
@@ -833,7 +905,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               <button
                 type="button"
                 onClick={() => setResetConfirmOpen(true)}
-                className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
+                className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800/80 px-3.5 text-[11px] font-semibold text-slate-200 hover:bg-slate-700"
               >
                 ↻ Sinkron Ulang Kontrak
               </button>
@@ -1037,7 +1109,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   key={item.id}
                   type="button"
                   onClick={() => setSubTab(item.id)}
-                  className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                  className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold transition-colors ${
                     active
                       ? 'border-emerald-400 bg-emerald-500 text-slate-950'
                       : 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700'
@@ -1073,14 +1145,14 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => onResolveTeamOption(p.id, true)}
-                  className="min-h-[36px] rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950"
+                  className="min-h-[48px] rounded-lg bg-emerald-500 px-3 text-[11px] font-bold text-slate-950"
                 >
                   Aktifkan +1 Thn
                 </button>
                 <button
                   type="button"
                   onClick={() => onResolveTeamOption(p.id, false)}
-                  className="min-h-[36px] rounded-lg border border-rose-500/40 px-3 text-[11px] font-bold text-rose-300"
+                  className="min-h-[48px] rounded-lg border border-rose-500/40 px-3 text-[11px] font-bold text-rose-300"
                 >
                   Lepas
                 </button>
@@ -1110,14 +1182,14 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   <button
                     type="button"
                     onClick={() => onResignExpiredFa(p.id)}
-                    className="min-h-[36px] rounded-lg bg-sky-500 px-3 text-[11px] font-bold text-slate-950"
+                    className="min-h-[48px] rounded-lg bg-sky-500 px-3 text-[11px] font-bold text-slate-950"
                   >
                     Perpanjang 2 Thn
                   </button>
                   <button
                     type="button"
                     onClick={() => onDismissExpiredFa(p.id)}
-                    className="min-h-[36px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-300"
+                    className="min-h-[48px] rounded-lg border border-slate-700 px-3 text-[11px] font-semibold text-slate-300"
                   >
                     Lepas
                   </button>
@@ -1198,7 +1270,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     key={opt.id}
                     type="button"
                     onClick={() => setLedgerFilter(opt.id)}
-                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
+                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold ${
                       ledgerFilter === opt.id
                         ? 'border-amber-400 bg-amber-400 text-slate-950'
                         : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
@@ -1302,7 +1374,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     type="button"
                     disabled={isDraftComplete || isUserDraftTurn}
                     onClick={onSimulateDraftUntilUserTurn}
-                    className="min-h-[44px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+                    className="min-h-[48px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
                   >
                     Simulasikan Hingga Giliran Saya
                   </button>
@@ -1312,7 +1384,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     key={String(r)}
                     type="button"
                     onClick={() => setRoundFilter(r)}
-                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
+                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold ${
                       roundFilter === r
                         ? 'border-amber-400 bg-amber-400 text-slate-950'
                         : 'border-slate-700 bg-slate-800 text-slate-200 hover:bg-slate-700'
@@ -1324,7 +1396,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <select
                   value={posFilter}
                   onChange={(e) => setPosFilter(e.target.value)}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
                 >
                   <option value="ALL">Semua Posisi</option>
                   {POS_OPTIONS.map((p) => (
@@ -1542,7 +1614,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         type="button"
                         disabled={!canDraftNow}
                         onClick={() => onDraftProspect(prospect)}
-                        className={`min-h-[44px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
+                        className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
                           isDrafted
                             ? 'bg-emerald-500/20 text-emerald-300'
                             : !canDraftNow
@@ -1568,7 +1640,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                                   ? 'Slot Akademi U-21 penuh (2/2)'
                                   : 'Rekrut langsung ke Slot Akademi U-21 (€0,35M di luar batas gaji)'
                             }
-                            className="min-h-[44px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
+                            className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                           >
                             Rekrut Akademi U-21
                           </button>
@@ -1626,7 +1698,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   <button
                     type="button"
                     onClick={onAdvanceFreeAgencyWave}
-                    className="min-h-[44px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400"
+                    className="min-h-[48px] rounded-xl bg-sky-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-sky-400"
                   >
                     {currentFaWave < 3
                       ? 'Lanjut ke Gelombang Berikutnya'
@@ -1636,7 +1708,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <select
                   value={faPosFilter}
                   onChange={(e) => setFaPosFilter(e.target.value)}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-950 px-2.5 text-xs text-white"
                 >
                   <option value="ALL">Semua Posisi</option>
                   {POS_OPTIONS.map((p) => (
@@ -1662,7 +1734,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   key={String(w.id)}
                   type="button"
                   onClick={() => setFaWaveFilter(w.id)}
-                  className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold ${
+                  className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold ${
                     faWaveFilter === w.id
                       ? 'border-amber-400 bg-amber-400 text-slate-950'
                       : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
@@ -1783,7 +1855,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                           );
                           setFaOfferFeedback(null);
                         }}
-                        className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
+                        className="min-h-[48px] flex-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500"
                       >
                         {isTransferWindowActive || isEmergencyRosterLow
                           ? 'Tawar Kontrak'
@@ -1802,7 +1874,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                               true
                             )
                           }
-                          className="min-h-[44px] rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
+                          className="min-h-[48px] rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-extrabold text-emerald-200 hover:bg-emerald-500/25 disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                         >
                           Akademi U-21 (€0,35M)
                         </button>
@@ -1920,7 +1992,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     setSelectedInPickIds([]);
                   }
                 }}
-                className="min-h-[44px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                className="min-h-[48px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
               >
                 Ajukan Pertukaran
               </button>
@@ -1948,24 +2020,35 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               <div className="max-h-[300px] space-y-1.5 overflow-y-auto pr-1">
                 {standardRoster.map((p) => {
                   const checked = selectedOutIds.includes(p.id);
+                  const valuation = calculateAdjustedPlayerValuation(
+                    buildValuationEntity(p, players[p.id])
+                  );
+                  const isTransferBlocked = Boolean(
+                    valuation.transferBlockedReason
+                  );
                   return (
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() =>
+                      disabled={isTransferBlocked}
+                      title={valuation.transferBlockedReason}
+                      onClick={() => {
+                        if (isTransferBlocked) return;
                         setSelectedOutIds((prev) =>
                           prev.includes(p.id)
                             ? prev.filter((id) => id !== p.id)
                             : [...prev, p.id]
-                        )
-                      }
-                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
-                        checked
-                          ? 'border-amber-400 bg-amber-500/15'
-                          : 'border-slate-800 bg-slate-950/70 hover:bg-slate-800/70'
+                        );
+                      }}
+                      className={`flex min-h-[48px] w-full items-center justify-between gap-2 rounded-xl border px-3 py-2 text-left text-xs ${
+                        isTransferBlocked
+                          ? 'cursor-not-allowed border-rose-500/40 bg-rose-950/25 opacity-65'
+                          : checked
+                            ? 'border-amber-400 bg-amber-500/15'
+                            : 'border-slate-800 bg-slate-950/70 hover:bg-slate-800/70'
                       }`}
                     >
-                      <div>
+                      <div className="min-w-0">
                         <span className="font-bold text-white">
                           {checked ? '✓ ' : ''}
                           {p.name}
@@ -1973,10 +2056,20 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         <span className="text-slate-400">
                           ({p.position} • OVR {p.overall})
                         </span>
+                        {isTransferBlocked && (
+                          <span className="mt-0.5 block text-[10px] font-semibold text-rose-300">
+                            Cedera Panjang — Tak Bisa Dilepas
+                          </span>
+                        )}
                       </div>
-                      <span className="font-extrabold text-amber-300">
-                        {formatEuroM(p.contract.annualSalary)}
-                      </span>
+                      <div className="shrink-0 text-right">
+                        <div className="font-extrabold text-amber-300">
+                          {formatEuroM(p.contract.annualSalary)}
+                        </div>
+                        <div className="text-[10px] text-slate-400">
+                          Nilai {formatEuroM(valuation.adjustedMarketValue)}
+                        </div>
+                      </div>
                     </button>
                   );
                 })}
@@ -2001,7 +2094,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                                 : [...prev, pick.id]
                             )
                           }
-                          className={`min-h-[44px] rounded-lg border px-2.5 text-[11px] font-semibold ${
+                          className={`min-h-[48px] rounded-lg border px-2.5 text-[11px] font-semibold ${
                             active
                               ? 'border-amber-400 bg-amber-400 text-slate-950'
                               : pick.frozenToEndOfRound
@@ -2034,7 +2127,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     setSelectedInPickIds([]);
                     setTradeOutcome(null);
                   }}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-white"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-white"
                 >
                   {aiClubs.map((c) => (
                     <option key={c.id} value={c.id}>
@@ -2057,7 +2150,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                             : [...prev, p.id]
                         )
                       }
-                      className={`flex min-h-[44px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
+                      className={`flex min-h-[48px] w-full items-center justify-between rounded-xl border px-3 py-2 text-left text-xs ${
                         checked
                           ? 'border-emerald-400 bg-emerald-500/15'
                           : 'border-slate-800 bg-slate-950/70 hover:bg-slate-800/70'
@@ -2099,7 +2192,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                                 : [...prev, pick.id]
                             )
                           }
-                          className={`min-h-[44px] rounded-lg border px-2.5 text-[11px] font-semibold ${
+                          className={`min-h-[48px] rounded-lg border px-2.5 text-[11px] font-semibold ${
                             active
                               ? 'border-emerald-400 bg-emerald-400 text-slate-950'
                               : 'border-slate-700 bg-slate-950 text-emerald-200'
@@ -2210,7 +2303,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setNegotiatingPlayerId(null)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Tutup
                 </button>
@@ -2323,7 +2416,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         setOfferYears(yr);
                         setNegotiationFeedback(null);
                       }}
-                      className={`min-h-[44px] rounded-xl border text-xs font-extrabold transition-colors ${
+                      className={`min-h-[48px] rounded-xl border text-xs font-extrabold transition-colors ${
                         offerYears === yr
                           ? 'border-emerald-400 bg-emerald-500 text-slate-950'
                           : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
@@ -2421,7 +2514,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setNegotiatingPlayerId(null)}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Batal
                 </button>
@@ -2443,7 +2536,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                       setNegotiatingPlayerId(null);
                     }
                   }}
-                  className="min-h-[44px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  className="min-h-[48px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   Ajukan Tawaran
                 </button>
@@ -2488,7 +2581,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setWaiveModalPlayerId(null)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Tutup
                 </button>
@@ -2503,7 +2596,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setWaiveUseStretch(false)}
-                      className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
+                      className={`min-h-[48px] rounded-xl border p-3 text-left transition-colors ${
                         !waiveUseStretch
                           ? 'border-rose-400 bg-rose-500/15 text-white'
                           : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:bg-slate-800/70'
@@ -2519,7 +2612,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                       type="button"
                       disabled={!preview.canStretch}
                       onClick={() => setWaiveUseStretch(true)}
-                      className={`min-h-[44px] rounded-xl border p-3 text-left transition-colors ${
+                      className={`min-h-[48px] rounded-xl border p-3 text-left transition-colors ${
                         waiveUseStretch && preview.canStretch
                           ? 'border-amber-400 bg-amber-500/15 text-white'
                           : 'border-slate-800 bg-slate-950/75 text-slate-300 hover:bg-slate-800/70 disabled:cursor-not-allowed disabled:opacity-50'
@@ -2586,7 +2679,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setWaiveModalPlayerId(null)}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Batal
                 </button>
@@ -2600,7 +2693,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                     );
                     setWaiveModalPlayerId(null);
                   }}
-                  className="min-h-[44px] rounded-xl bg-rose-500 px-5 text-xs font-extrabold text-white hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500"
+                  className="min-h-[48px] rounded-xl bg-rose-500 px-5 text-xs font-extrabold text-white hover:bg-rose-400 disabled:bg-slate-800 disabled:text-slate-500"
                 >
                   Konfirmasi Putus Kontrak
                 </button>
@@ -2664,7 +2757,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setFaOfferTarget(null)}
-                  className="min-h-[44px] min-w-[44px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] min-w-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Tutup
                 </button>
@@ -2729,7 +2822,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                         setFaOfferYears(yr);
                         setFaOfferFeedback(null);
                       }}
-                      className={`min-h-[44px] rounded-xl border text-xs font-extrabold ${
+                      className={`min-h-[48px] rounded-xl border text-xs font-extrabold ${
                         faOfferYears === yr
                           ? 'border-emerald-400 bg-emerald-500 text-slate-950'
                           : 'border-slate-700 bg-slate-950 text-slate-200 hover:bg-slate-800'
@@ -2744,7 +2837,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               {capReport.totalCapPayroll > CBA_CONSTANTS.SOFT_SALARY_CAP &&
                 capReport.canUseTaxpayerMLE &&
                 cbaState.finances.mleRemaining > 0 && (
-                  <label className="mt-4 flex min-h-[44px] cursor-pointer items-center gap-2.5 rounded-xl border border-sky-500/35 bg-sky-950/25 px-3 py-2 text-xs text-sky-100">
+                  <label className="mt-4 flex min-h-[48px] cursor-pointer items-center gap-2.5 rounded-xl border border-sky-500/35 bg-sky-950/25 px-3 py-2 text-xs text-sky-100">
                     <input
                       type="checkbox"
                       checked={faUseMLE}
@@ -2799,7 +2892,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setFaOfferTarget(null)}
-                  className="min-h-[44px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
+                  className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-4 text-xs font-bold text-slate-200 hover:bg-slate-700"
                 >
                   Batal
                 </button>
@@ -2831,7 +2924,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                       setFaOfferTarget(null);
                     }
                   }}
-                  className="min-h-[44px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  className="min-h-[48px] rounded-xl bg-emerald-500 px-5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   Ajukan Tawaran
                 </button>

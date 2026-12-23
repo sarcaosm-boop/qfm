@@ -42,6 +42,7 @@ import {
 } from './matchDisciplineVarTouchlineEngine';
 import { aggregateUnlimitedEntityTraits } from './organicProgressionAndTraitsEngine';
 import { auditAndVerifyDisplayCopy } from '../data/pressConference25Engine';
+import { resolveGoalAttemptWithVarSync } from './varMomentumAndMedicalFix';
 
 export type PositionCode =
   | 'GK'
@@ -7036,6 +7037,8 @@ function simulateDefaultRemainingSegment(segmentConfig: {
           : undefined;
       const gk = actors.defendingGoalkeeper;
 
+      const preGoalUser = homeScore;
+      const preGoalOpp = awayScore;
       if (isHomeSide) homeScore += 1;
       else awayScore += 1;
 
@@ -7045,18 +7048,21 @@ function simulateDefaultRemainingSegment(segmentConfig: {
         ? ` memanfaatkan umpan ${assister.player.name} (${POSITION_INDONESIAN_LABELS[assister.assignedPosition] ?? 'pemain'})`
         : '';
       const goalPrefix = isSetPiece ? 'GOL BOLA MATI!' : 'GOL!';
-      const goalMomGen = generateLiveCommentaryEvent({
+      const goalVarSync = resolveGoalAttemptWithVarSync({
         minute: min,
-        eventType: isSetPiece ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY',
-        isUserTeamAction: isHomeSide,
-        teamName: homeTeam.clubName,
-        opponentName: awayTeam.clubName,
-        primaryPlayerName: scorer.player.name,
-        secondaryPlayerName: assister?.player.name,
-        scoreText: `${homeScore}-${awayScore}`,
+        isUserTeamGoal: isHomeSide,
+        goalEventType: isSetPiece ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY',
+        userTeamName: homeTeam.clubName,
+        opponentTeamName: awayTeam.clubName,
+        scorerName: scorer.player.name,
+        assisterName: assister?.player.name,
+        currentUserGoals: preGoalUser,
+        currentOpponentGoals: preGoalOpp,
         momentumState: segMomentum,
+        triggerVarCheck: false,
+        varRandomRoll: 1,
       });
-      segMomentum = goalMomGen.nextMomentumState;
+      segMomentum = goalVarSync.finalMomentumState;
 
       events.push({
         id: `seg_goal_${side}_${min}_${scorer.player.id}_${Math.floor(rng() * 1000)}`,
@@ -15173,6 +15179,11 @@ export function buildThreePhaseMatchBroadcast(params: {
       }
     }
 
+    const preEventUserGoals =
+      userSideForMomentum === 'HOME' ? runningHome : runningAway;
+    const preEventOpponentGoals =
+      userSideForMomentum === 'HOME' ? runningAway : runningHome;
+
     if (it.eventType === 'GOAL' && it.scoringTeamId) {
       if (it.scoringTeamId === home.id) {
         runningHome += 1;
@@ -15636,21 +15647,100 @@ export function buildThreePhaseMatchBroadcast(params: {
       }
     }
 
-    const gen = generateLiveCommentaryEvent({
-      minute: it.minute,
-      eventType: cmtEventType,
-      isUserTeamAction: cmtIsUserAction,
-      teamName: momentumTeamName,
-      opponentName: momentumOpponentName,
-      primaryPlayerName: cmtActor,
-      secondaryPlayerName: cmtSecondary,
-      scoreText: `${runningHome}-${runningAway}`,
-      momentumState: liveMomentumState,
-      preferredTemplateIds: cmtPreferred,
-    });
-    liveMomentumState = gen.nextMomentumState;
+    // Sisipkan tinjauan VAR dramatis untuk gol tipis, gol dianulir (offside/foul/handball), & kartu merah serius
+    const shouldCheckGoalVar =
+      it.eventType === 'GOAL' &&
+      !it.isOwnGoal &&
+      it.minute >= 14 &&
+      (it.minute + liveEntries.length) % 7 === 0;
+    const shouldCheckDisallowedGoalVar =
+      !hadVarControversyInMatch &&
+      (it.eventType === 'BIG_CHANCE_MISSED' || it.eventType === 'WOODWORK') &&
+      it.minute >= 18 &&
+      it.minute <= 88 &&
+      (it.minute + liveEntries.length) % 5 === 0;
+    const shouldCheckSeriousFoulVar =
+      it.eventType === 'CARD' && it.isCardType === 'RED';
+
+    let generatedLineText = '';
+    let generatedTemplateId: string | undefined;
+    let generatedIntensity: CommentaryIntensity | undefined;
+    let preBuiltVarCheckTicker: string | null = null;
+    let preBuiltVarVerdictTicker: string | null = null;
+    let preBuiltVarHeadline: string | null = null;
+
+    if (it.eventType === 'GOAL') {
+      const varGoalRes = resolveGoalAttemptWithVarSync({
+        minute: it.minute,
+        isUserTeamGoal: cmtIsUserAction,
+        goalEventType: isSetPieceCue ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY',
+        userTeamName: momentumTeamName,
+        opponentTeamName: momentumOpponentName,
+        scorerName: cmtActor,
+        assisterName: cmtSecondary,
+        currentUserGoals: preEventUserGoals,
+        currentOpponentGoals: preEventOpponentGoals,
+        momentumState: liveMomentumState,
+        triggerVarCheck: shouldCheckGoalVar,
+        varRandomRoll: shouldCheckGoalVar ? 0.85 : 1,
+      });
+      liveMomentumState = varGoalRes.finalMomentumState;
+      generatedLineText = varGoalRes.tickerLines[0] ?? '';
+      if (shouldCheckGoalVar && varGoalRes.hadVarCheck) {
+        hadVarControversyInMatch = true;
+        preBuiltVarCheckTicker = varGoalRes.tickerLines[1] ?? '';
+        preBuiltVarVerdictTicker = varGoalRes.tickerLines[2] ?? '';
+        preBuiltVarHeadline = 'VAR: Gol Sah & Disahkan Wasit';
+      }
+    } else if (shouldCheckDisallowedGoalVar) {
+      hadVarControversyInMatch = true;
+      const disallowedRoll =
+        ((it.minute * 17 + liveEntries.length * 13) % 68) / 100;
+      const varDisallowedRes = resolveGoalAttemptWithVarSync({
+        minute: it.minute,
+        isUserTeamGoal: cmtIsUserAction,
+        goalEventType: isSetPieceCue ? 'GOAL_SET_PIECE' : 'GOAL_OPEN_PLAY',
+        userTeamName: momentumTeamName,
+        opponentTeamName: momentumOpponentName,
+        scorerName: cmtActor,
+        assisterName: cmtSecondary,
+        currentUserGoals: preEventUserGoals,
+        currentOpponentGoals: preEventOpponentGoals,
+        momentumState: liveMomentumState,
+        triggerVarCheck: true,
+        varRandomRoll: disallowedRoll,
+      });
+      liveMomentumState = varDisallowedRes.finalMomentumState;
+      generatedLineText = varDisallowedRes.tickerLines[0] ?? '';
+      preBuiltVarCheckTicker = varDisallowedRes.tickerLines[1] ?? '';
+      preBuiltVarVerdictTicker = varDisallowedRes.tickerLines[2] ?? '';
+      preBuiltVarHeadline =
+        disallowedRoll < 0.34
+          ? 'VAR: Gol Dianulir karena Offside'
+          : disallowedRoll < 0.56
+            ? 'VAR: Gol Dianulir karena Pelanggaran'
+            : 'VAR: Gol Dianulir karena Handball';
+    } else {
+      const gen = generateLiveCommentaryEvent({
+        minute: it.minute,
+        eventType: cmtEventType,
+        isUserTeamAction: cmtIsUserAction,
+        teamName: momentumTeamName,
+        opponentName: momentumOpponentName,
+        primaryPlayerName: cmtActor,
+        secondaryPlayerName: cmtSecondary,
+        scoreText: `${runningHome}-${runningAway}`,
+        momentumState: liveMomentumState,
+        preferredTemplateIds: cmtPreferred,
+      });
+      liveMomentumState = gen.nextMomentumState;
+      generatedLineText = gen.line.text;
+      generatedTemplateId = gen.line.templateId;
+      generatedIntensity = gen.line.intensity;
+    }
+
     const finalVoiceCueEn = auditAndVerifyDisplayCopy({
-      text: sanitizeAndVerifyDisplayText(gen.line.text || voiceCueEn || ''),
+      text: sanitizeAndVerifyDisplayText(generatedLineText || voiceCueEn || ''),
       userGoals: runningHome,
       opponentGoals: runningAway,
     });
@@ -15716,53 +15806,7 @@ export function buildThreePhaseMatchBroadcast(params: {
       disciplineTickerOverrideEn = cardEval.tickerText;
     }
 
-    // Sisipkan tinjauan VAR dramatis untuk gol tipis, gol dianulir (offside/foul/handball), & kartu merah serius
-    const shouldCheckGoalVar =
-      it.eventType === 'GOAL' &&
-      !it.isOwnGoal &&
-      it.minute >= 14 &&
-      (it.minute + liveEntries.length) % 7 === 0;
-    const shouldCheckDisallowedGoalVar =
-      !hadVarControversyInMatch &&
-      (it.eventType === 'BIG_CHANCE_MISSED' || it.eventType === 'WOODWORK') &&
-      it.minute >= 18 &&
-      it.minute <= 88 &&
-      (it.minute + liveEntries.length) % 5 === 0;
-    const shouldCheckSeriousFoulVar =
-      it.eventType === 'CARD' && it.isCardType === 'RED';
-
-    if (
-      shouldCheckGoalVar ||
-      shouldCheckDisallowedGoalVar ||
-      shouldCheckSeriousFoulVar
-    ) {
-      hadVarControversyInMatch = true;
-      const varRoll = shouldCheckGoalVar
-        ? 0.85 // Gol terkonfirmasi onside agar skor akhir tetap 100% sinkron
-        : shouldCheckDisallowedGoalVar
-          ? ((it.minute * 17 + liveEntries.length * 13) % 68) / 100 // < 0.70 => gol dianulir (offside / foul / handball)
-          : 0.5;
-      const varRes = evaluateVarReviewIncident({
-        minute: it.minute,
-        incidentContext:
-          shouldCheckGoalVar || shouldCheckDisallowedGoalVar
-            ? 'BORDERLINE_GOAL'
-            : 'SERIOUS_FOUL_CHECK',
-        attackingTeamName:
-          resolvedTeamSide === 'AWAY' ? away.name : home.name,
-        scorerOrPlayerName: cmtActor,
-        currentScoreText: `${runningHome}-${runningAway}`,
-        randomRoll: varRoll,
-      });
-      const varHeadline = varRes.redCardIssued
-        ? 'VAR: Kartu Ditingkatkan Menjadi Merah'
-        : varRes.outcome === 'GOAL_DISALLOWED_OFFSIDE'
-          ? 'VAR: Gol Dianulir karena Offside'
-          : varRes.outcome === 'GOAL_DISALLOWED_FOUL'
-            ? 'VAR: Gol Dianulir karena Pelanggaran'
-            : varRes.outcome === 'GOAL_DISALLOWED_HANDBALL'
-              ? 'VAR: Gol Dianulir karena Handball'
-              : 'VAR: Gol Sah & Disahkan Wasit';
+    if (preBuiltVarCheckTicker && preBuiltVarVerdictTicker && preBuiltVarHeadline) {
       liveEntries.push({
         id: `var_check_${it.minute}_${liveEntries.length}`,
         minute: it.minute,
@@ -15770,9 +15814,75 @@ export function buildThreePhaseMatchBroadcast(params: {
         eventType: 'TACTICAL_NOTE',
         badge: 'TINJAUAN VAR',
         headline: auditAndVerifyDisplayCopy({
-          text: shouldCheckSeriousFoulVar
-            ? 'VAR Meninjau Pelanggaran Keras'
-            : `VAR Memeriksa Gol ${cmtActor}`,
+          text: `VAR Memeriksa Gol ${cmtActor}`,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        commentary: auditAndVerifyDisplayCopy({
+          text: preBuiltVarCheckTicker,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        runningHomeGoals: runningHome,
+        runningAwayGoals: runningAway,
+        isHighlight: true,
+        isVarEvent: true,
+        teamSide: resolvedTeamSide,
+        expressiveCommentaryEn: auditAndVerifyDisplayCopy({
+          text: preBuiltVarCheckTicker,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+      });
+      liveEntries.push({
+        id: `var_verdict_${it.minute}_${liveEntries.length}`,
+        minute: it.minute,
+        periodLabel: getPeriodLabel(it.minute),
+        eventType: 'TACTICAL_NOTE',
+        badge: 'KEPUTUSAN VAR',
+        headline: auditAndVerifyDisplayCopy({
+          text: preBuiltVarHeadline,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        commentary: auditAndVerifyDisplayCopy({
+          text: preBuiltVarVerdictTicker,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+        runningHomeGoals: runningHome,
+        runningAwayGoals: runningAway,
+        isHighlight: true,
+        isVarEvent: true,
+        teamSide: resolvedTeamSide,
+        expressiveCommentaryEn: auditAndVerifyDisplayCopy({
+          text: preBuiltVarVerdictTicker,
+          userGoals: runningHome,
+          opponentGoals: runningAway,
+        }),
+      });
+    } else if (shouldCheckSeriousFoulVar) {
+      hadVarControversyInMatch = true;
+      const varRes = evaluateVarReviewIncident({
+        minute: it.minute,
+        incidentContext: 'SERIOUS_FOUL_CHECK',
+        attackingTeamName:
+          resolvedTeamSide === 'AWAY' ? away.name : home.name,
+        scorerOrPlayerName: cmtActor,
+        currentScoreText: `${runningHome}-${runningAway}`,
+        randomRoll: 0.5,
+      });
+      const varHeadline = varRes.redCardIssued
+        ? 'VAR: Kartu Ditingkatkan Menjadi Merah'
+        : 'VAR: Pelanggaran Keras Terkonfirmasi';
+      liveEntries.push({
+        id: `var_check_${it.minute}_${liveEntries.length}`,
+        minute: it.minute,
+        periodLabel: getPeriodLabel(it.minute),
+        eventType: 'TACTICAL_NOTE',
+        badge: 'TINJAUAN VAR',
+        headline: auditAndVerifyDisplayCopy({
+          text: 'VAR Meninjau Pelanggaran Keras',
           userGoals: runningHome,
           opponentGoals: runningAway,
         }),
@@ -15833,7 +15943,7 @@ export function buildThreePhaseMatchBroadcast(params: {
     });
     const expressiveLine = auditAndVerifyDisplayCopy({
       text: sanitizeAndVerifyDisplayText(
-        disciplineTickerOverrideEn || gen.line.text || ''
+        disciplineTickerOverrideEn || generatedLineText || ''
       ),
       userGoals: runningHome,
       opponentGoals: runningAway,
@@ -15856,8 +15966,8 @@ export function buildThreePhaseMatchBroadcast(params: {
       ...(finalVoiceCueEn ? { voiceCueEn: finalVoiceCueEn } : {}),
       ...(voiceEmotion ? { voiceEmotion } : {}),
       expressiveCommentaryEn: expressiveLine,
-      commentaryTemplateId: gen.line.templateId,
-      commentaryIntensity: gen.line.intensity,
+      ...(generatedTemplateId ? { commentaryTemplateId: generatedTemplateId } : {}),
+      ...(generatedIntensity ? { commentaryIntensity: generatedIntensity } : {}),
       liveMomentumSnapshot: {
         userMomentum: liveMomentumState.userMomentum,
         stadiumEnergy: liveMomentumState.stadiumEnergy,

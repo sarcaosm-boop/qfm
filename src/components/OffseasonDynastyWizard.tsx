@@ -343,7 +343,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             <button
               type="button"
               onClick={onAdvanceToAging}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Perkembangan Skuad</span>
               <ChevronRight className="h-4 w-4" />
@@ -492,7 +492,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             <button
               type="button"
               onClick={onAdvanceToOptions}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Opsi Klub &amp; Kontrak Habis</span>
               <ChevronRight className="h-4 w-4" />
@@ -544,14 +544,14 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         <button
                           type="button"
                           onClick={() => onExerciseTeamOption(p.id)}
-                          className="min-h-[44px] flex-1 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 sm:flex-none"
+                          className="min-h-[48px] flex-1 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 sm:flex-none"
                         >
                           Aktifkan Opsi (+22% Gaji: {formatEuro(newSalary)})
                         </button>
                         <button
                           type="button"
                           onClick={() => onDeclineTeamOption(p.id)}
-                          className="min-h-[44px] flex-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-bold text-rose-200 hover:bg-rose-500/20 sm:flex-none"
+                          className="min-h-[48px] flex-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-bold text-rose-200 hover:bg-rose-500/20 sm:flex-none"
                         >
                           Tolak Opsi
                         </button>
@@ -592,7 +592,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             <button
               type="button"
               onClick={onAdvanceToDraft}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Malam Rookie Draft</span>
               <ChevronRight className="h-4 w-4" />
@@ -622,7 +622,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                 <button
                   type="button"
                   onClick={onSimDraftUntilUserPick}
-                  className="min-h-[44px] rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300"
+                  className="min-h-[48px] rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300"
                 >
                   Simulasikan Hingga Giliran Saya
                 </button>
@@ -760,7 +760,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         type="button"
                         disabled={!isUserOnTheClock || !canUserDraftMore}
                         onClick={() => onDraftProspect(prospect)}
-                        className={`min-h-[44px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
+                        className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
                           isUserOnTheClock && canUserDraftMore
                             ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                             : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'
@@ -778,7 +778,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             <button
               type="button"
               onClick={onAdvanceToFreeAgency}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Hak Loyalitas &amp; Bursa Pemain</span>
               <ChevronRight className="h-4 w-4" />
@@ -833,7 +833,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                           type="button"
                           onClick={() => onResignBirdPlayer(p.id, askSalary)}
                           disabled={!canUserDraftMore}
-                          className={`min-h-[44px] flex-1 rounded-xl px-3.5 text-xs font-extrabold sm:flex-none ${
+                          className={`min-h-[48px] flex-1 rounded-xl px-3.5 text-xs font-extrabold sm:flex-none ${
                             canUserDraftMore
                               ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                               : 'cursor-not-allowed bg-slate-800 text-slate-500'
@@ -844,7 +844,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                         <button
                           type="button"
                           onClick={() => onReleaseBirdPlayer(p.id)}
-                          className="min-h-[44px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-bold text-slate-300 hover:bg-slate-800 sm:flex-none"
+                          className="min-h-[48px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-bold text-slate-300 hover:bg-slate-800 sm:flex-none"
                         >
                           Lepas ke Pasar
                         </button>
@@ -868,7 +868,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                     key={wave}
                     type="button"
                     onClick={() => setSelectedWave(wave)}
-                    className={`min-h-[44px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold transition-colors ${
                       selectedWave === wave
                         ? 'border-amber-400 bg-amber-500/20 text-amber-200'
                         : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
@@ -906,7 +906,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                       type="button"
                       disabled={!canUserDraftMore}
                       onClick={() => onSignFreeAgent(fa)}
-                      className={`min-h-[44px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
+                      className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
                         canUserDraftMore
                           ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                           : 'cursor-not-allowed bg-slate-800 text-slate-500'
@@ -924,7 +924,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             <button
               type="button"
               onClick={onAdvanceToAudit}
-              className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
+              className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
               <span>Lanjut ke Audit Pra-Musim</span>
               <ChevronRight className="h-4 w-4" />
@@ -1011,7 +1011,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                   <button
                     type="button"
                     onClick={onQuickSignVeteranMinimum}
-                    className="inline-flex min-h-[44px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300 sm:w-auto"
+                    className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 hover:bg-amber-300 sm:w-auto"
                   >
                     <UserPlus className="h-4 w-4" />
                     <span>Rekrut Minimum Liga (€0,65M)</span>

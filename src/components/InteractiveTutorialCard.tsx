@@ -67,7 +67,7 @@ export const InteractiveTutorialCard: React.FC<InteractiveTutorialCardProps> = (
             type="button"
             onClick={onDismiss}
             aria-label="Lewati Tutorial"
-            className="inline-flex min-h-[36px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white"
+            className="inline-flex min-h-[48px] min-w-[36px] shrink-0 items-center justify-center rounded-lg border border-slate-700 bg-slate-900 text-slate-300 hover:border-slate-500 hover:text-white"
           >
             <X className="h-4 w-4" />
           </button>
@@ -85,7 +85,7 @@ export const InteractiveTutorialCard: React.FC<InteractiveTutorialCardProps> = (
           <button
             type="button"
             onClick={onDismiss}
-            className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-2.5 text-[11px] font-bold text-slate-300 hover:border-slate-500 hover:text-white"
+            className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-slate-700 bg-slate-900 px-2.5 text-[11px] font-bold text-slate-300 hover:border-slate-500 hover:text-white"
           >
             Lewati
           </button>
@@ -95,7 +95,7 @@ export const InteractiveTutorialCard: React.FC<InteractiveTutorialCardProps> = (
               <button
                 type="button"
                 onClick={onPrev}
-                className="inline-flex min-h-[44px] items-center justify-center gap-1 rounded-xl border border-slate-600 bg-slate-800 px-3 text-[11px] font-bold text-slate-100 hover:border-slate-500"
+                className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-slate-600 bg-slate-800 px-3 text-[11px] font-bold text-slate-100 hover:border-slate-500"
               >
                 <ArrowLeft className="h-3.5 w-3.5" />
                 <span>Sebelumnya</span>
@@ -105,7 +105,7 @@ export const InteractiveTutorialCard: React.FC<InteractiveTutorialCardProps> = (
             <button
               type="button"
               onClick={onNext}
-              className="inline-flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
+              className="inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-[11px] font-extrabold text-slate-950 hover:bg-emerald-400"
             >
               {isLast ? (
                 <>

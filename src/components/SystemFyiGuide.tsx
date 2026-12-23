@@ -257,7 +257,7 @@ export const SystemFyiCard: React.FC<SystemFyiCardProps> = ({
             onClick={() =>
               setTipCursor((c) => (c + 1) % Math.max(1, filteredTips.length))
             }
-            className="inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300"
+            className="inline-flex min-h-[48px] shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs font-semibold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-300"
           >
             <span>Tips Berikutnya</span>
             <ChevronRight className="h-3.5 w-3.5" />
@@ -265,7 +265,7 @@ export const SystemFyiCard: React.FC<SystemFyiCardProps> = ({
           <button
             type="button"
             onClick={onOpenAllTipsModal}
-            className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/25"
+            className="inline-flex min-h-[48px] shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg border border-amber-500/40 bg-amber-500/15 px-3 text-xs font-bold text-amber-300 transition-colors hover:bg-amber-500/25"
           >
             <BookOpen className="h-3.5 w-3.5" />
             <span>Lihat Semua {MANAGER_AUTO_TIPS_100.length} Tips</span>
@@ -282,7 +282,7 @@ export const SystemFyiCard: React.FC<SystemFyiCardProps> = ({
               key={cat.id}
               type="button"
               onClick={() => handleChangeCategory(cat.id)}
-              className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
+              className={`min-h-[48px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1 text-[11px] font-semibold transition-colors ${
                 active
                   ? 'border-amber-400 bg-amber-400 text-slate-950'
                   : 'border-slate-800 bg-slate-950/70 text-slate-400 hover:border-slate-600 hover:text-slate-200'
@@ -386,7 +386,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label="Tutup Panduan Auto-Tips"
-            className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+            className="inline-flex h-12 w-12 shrink-0 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
           >
             <X className="h-5 w-5" />
           </button>
@@ -396,7 +396,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
           <button
             type="button"
             onClick={() => setModalTab('GUIDE')}
-            className={`min-h-[44px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
+            className={`min-h-[48px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
               modalTab === 'GUIDE'
                 ? 'bg-emerald-500 text-slate-950'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -407,7 +407,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
           <button
             type="button"
             onClick={() => setModalTab('TIPS')}
-            className={`min-h-[44px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
+            className={`min-h-[48px] rounded-xl px-2 text-xs font-extrabold transition-colors ${
               modalTab === 'TIPS'
                 ? 'bg-amber-400 text-slate-950'
                 : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -436,7 +436,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
                     onClose();
                     onStartInteractiveTutorial();
                   }}
-                  className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                  className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                 >
                   <Compass className="h-4 w-4" />
                   <span>Mulai Tutorial Interaktif</span>
@@ -469,7 +469,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 placeholder="Cari auto-tips (mis. offside, super-sub, kapten, derbi, bola mati, 60%)..."
-                className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
+                className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-950 pl-9 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-amber-400 focus:outline-none"
               />
             </div>
 
@@ -486,7 +486,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
                     key={`modal-${cat.id}`}
                     type="button"
                     onClick={() => setCategoryFilter(cat.id)}
-                    className={`shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
+                    className={`min-h-[48px] shrink-0 whitespace-nowrap rounded-lg border px-2.5 py-1.5 text-[11px] font-semibold transition-colors ${
                       active
                         ? 'border-amber-400 bg-amber-400 text-slate-950'
                         : 'border-slate-700 bg-slate-950 text-slate-300 hover:border-slate-500'
@@ -539,7 +539,7 @@ export const SystemFyiModal: React.FC<SystemFyiModalProps> = ({
         <button
           type="button"
           onClick={onClose}
-          className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+          className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
         >
           Tutup Panduan
         </button>

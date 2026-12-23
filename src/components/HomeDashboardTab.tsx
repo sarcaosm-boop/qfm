@@ -166,7 +166,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
               key={tab.id}
               type="button"
               onClick={() => setHomeSubTab(tab.id)}
-              className={`relative min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+              className={`relative min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                 active
                   ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                   : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -249,7 +249,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                   <button
                     type="button"
                     onClick={() => setIsCampPickerOpen((v) => !v)}
-                    className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 text-[11px] font-extrabold text-amber-200 hover:bg-amber-400/25"
+                    className="inline-flex min-h-[48px] items-center justify-center rounded-xl border border-amber-400/50 bg-amber-400/15 px-3 text-[11px] font-extrabold text-amber-200 hover:bg-amber-400/25"
                   >
                     {isCampPickerOpen ? 'Tutup' : 'Pilih Camp'}
                   </button>
@@ -271,7 +271,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                             key={camp.id}
                             type="button"
                             onClick={() => setSelectedCampId(camp.id)}
-                            className={`min-h-[44px] w-full rounded-xl border p-2.5 text-left transition-colors ${
+                            className={`min-h-[48px] w-full rounded-xl border p-2.5 text-left transition-colors ${
                               active
                                 ? 'border-emerald-400 bg-emerald-500/15'
                                 : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
@@ -305,7 +305,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                               type="button"
                               disabled={disabled}
                               onClick={() => setCampDuration(wk)}
-                              className={`min-h-[44px] rounded-xl border text-xs font-extrabold ${
+                              className={`min-h-[48px] rounded-xl border text-xs font-extrabold ${
                                 disabled
                                   ? 'cursor-not-allowed border-slate-800 bg-slate-950 text-slate-600'
                                   : active
@@ -331,7 +331,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                         );
                         setIsCampPickerOpen(false);
                       }}
-                      className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                      className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
                     >
                       {selectedCampId === 'NONE'
                         ? 'Konfirmasi Tanpa Camp'
@@ -517,7 +517,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                     <button
                       type="button"
                       onClick={onDismissConditionalOutcome}
-                      className="min-h-[32px] rounded-lg border border-emerald-500/35 bg-slate-900/80 px-2.5 text-[10px] font-bold text-emerald-200 hover:bg-slate-800"
+                      className="min-h-[48px] rounded-lg border border-emerald-500/35 bg-slate-900/80 px-2.5 text-[10px] font-bold text-emerald-200 hover:bg-slate-800"
                     >
                       Tutup
                     </button>
@@ -573,7 +573,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 <button
                   type="button"
                   onClick={onOpenBeginnerGuide}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-600 bg-slate-800 px-4 text-xs font-bold text-slate-100 transition-all hover:border-amber-400/60 hover:text-amber-200 active:scale-95"
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-slate-600 bg-slate-800 px-4 text-xs font-bold text-slate-100 transition-all hover:border-amber-400/60 hover:text-amber-200 active:scale-95"
                 >
                   <BookOpen className="h-4 w-4 text-amber-300" />
                   <span>Panduan Pemula</span>
@@ -583,7 +583,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 <button
                   type="button"
                   onClick={onStartInteractiveTutorial}
-                  className="flex min-h-[44px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/45 bg-emerald-950/35 px-4 text-xs font-bold text-emerald-200 transition-all hover:border-emerald-400 hover:bg-emerald-950/55 active:scale-95"
+                  className="flex min-h-[48px] w-full items-center justify-center gap-2 rounded-2xl border border-emerald-500/45 bg-emerald-950/35 px-4 text-xs font-bold text-emerald-200 transition-all hover:border-emerald-400 hover:bg-emerald-950/55 active:scale-95"
                 >
                   <Compass className="h-4 w-4 text-emerald-300" />
                   <span>Ulangi Tutorial Interaktif</span>
@@ -840,7 +840,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setShowAllMediaNews((v) => !v)}
-                  className="min-h-[44px] w-full rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:border-amber-400/50 hover:text-amber-200"
+                  className="min-h-[48px] w-full rounded-xl border border-slate-700 bg-slate-900 px-4 text-xs font-bold text-slate-200 hover:border-amber-400/50 hover:text-amber-200"
                 >
                   {showAllMediaNews
                     ? 'Tampilkan 10 Berita Terbaru'

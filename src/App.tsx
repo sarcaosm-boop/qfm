@@ -6,6 +6,8 @@ import {
   AlertCircle,
   AlertTriangle,
   Briefcase,
+  ChevronDown,
+  ChevronUp,
   Compass,
   Flame,
   Home,
@@ -54,10 +56,22 @@ import {
   type CleanUiConditionalEvent,
   type CleanUiNewsItem,
 } from './engine/quantumPitchGrandIntegration';
+import { calculateAdjustedPlayerValuation } from './engine/balancingAndAntiExploitEngine';
 import {
-  applyPressConferenceAnswerSilently,
-  type ActivePressConferenceQuestion,
-} from './data/pressConference25Engine';
+  clearMatchSessionLockAfterCompletion,
+  generateUniqueCareerSeed,
+  lockMatchSessionBeforeKickoff,
+  readActiveLockedMatchSession,
+  updateMatchSessionCheckpoint,
+  type MatchSessionLockRecord,
+} from './engine/careerSeedAndMatchLockEngine';
+import type { LiveMatchMomentumState } from './data/matchCommentary100Engine';
+import { createInitialInMatchDisciplineState } from './engine/matchDisciplineVarTouchlineEngine';
+import type { ActivePressConferenceQuestion } from './data/pressConference25Engine';
+import {
+  executeNewSeasonTransitionReset,
+  resolvePressConferenceWithTargetAndRivalry,
+} from './engine/seasonResetReservesAndLegacyBridge';
 import { MANAGER_AUTO_TIPS_100 } from './data/autoTips100';
 import {
   ClubState,
@@ -404,6 +418,42 @@ function mapCleanConditionalEventToResolved(
   };
 }
 
+function mapResolvedEventToCleanUi(
+  resolved: ResolvedTriggeredEvent,
+  idx = 0
+): CleanUiConditionalEvent {
+  return {
+    id: `${resolved.eventId}_${idx}`,
+    eventId: resolved.eventId,
+    kind: resolved.kind === 'CHOICE' ? 'MANAGER_CHOICE' : 'AUTO_INFO',
+    category: resolved.category,
+    title: resolved.title,
+    renderedDescription: resolved.renderedDescription,
+    options: resolved.options?.map((o) => ({ id: o.id, label: o.label })),
+    targetPlayerId: resolved.targetPlayerId,
+  };
+}
+
+function extractMinutesPlayedMap(
+  res?: MatchSimulationResult
+): Record<string, number> {
+  const map: Record<string, number> = {
+    ...(res?.playerMinutesPlayed ?? {}),
+  };
+  for (const line of [
+    ...(res?.homePlayerStats ?? []),
+    ...(res?.awayPlayerStats ?? []),
+  ]) {
+    if (line.playerId && typeof line.minutesPlayed === 'number') {
+      map[line.playerId] = Math.max(
+        map[line.playerId] ?? 0,
+        line.minutesPlayed
+      );
+    }
+  }
+  return map;
+}
+
 function mapCleanNewsToPublishedItem(
   clean: CleanUiNewsItem
 ): PublishedMediaNewsItem {
@@ -422,17 +472,22 @@ function mapCleanNewsToPublishedItem(
   };
 }
 
-function classifyDynamicRivalryHeat(heat: number): {
-  tier: DynamicRivalryRecord['tier'];
-  tierLabel: string;
-} {
-  if (heat >= 70) {
-    return { tier: 'FIERCE_DERBY', tierLabel: 'Rivalitas Sengit' };
+const LOCKED_BROADCAST_BUNDLE_KEY = 'qp_active_broadcast_bundle_v1';
+
+function resolveCareerIdForState(
+  s: Pick<GameState, 'careerId' | 'careerSeed'>,
+  clubId = 'default'
+): string {
+  if (typeof s.careerId === 'string' && s.careerId.trim().length > 0) {
+    return s.careerId;
   }
-  if (heat >= 35) {
-    return { tier: 'HEATED', tierLabel: 'Persaingan Panas' };
-  }
-  return { tier: 'SPARK', tierLabel: 'Gesekan Awal' };
+  const seed =
+    typeof s.careerSeed === 'number' &&
+    Number.isFinite(s.careerSeed) &&
+    s.careerSeed > 0
+      ? Math.floor(s.careerSeed)
+      : generateUniqueCareerSeed(clubId);
+  return `career_${clubId}_${seed}`;
 }
 
 function runGrandUnifiedCycleInApp(params: {
@@ -445,6 +500,7 @@ function runGrandUnifiedCycleInApp(params: {
   userGoals?: number;
   opponentGoals?: number;
   isHomeMatchWeek?: boolean;
+  minutesPlayedByPlayerId?: Record<string, number>;
   matchDisciplineState?: InMatchDisciplineAndMedicalState;
   preMatchPlayers?: Record<string, Player>;
   hadVarControversyInMatch?: boolean;
@@ -468,6 +524,7 @@ function runGrandUnifiedCycleInApp(params: {
     userGoals,
     opponentGoals,
     isHomeMatchWeek,
+    minutesPlayedByPlayerId,
     matchDisciplineState,
     preMatchPlayers,
     hadVarControversyInMatch = false,
@@ -608,6 +665,7 @@ function runGrandUnifiedCycleInApp(params: {
     userGoals,
     opponentGoals,
     isHomeMatchWeek: resolvedHomeWeek,
+    minutesPlayedByPlayerId,
     leagueRank,
     opponentLeagueRank,
     calendarWeek: activeCalendar.currentWeekOfYear,
@@ -623,6 +681,7 @@ function runGrandUnifiedCycleInApp(params: {
       prevEventState?.lastTriggeredWeekByEventId ?? {},
     publishedNewsTemplateIds: gameState.publishedMediaTemplateIds ?? [],
     usedPressQuestionIds: gameState.usedPressQuestionIds ?? [],
+    careerSeed: gameState.careerSeed,
   });
 
   const synced = applyClubEntityChangesToGameState({
@@ -770,6 +829,9 @@ function runGrandUnifiedCycleInApp(params: {
   return {
     nextState: {
       ...gameState,
+      careerSeed: cycle.careerSeed,
+      careerId:
+        gameState.careerId ?? `career_${gamerClubId}_${cycle.careerSeed}`,
       clubs: synced.nextClubs,
       coaches: nextCoaches,
       players: nextPlayers,
@@ -806,10 +868,13 @@ function evaluateAndApplyWeeklyConditionalEvents(params: {
 
 function createInitialState(): GameState {
   const db = createInitialGameDatabase();
+  const initialCareerSeed = generateUniqueCareerSeed('new_career');
   return {
     screen: 'SETUP',
     season: 1,
     currentWeek: 1,
+    careerSeed: initialCareerSeed,
+    careerId: `career_init_${initialCareerSeed}`,
     clubs: db.clubs,
     players: db.players,
     coaches: db.coaches,
@@ -972,6 +1037,11 @@ export function App() {
   >('CONTRACTS');
   const [lastFinancialLedger, setLastFinancialLedger] =
     useState<WeeklyFinancialLedger | null>(null);
+  const [officeDisputeOpen, setOfficeDisputeOpen] = useState<boolean>(true);
+  const [officeRivalryOpen, setOfficeRivalryOpen] = useState<boolean>(false);
+  const [officeCashflowOpen, setOfficeCashflowOpen] = useState<boolean>(false);
+  const [standingsRivalryOpen, setStandingsRivalryOpen] =
+    useState<boolean>(false);
   const [officeContractSubTab, setOfficeContractSubTab] = useState<
     'MAIN' | 'RESERVE'
   >('MAIN');
@@ -989,6 +1059,10 @@ export function App() {
   const [showAiTransferSummary, setShowAiTransferSummary] = useState(false);
   const [activeMatchdayBroadcast, setActiveMatchdayBroadcast] =
     useState<ActiveMatchdayBroadcast | null>(null);
+  const [lockedMatchSession, setLockedMatchSession] =
+    useState<MatchSessionLockRecord | null>(null);
+  const activeLockedRecordRef = useRef<MatchSessionLockRecord | null>(null);
+  const lockedMatchCheckedOnBootRef = useRef<boolean>(false);
   const [saveSummaries, setSaveSummaries] = useState(() =>
     readAllSaveSlotSummariesCached()
   );
@@ -1807,6 +1881,58 @@ export function App() {
     };
   }, []);
 
+  // Pulihkan sesi laga terkunci setelah IndexedDB siap (EXP-01 Anti Save-Scumming)
+  const tryRestoreLockedMatchSessionAsync = async (
+    targetState: GameState
+  ): Promise<void> => {
+    const targetGamerClub = Object.values(targetState.clubs).find(
+      (c) => c.isGamer
+    );
+    if (!targetGamerClub || targetState.screen !== 'DASHBOARD') {
+      return;
+    }
+    const resolvedCareerId = resolveCareerIdForState(
+      targetState,
+      targetGamerClub.id
+    );
+    const locked = readActiveLockedMatchSession(resolvedCareerId);
+    if (!locked) return;
+
+    const bundle = await offlineSaveStorage.loadAsync<ActiveMatchdayBroadcast | null>(
+      LOCKED_BROADCAST_BUNDLE_KEY,
+      null
+    );
+    const committedKeys =
+      targetState.committedMatchweekKeys ??
+      targetState.leagueHistory.committedMatchweekKeys ??
+      [];
+    if (
+      !bundle ||
+      bundle.gamerClubId !== targetGamerClub.id ||
+      locked.userClubId !== targetGamerClub.id ||
+      committedKeys.includes(
+        getMatchweekCommitKey(bundle.season, bundle.matchweek)
+      )
+    ) {
+      clearMatchSessionLockAfterCompletion();
+      offlineSaveStorage.remove(LOCKED_BROADCAST_BUNDLE_KEY);
+      activeLockedRecordRef.current = null;
+      setLockedMatchSession(null);
+      return;
+    }
+
+    activeLockedRecordRef.current = locked;
+    setLockedMatchSession(locked);
+    setActiveMatchdayBroadcast(bundle);
+    setLifecyclePhase('JALANNYA_PERTANDINGAN');
+  };
+
+  useEffect(() => {
+    if (!idbReady || lockedMatchCheckedOnBootRef.current) return;
+    lockedMatchCheckedOnBootRef.current = true;
+    void tryRestoreLockedMatchSessionAsync(state);
+  }, [idbReady, state]);
+
   // Auto-Save asynchronous ke IndexedDB (menimpa satu slot aktif yang sama tanpa duplikasi)
   useEffect(() => {
     if (!idbReady || state.screen === 'SETUP' || !gamerClub) return;
@@ -1954,8 +2080,12 @@ export function App() {
       },
     };
     lastAutoSavedStateRef.current = hydratedState;
+    setActiveMatchdayBroadcast(null);
+    activeLockedRecordRef.current = null;
+    setLockedMatchSession(null);
     setState(hydratedState);
     await writeSaveSlot(AUTOSAVE_KEY, 0, hydratedState);
+    await tryRestoreLockedMatchSessionAsync(hydratedState);
     setActiveTab('HOME');
     await refreshSaveSummaries();
     notify(
@@ -2075,6 +2205,11 @@ export function App() {
   };
 
   const handleResetGame = async () => {
+    clearMatchSessionLockAfterCompletion();
+    offlineSaveStorage.remove(LOCKED_BROADCAST_BUNDLE_KEY);
+    activeLockedRecordRef.current = null;
+    setLockedMatchSession(null);
+    setActiveMatchdayBroadcast(null);
     await deleteSaveSlot(AUTOSAVE_KEY);
     await clearCareerSaveOffline();
     await refreshSaveSummaries();
@@ -2215,11 +2350,14 @@ export function App() {
         userClubId: clubId,
       });
 
+      const newCareerSeed = generateUniqueCareerSeed(clubId);
       const nextState: GameState = {
         ...state,
         screen: 'INAUGURAL_DRAFT_ROOM',
         season: 1,
         currentWeek: 1,
+        careerSeed: newCareerSeed,
+        careerId: `career_${clubId}_${newCareerSeed}`,
         clubs: nextClubs,
         players: nextPlayers,
         fixtures: [],
@@ -2320,11 +2458,14 @@ export function App() {
       return nextStore;
     });
 
+    const newCareerSeed = generateUniqueCareerSeed(clubId);
     const baseNextState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: 1,
       currentWeek: 1,
+      careerSeed: newCareerSeed,
+      careerId: `career_${clubId}_${newCareerSeed}`,
       clubs: nextClubs,
       players: nextPlayers,
       fixtures,
@@ -3970,9 +4111,6 @@ export function App() {
         stamina: dp.stamina,
         baseOvr: dp.overall,
         overall: dp.overall,
-        injuredMatchesRemaining: dp.injuryMatchesRemaining,
-        injuryWeeks: dp.injuryMatchesRemaining,
-        injuryMatchesRemaining: dp.injuryMatchesRemaining,
       };
     }
 
@@ -4885,6 +5023,7 @@ export function App() {
               : gamerRes.homeGoals
             : undefined,
           isHomeMatchWeek: isHomeGamer,
+          minutesPlayedByPlayerId: extractMinutesPlayedMap(gamerRes),
           matchDisciplineState: bundle.gamerResult?.matchDisciplineState,
           preMatchPlayers: bundle.preMatchPlayers,
           hadVarControversyInMatch: Boolean(
@@ -5296,6 +5435,7 @@ export function App() {
             : gamerRes.homeGoals
           : undefined,
         isHomeMatchWeek: isHomeGamer,
+        minutesPlayedByPlayerId: extractMinutesPlayedMap(gamerRes),
         matchDisciplineState: gamerRes?.matchDisciplineState,
         preMatchPlayers: bundle.preMatchPlayers,
         hadVarControversyInMatch: Boolean(gamerRes?.hadVarControversyInMatch),
@@ -5478,11 +5618,36 @@ export function App() {
       atmosphere: ensureClubAtmosphereState(clubAtmosphere),
     };
 
-    const { updatedClub, rivalryHeatDelta } =
-      applyPressConferenceAnswerSilently({
+    const gamerRes = activeMatchdayBroadcast?.gamerResult;
+    const lastOpponentId = gamerRes
+      ? gamerRes.homeClubId === gamerClub.id
+        ? gamerRes.awayClubId
+        : gamerRes.homeClubId
+      : undefined;
+    const qLower = question.renderedQuestion.toLowerCase();
+    const mentionedPlayer = [
+      ...currentEntity.roster,
+      ...(currentEntity.reserveAcademyRoster ?? []),
+    ].find((p) => p.name && qLower.includes(p.name.toLowerCase()));
+    const featuredPlayerId =
+      mentionedPlayer?.id ??
+      gamerClub.captainId ??
+      currentEntity.roster[0]?.id;
+    const existingRivalries = state.dynamicRivalries ?? [];
+    const targetRivalryOpponentId =
+      lastOpponentId &&
+      existingRivalries.some((r) => r.opponentClubId === lastOpponentId)
+        ? lastOpponentId
+        : existingRivalries[0]?.opponentClubId;
+
+    const { updatedClub, updatedRivalries: rawUpdatedRivalries } =
+      resolvePressConferenceWithTargetAndRivalry({
         club: currentEntity,
         question,
         optionId,
+        featuredPlayerId,
+        opponentClubId: targetRivalryOpponentId,
+        rivalries: existingRivalries,
       });
 
     const synced = applyClubEntityChangesToGameState({
@@ -5503,35 +5668,11 @@ export function App() {
       }),
     }));
 
-    const gamerRes = activeMatchdayBroadcast?.gamerResult;
-    const lastOpponentId = gamerRes
-      ? gamerRes.homeClubId === gamerClub.id
-        ? gamerRes.awayClubId
-        : gamerRes.homeClubId
-      : undefined;
-
-    let nextRivalries = state.dynamicRivalries ?? [];
-    if (rivalryHeatDelta !== 0 && nextRivalries.length > 0) {
-      const hasOpponentMatch = Boolean(
-        lastOpponentId &&
-          nextRivalries.some((r) => r.opponentClubId === lastOpponentId)
-      );
-      nextRivalries = nextRivalries.map((riv, idx) => {
-        const shouldBoost = hasOpponentMatch
-          ? riv.opponentClubId === lastOpponentId
-          : idx === 0;
-        if (!shouldBoost) return riv;
-        const nextHeat = Math.max(5, Math.min(100, riv.heat + rivalryHeatDelta));
-        const { tier, tierLabel } = classifyDynamicRivalryHeat(nextHeat);
-        return {
-          ...riv,
-          heat: nextHeat,
-          tier,
-          tierLabel,
-          lastUpdatedWeek: activeCalendarState.currentWeekOfYear,
-        };
-      });
-    }
+    const nextRivalries = rawUpdatedRivalries.map((riv, idx) =>
+      riv.heat !== existingRivalries[idx]?.heat
+        ? { ...riv, lastUpdatedWeek: activeCalendarState.currentWeekOfYear }
+        : riv
+    );
 
     const nextUsedIds = Array.from(
       new Set([...(state.usedPressQuestionIds ?? []), question.templateId])
@@ -5610,7 +5751,7 @@ export function App() {
     return true;
   };
 
-  const handleCompleteMatchdayBroadcast = () => {
+  const handleCompleteMatchdayBroadcast = async () => {
     if (!activeMatchdayBroadcast) return;
     const { matchweek, committed } = activeMatchdayBroadcast;
     const committedState = !committed ? commitActiveBroadcastAtomic() : null;
@@ -5651,18 +5792,24 @@ export function App() {
     const isFinalWeek = matchweek >= 38;
     const gId = activeMatchdayBroadcast.gamerClubId;
 
+    const cleanedBaseState: GameState = {
+      ...baseState,
+      pendingPressQuestions: [],
+    };
+    await persistOfflineCareerSnapshot(cleanedBaseState);
+
+    // EXP-01: Lepas kunci laga secara atomik HANYA setelah state karier tersimpan permanen
+    clearMatchSessionLockAfterCompletion();
+    offlineSaveStorage.remove(LOCKED_BROADCAST_BUNDLE_KEY);
+    activeLockedRecordRef.current = null;
+    setLockedMatchSession(null);
+
     setActiveMatchdayBroadcast(null);
     setLifecyclePhase('PERSIAPAN_LINEUP');
     setState((curr) => ({
       ...curr,
       pendingPressQuestions: [],
     }));
-
-    const cleanedBaseState: GameState = {
-      ...baseState,
-      pendingPressQuestions: [],
-    };
-    void persistOfflineCareerSnapshot(cleanedBaseState);
 
     if (isFinalWeek) {
       if (launchOffseasonDynastyWizard(cleanedBaseState, gId, pressCommit?.atmosphere)) {
@@ -7144,6 +7291,64 @@ export function App() {
     if (!partnerStateClub) {
       return { accepted: false, reason: 'Klub partner tidak ditemukan.' };
     }
+    for (const outPlayer of params.outgoingPlayers) {
+      const simOut = state.players[outPlayer.id];
+      const inj =
+        simOut?.injuredMatchesRemaining ??
+        simOut?.injuryMatchesRemaining ??
+        simOut?.injuryWeeks ??
+        0;
+      const susp =
+        simOut?.suspendedMatchesRemaining ?? simOut?.suspendedWeeks ?? 0;
+      const baseOvr = outPlayer.overall;
+      const valuation = calculateAdjustedPlayerValuation({
+        id: outPlayer.id,
+        name: outPlayer.name,
+        age: outPlayer.age,
+        shirtNumber: simOut?.shirtNumber ?? 0,
+        overall: baseOvr,
+        potential: outPlayer.potential,
+        primaryPosition: (simOut?.primaryPos ?? outPlayer.position) as TacticalPosition,
+        secondaryPositions: (simOut?.secondaryPositions ?? []) as TacticalPosition[],
+        attributes: {
+          pace: simOut?.pace ?? baseOvr,
+          shooting: simOut?.shooting ?? baseOvr,
+          passing: simOut?.passing ?? baseOvr,
+          dribbling: simOut?.dribbling ?? baseOvr,
+          defending: simOut?.defending ?? baseOvr,
+          physical: simOut?.physical ?? baseOvr,
+          vision: simOut?.vision ?? baseOvr,
+          heading: simOut?.heading ?? baseOvr,
+          goalkeeping: simOut?.goalkeeping ?? 20,
+        },
+        stamina: simOut?.stamina ?? outPlayer.stamina,
+        marketValue:
+          simOut?.marketValue ??
+          Math.max(0.5, outPlayer.contract.annualSalary * 3.5),
+        injuryMatchesRemaining: inj,
+        suspendedMatchesRemaining: susp,
+        suspensionMatchesRemaining: susp,
+        yellowCardsAccumulated:
+          simOut?.yellowCardsAccumulated ?? simOut?.yellowCards ?? 0,
+        yellowCardsSeason:
+          simOut?.seasonYellowCards ?? simOut?.yellowCards ?? 0,
+        redCardsSeason: simOut?.seasonRedCards ?? 0,
+        seasonStats: {
+          appearances: simOut?.seasonApps ?? 0,
+          goals: simOut?.seasonGoals ?? 0,
+          assists: simOut?.seasonAssists ?? 0,
+          cleanSheets: simOut?.seasonCleanSheets ?? 0,
+          averageRating: simOut?.seasonAvgRating ?? 6.5,
+        },
+        traits: outPlayer.traits,
+        contract: outPlayer.contract,
+      });
+      if (valuation.transferBlockedReason) {
+        const msg = `${outPlayer.name}: ${valuation.transferBlockedReason}`;
+        notify('error', msg);
+        return { accepted: false, reason: msg };
+      }
+    }
 
     const userFinances = ensureExtendedClubFinances(activeCbaState.finances);
     const partnerFinances = ensureExtendedClubFinances(
@@ -7629,14 +7834,47 @@ export function App() {
         gClub.id
       );
 
+      // Reset kartu, stamina, dan statistik cadangan antar-musim (BUG-04), mempertahankan sanksi kartu merah berat (>1 laga)
+      const resetPlayersMap: Record<string, Player> = {};
+      for (const [pid, p] of Object.entries(aiRes.players)) {
+        const rawSusp =
+          p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0;
+        const keptSusp = rawSusp > 1 ? rawSusp : 0;
+        resetPlayersMap[pid] = {
+          ...p,
+          yellowCards: 0,
+          yellowCardsAccumulated: 0,
+          seasonYellowCards: 0,
+          seasonRedCards: 0,
+          suspendedWeeks: keptSusp,
+          suspendedMatchesRemaining: keptSusp,
+          stamina: 100,
+        };
+      }
+
       // Pastikan setiap klub AI tetap memiliki 11 Starting XI (mengambil dari cadangan jika ada starter pensiun)
       const balancedClubs: Record<string, ClubState> = {};
       for (const c of Object.values(aiRes.clubs)) {
+        const coachForReset =
+          prev.coaches[c.coachId] ?? Object.values(prev.coaches)[0];
+        const resetClubEntity = coachForReset
+          ? executeNewSeasonTransitionReset(
+              toClubEntity({
+                club: c,
+                coach: coachForReset,
+                players: resetPlayersMap,
+                seasonYear: off.newSeasonNumber,
+              })
+            )
+          : null;
+        const nextReserveRoster =
+          resetClubEntity?.reserveAcademyRoster ?? c.reserveAcademyRoster;
+
         if (c.id === gClub.id || c.isGamer) {
           const gSquadIds = [...c.startingXI, ...c.bench].filter((id) =>
-            Boolean(aiRes.players[id])
+            Boolean(resetPlayersMap[id])
           );
-          const gCaps = pickDefaultClubCaptains(gSquadIds, aiRes.players);
+          const gCaps = pickDefaultClubCaptains(gSquadIds, resetPlayersMap);
           const validCap =
             c.captainId && gSquadIds.includes(c.captainId)
               ? c.captainId
@@ -7654,6 +7892,7 @@ export function App() {
 
           balancedClubs[c.id] = {
             ...c,
+            reserveAcademyRoster: nextReserveRoster,
             captainId: validCap,
             viceCaptainId: validVice,
             consecutiveStrategyWeeks: 0,
@@ -7662,9 +7901,9 @@ export function App() {
           continue;
         }
         const allIds = Array.from(new Set([...c.startingXI, ...c.bench])).filter(
-          (id) => Boolean(aiRes.players[id])
+          (id) => Boolean(resetPlayersMap[id])
         );
-        const squadPlayers = allIds.map((id) => aiRes.players[id]);
+        const squadPlayers = allIds.map((id) => resetPlayersMap[id]);
         const gk =
           squadPlayers.find((p) => p.primaryPos === 'GK') ?? squadPlayers[0];
         const outfield = squadPlayers
@@ -7675,10 +7914,11 @@ export function App() {
           : outfield.slice(0, 11).map((p) => p.id);
         const xiSet = new Set(nextXI);
         const nextBench = allIds.filter((id) => !xiSet.has(id));
-        const aiCaps = pickDefaultClubCaptains(allIds, aiRes.players);
+        const aiCaps = pickDefaultClubCaptains(allIds, resetPlayersMap);
 
         balancedClubs[c.id] = {
           ...c,
+          reserveAcademyRoster: nextReserveRoster,
           captainId: aiCaps.captainId,
           viceCaptainId: aiCaps.viceCaptainId,
           startingXI: nextXI,
@@ -7695,7 +7935,7 @@ export function App() {
         screen: 'DASHBOARD',
         season: off.newSeasonNumber,
         currentWeek: 1,
-        players: aiRes.players,
+        players: resetPlayersMap,
         clubs: balancedClubs,
         fixtures: newFixtures,
         lastWeekResults: [],
@@ -8292,22 +8532,43 @@ export function App() {
       const oldClub = state.clubs[entity.id];
       if (!oldClub) continue;
 
-      if (entity.coach && nextCoaches[entity.coach.id]) {
-        nextCoaches[entity.coach.id] = {
-          ...nextCoaches[entity.coach.id],
+      const mergedEntityForReset: ClubEntity = {
+        ...entity,
+        roster: entity.roster.map((dp) => {
+          const liveSusp =
+            state.players[dp.id]?.suspendedMatchesRemaining ??
+            state.players[dp.id]?.suspendedWeeks ??
+            0;
+          const entitySusp =
+            dp.suspensionMatchesRemaining ?? dp.suspendedMatchesRemaining ?? 0;
+          const maxSusp = Math.max(liveSusp, entitySusp);
+          return {
+            ...dp,
+            suspendedMatchesRemaining: maxSusp,
+            suspensionMatchesRemaining: maxSusp,
+          };
+        }),
+      };
+      const resetEntity = executeNewSeasonTransitionReset(mergedEntityForReset);
+
+      if (resetEntity.coach && nextCoaches[resetEntity.coach.id]) {
+        nextCoaches[resetEntity.coach.id] = {
+          ...nextCoaches[resetEntity.coach.id],
           traits:
-            entity.coach.traits ??
-            nextCoaches[entity.coach.id].traits ??
+            resetEntity.coach.traits ??
+            nextCoaches[resetEntity.coach.id].traits ??
             [],
         };
       }
 
       const squadIds: string[] = [];
-      for (const dp of entity.roster) {
+      for (const dp of resetEntity.roster) {
         const sim = toSimPlayer(
           { ...dp, position: dp.primaryPosition },
-          entity.id
+          resetEntity.id
         );
+        const keptSusp =
+          dp.suspensionMatchesRemaining ?? dp.suspendedMatchesRemaining ?? 0;
         nextPlayers[dp.id] = {
           ...sim,
           age: dp.age,
@@ -8324,14 +8585,15 @@ export function App() {
           vision: dp.attributes.vision,
           heading: dp.attributes.heading,
           goalkeeping: dp.attributes.goalkeeping,
-          stamina: 96,
+          stamina: dp.stamina,
           injuryWeeks: 0,
           injuredMatchesRemaining: 0,
           injuryMatchesRemaining: 0,
           yellowCards: 0,
           yellowCardsAccumulated: 0,
-          suspendedWeeks: 0,
-          suspendedMatchesRemaining: 0,
+          seasonYellowCards: 0,
+          suspendedWeeks: keptSusp,
+          suspendedMatchesRemaining: keptSusp,
           seasonApps: 0,
           seasonGoals: 0,
           seasonAssists: 0,
@@ -8371,25 +8633,25 @@ export function App() {
 
       const oldPresStats = oldClub.seasonTraitTracking?.presidentStats;
       const capSnap = evaluateClubCapStatus(
-        entity.roster.map((dp) => ({ ...dp, position: dp.primaryPosition })),
-        entity.finances
+        resetEntity.roster.map((dp) => ({ ...dp, position: dp.primaryPosition })),
+        resetEntity.finances
       );
       const wasCompliantSeason =
         capSnap.totalCapPayroll <= CBA_CONSTANTS.LUXURY_TAX_LINE &&
-        entity.finances.treasuryCash >= 20;
-      const wasAboveBoardTarget = entity.atmosphere.boardConfidence >= 78;
+        resetEntity.finances.treasuryCash >= 20;
+      const wasAboveBoardTarget = resetEntity.atmosphere.boardConfidence >= 78;
 
-      nextClubs[entity.id] = {
+      nextClubs[resetEntity.id] = {
         ...oldClub,
-        presidentTraits: entity.presidentTraits ?? oldClub.presidentTraits,
+        presidentTraits: resetEntity.presidentTraits ?? oldClub.presidentTraits,
         startingXI: nextXI,
         bench: nextBench,
         reserveAcademyRoster:
-          entity.reserveAcademyRoster ?? oldClub.reserveAcademyRoster ?? [],
+          resetEntity.reserveAcademyRoster ?? oldClub.reserveAcademyRoster ?? [],
         captainId: caps.captainId,
         viceCaptainId: caps.viceCaptainId,
-        finances: ensureExtendedClubFinances(entity.finances),
-        atmosphere: ensureClubAtmosphereState(entity.atmosphere),
+        finances: ensureExtendedClubFinances(resetEntity.finances),
+        atmosphere: ensureClubAtmosphereState(resetEntity.atmosphere),
         seasonTraitTracking: {
           playerStats: {},
           coachStats: {
@@ -8648,7 +8910,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setToast(null)}
-              className="inline-flex min-h-[44px] min-w-[44px] shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
+              className="inline-flex min-h-[48px] min-w-[48px] shrink-0 items-center justify-center rounded-lg hover:bg-white/10"
               aria-label="Tutup notifikasi"
             >
               <X className="h-4 w-4" />
@@ -8841,14 +9103,14 @@ export function App() {
                 <button
                   type="button"
                   onClick={handleExportOfflineJson}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
                 >
                   Simpan Cadangan ke Perangkat
                 </button>
                 <button
                   type="button"
                   onClick={() => offlineImportFileRef.current?.click()}
-                  className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-sky-400/50 bg-sky-500/15 px-4 text-xs font-extrabold text-sky-200 transition-colors hover:bg-sky-500/25"
                 >
                   Muat Berkas Cadangan
                 </button>
@@ -8883,7 +9145,7 @@ export function App() {
                   onClick={() => {
                     void handleApplyOfflineJsonImport(jsonImportText);
                   }}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25 sm:w-auto"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-emerald-400/50 bg-emerald-500/15 px-4 text-xs font-extrabold text-emerald-200 transition-colors hover:bg-emerald-500/25 sm:w-auto"
                 >
                   Pulihkan Data Karier
                 </button>
@@ -8893,7 +9155,7 @@ export function App() {
                 <button
                   type="button"
                   onClick={() => setNewCareerConfirmOpen(true)}
-                  className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl border border-rose-500/50 bg-rose-950/50 px-4 text-xs font-extrabold text-rose-200 transition-colors hover:bg-rose-900/60 sm:w-auto"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl border border-rose-500/50 bg-rose-950/50 px-4 text-xs font-extrabold text-rose-200 transition-colors hover:bg-rose-900/60 sm:w-auto"
                 >
                   Mulai Karier Baru
                 </button>
@@ -8971,7 +9233,7 @@ export function App() {
                           key={st.id}
                           type="button"
                           onClick={() => setSquadSubTab(st.id)}
-                          className={`min-h-[44px] rounded-xl px-2 text-[11px] leading-tight transition-all sm:text-xs ${
+                          className={`min-h-[48px] rounded-xl px-2 text-[11px] leading-tight transition-all sm:text-xs ${
                             active
                               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9170,7 +9432,7 @@ export function App() {
                           key={st.id}
                           type="button"
                           onClick={() => setStandingsSubTab(st.id)}
-                          className={`min-h-[44px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                          className={`min-h-[48px] rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                             active
                               ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9188,7 +9450,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setLeagueSubSubTab('TABLE')}
-                          className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                          className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                             leagueSubSubTab === 'TABLE'
                               ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                               : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9199,7 +9461,7 @@ export function App() {
                         <button
                           type="button"
                           onClick={() => setLeagueSubSubTab('SCHEDULE')}
-                          className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                          className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                             leagueSubSubTab === 'SCHEDULE'
                               ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                               : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9225,46 +9487,64 @@ export function App() {
                           />
                           {(state.dynamicRivalries ?? []).length > 0 && (
                             <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3 text-[11px] sm:p-4">
-                              <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setStandingsRivalryOpen((prev) => !prev)
+                                }
+                                aria-expanded={standingsRivalryOpen}
+                                className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left"
+                              >
                                 <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold text-white">
                                   <Flame className="h-3.5 w-3.5 text-rose-400" />
                                   <span>Rivalitas Aktif</span>
                                 </span>
-                                <span className="font-mono text-[10px] font-bold text-slate-400">
-                                  {(state.dynamicRivalries ?? []).length} catatan
+                                <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-slate-400">
+                                  <span>
+                                    {(state.dynamicRivalries ?? []).length} catatan
+                                  </span>
+                                  {standingsRivalryOpen ? (
+                                    <ChevronUp className="h-4 w-4 text-slate-400" />
+                                  ) : (
+                                    <ChevronDown className="h-4 w-4 text-slate-400" />
+                                  )}
                                 </span>
-                              </div>
-                              <div className="mt-2 space-y-1.5">
-                                {(state.dynamicRivalries ?? []).slice(0, 6).map((riv) => (
-                                  <div
-                                    key={riv.id}
-                                    className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-2.5"
-                                  >
-                                    <div className="flex flex-wrap items-center justify-between gap-1.5">
-                                      <span className="text-[10px] font-bold text-slate-300">
-                                        {riv.categoryLabel}
-                                      </span>
-                                      <span
-                                        className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
-                                          riv.tier === 'FIERCE_DERBY'
-                                            ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                                            : riv.tier === 'HEATED'
-                                              ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                                              : 'border-slate-600 bg-slate-800 text-slate-200'
-                                        }`}
+                              </button>
+                              {standingsRivalryOpen && (
+                                <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2">
+                                  {(state.dynamicRivalries ?? [])
+                                    .slice(0, 6)
+                                    .map((riv) => (
+                                      <div
+                                        key={riv.id}
+                                        className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-2.5"
                                       >
-                                        {riv.tierLabel}
-                                      </span>
-                                    </div>
-                                    <div className="mt-1 text-xs font-bold text-white">
-                                      {riv.subjectName}
-                                    </div>
-                                    <div className="mt-0.5 text-[10px] text-slate-400">
-                                      {riv.triggerOriginLabel}
-                                    </div>
-                                  </div>
-                                ))}
-                              </div>
+                                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                          <span className="text-[10px] font-bold text-slate-300">
+                                            {riv.categoryLabel}
+                                          </span>
+                                          <span
+                                            className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                                              riv.tier === 'FIERCE_DERBY'
+                                                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                                                : riv.tier === 'HEATED'
+                                                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                                  : 'border-slate-600 bg-slate-800 text-slate-200'
+                                            }`}
+                                          >
+                                            {riv.tierLabel}
+                                          </span>
+                                        </div>
+                                        <div className="mt-1 text-xs font-bold text-white">
+                                          {riv.subjectName}
+                                        </div>
+                                        <div className="mt-0.5 text-[10px] text-slate-400">
+                                          {riv.triggerOriginLabel}
+                                        </div>
+                                      </div>
+                                    ))}
+                                </div>
+                              )}
                             </section>
                           )}
                         </div>
@@ -9337,134 +9617,184 @@ export function App() {
                 <div className="space-y-3">
                   {state.activeDispute && (
                     <section className="rounded-2xl border border-amber-500/45 bg-amber-950/25 p-3.5 text-xs">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                          <AlertTriangle className="h-3 w-3" />
-                          <span>{state.activeDispute.pairLabel}</span>
+                      <button
+                        type="button"
+                        onClick={() => setOfficeDisputeOpen((prev) => !prev)}
+                        aria-expanded={officeDisputeOpen}
+                        className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left"
+                      >
+                        <div className="min-w-0">
+                          <span className="inline-flex items-center gap-1.5 rounded-full border border-amber-400/45 bg-amber-500/15 px-2.5 py-0.5 text-[10px] font-extrabold text-amber-200">
+                            <AlertTriangle className="h-3 w-3" />
+                            <span>
+                              Perselisihan Internal · {state.activeDispute.pairLabel}
+                            </span>
+                          </span>
+                          <div className="mt-1 truncate font-display text-sm font-extrabold text-white">
+                            {state.activeDispute.title}
+                          </div>
+                        </div>
+                        <span className="inline-flex shrink-0 items-center gap-1 font-mono text-[10px] font-semibold text-amber-200/80">
+                          <span>Pekan {state.activeDispute.startedWeek}</span>
+                          {officeDisputeOpen ? (
+                            <ChevronUp className="h-4 w-4 text-amber-300" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-amber-300" />
+                          )}
                         </span>
-                        <span className="font-mono text-[10px] font-semibold text-amber-200/80">
-                          Pekan {state.activeDispute.startedWeek}
-                        </span>
-                      </div>
-                      <h3 className="mt-2 font-display text-sm font-extrabold text-white">
-                        {state.activeDispute.title}
-                      </h3>
-                      <p className="mt-1 text-xs leading-relaxed text-slate-200">
-                        {state.activeDispute.renderedDescription}
-                      </p>
-                      <div className="mt-3 space-y-2">
-                        {state.activeDispute.options.map((opt) => (
-                          <button
-                            key={opt.id}
-                            type="button"
-                            onClick={() => handleResolveInternalDispute(opt.id)}
-                            className="flex min-h-[48px] w-full items-center rounded-xl border border-slate-700 bg-slate-900/95 px-3 py-2 text-left text-xs font-semibold leading-snug text-slate-100 transition-colors hover:border-amber-400/60 hover:bg-slate-800 active:scale-[0.99]"
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
+                      </button>
+                      {officeDisputeOpen && (
+                        <div className="mt-2 border-t border-amber-500/25 pt-2.5">
+                          <p className="text-xs leading-relaxed text-slate-200">
+                            {state.activeDispute.renderedDescription}
+                          </p>
+                          <div className="mt-3 space-y-2">
+                            {state.activeDispute.options.map((opt) => (
+                              <button
+                                key={opt.id}
+                                type="button"
+                                onClick={() =>
+                                  handleResolveInternalDispute(opt.id)
+                                }
+                                className="flex min-h-[48px] w-full items-center rounded-xl border border-slate-700 bg-slate-900/95 px-3 py-2 text-left text-xs font-semibold leading-snug text-slate-100 transition-colors hover:border-amber-400/60 hover:bg-slate-800 active:scale-[0.99]"
+                              >
+                                {opt.label}
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </section>
                   )}
                   {(state.dynamicRivalries ?? []).length > 0 && (
                     <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3 text-[11px] sm:p-4">
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setOfficeRivalryOpen((prev) => !prev)}
+                        aria-expanded={officeRivalryOpen}
+                        className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left"
+                      >
                         <span className="inline-flex items-center gap-1.5 font-display text-xs font-extrabold text-white">
                           <Flame className="h-3.5 w-3.5 text-rose-400" />
                           <span>Rivalitas Aktif</span>
                         </span>
-                        <span className="font-mono text-[10px] font-bold text-slate-400">
-                          {(state.dynamicRivalries ?? []).length} catatan
+                        <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-bold text-slate-400">
+                          <span>
+                            {(state.dynamicRivalries ?? []).length} catatan
+                          </span>
+                          {officeRivalryOpen ? (
+                            <ChevronUp className="h-4 w-4 text-slate-400" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-slate-400" />
+                          )}
                         </span>
-                      </div>
-                      <div className="mt-2 space-y-1.5">
-                        {(state.dynamicRivalries ?? []).slice(0, 6).map((riv) => (
-                          <div
-                            key={riv.id}
-                            className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-2.5"
-                          >
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <span className="text-[10px] font-bold text-slate-300">
-                                {riv.categoryLabel}
-                              </span>
-                              <span
-                                className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
-                                  riv.tier === 'FIERCE_DERBY'
-                                    ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                                    : riv.tier === 'HEATED'
-                                      ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                                      : 'border-slate-600 bg-slate-800 text-slate-200'
-                                }`}
+                      </button>
+                      {officeRivalryOpen && (
+                        <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2">
+                          {(state.dynamicRivalries ?? [])
+                            .slice(0, 6)
+                            .map((riv) => (
+                              <div
+                                key={riv.id}
+                                className="rounded-xl border border-slate-800/80 bg-slate-950/70 p-2.5"
                               >
-                                {riv.tierLabel}
-                              </span>
-                            </div>
-                            <div className="mt-1 text-xs font-bold text-white">
-                              {riv.subjectName}
-                            </div>
-                            <div className="mt-0.5 text-[10px] text-slate-400">
-                              {riv.triggerOriginLabel}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
+                                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                                  <span className="text-[10px] font-bold text-slate-300">
+                                    {riv.categoryLabel}
+                                  </span>
+                                  <span
+                                    className={`rounded-full border px-2 py-0.5 text-[10px] font-extrabold ${
+                                      riv.tier === 'FIERCE_DERBY'
+                                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                                        : riv.tier === 'HEATED'
+                                          ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                          : 'border-slate-600 bg-slate-800 text-slate-200'
+                                    }`}
+                                  >
+                                    {riv.tierLabel}
+                                  </span>
+                                </div>
+                                <div className="mt-1 text-xs font-bold text-white">
+                                  {riv.subjectName}
+                                </div>
+                                <div className="mt-0.5 text-[10px] text-slate-400">
+                                  {riv.triggerOriginLabel}
+                                </div>
+                              </div>
+                            ))}
+                        </div>
+                      )}
                     </section>
                   )}
                   {(lastFinancialLedger ?? state.lastFinancialLedger) && (() => {
                     const activeLedger = lastFinancialLedger ?? state.lastFinancialLedger!;
                     return (
                     <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3 text-[11px] sm:p-4">
-                      <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
+                      <button
+                        type="button"
+                        onClick={() => setOfficeCashflowOpen((prev) => !prev)}
+                        aria-expanded={officeCashflowOpen}
+                        className="flex min-h-[48px] w-full items-center justify-between gap-2 text-left"
+                      >
                         <span className="font-display text-xs font-extrabold text-white">
                           Arus Kas Mingguan
                         </span>
-                        <span
-                          className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${
-                            activeLedger.netWeeklyCashDelta >= 0
-                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                              : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
-                          }`}
-                        >
-                          {activeLedger.netWeeklyCashDelta >= 0 ? '+' : ''}
-                          €{activeLedger.netWeeklyCashDelta.toFixed(2)} Jt
+                        <span className="inline-flex items-center gap-1.5">
+                          <span
+                            className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-extrabold tabular-nums ${
+                              activeLedger.netWeeklyCashDelta >= 0
+                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                            }`}
+                          >
+                            {activeLedger.netWeeklyCashDelta >= 0 ? '+' : ''}
+                            €{activeLedger.netWeeklyCashDelta.toFixed(2)} Jt
+                          </span>
+                          {officeCashflowOpen ? (
+                            <ChevronUp className="h-4 w-4 text-slate-400" />
+                          ) : (
+                            <ChevronDown className="h-4 w-4 text-slate-400" />
+                          )}
                         </span>
-                      </div>
-                      <div className="mt-2 grid grid-cols-2 gap-1.5 text-[10px]">
-                        <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
-                          <div className="text-slate-400">Tiket Kandang</div>
-                          <div className="font-mono font-bold text-emerald-300 tabular-nums">
-                            +€{activeLedger.matchdayGateIncome.toFixed(2)} Jt
+                      </button>
+                      {officeCashflowOpen && (
+                        <div className="mt-2 grid grid-cols-2 gap-1.5 border-t border-slate-800 pt-2 text-[10px]">
+                          <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
+                            <div className="text-slate-400">Tiket Kandang</div>
+                            <div className="font-mono font-bold text-emerald-300 tabular-nums">
+                              +€{activeLedger.matchdayGateIncome.toFixed(2)} Jt
+                            </div>
                           </div>
+                          <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
+                            <div className="text-slate-400">Hak Siar &amp; Sponsor</div>
+                            <div className="font-mono font-bold text-emerald-300 tabular-nums">
+                              +€{activeLedger.broadcastAndSolidarityIncome.toFixed(2)} Jt
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
+                            <div className="text-slate-400">Beban Gaji Mingguan</div>
+                            <div className="font-mono font-bold text-rose-300 tabular-nums">
+                              -€{activeLedger.weeklyWageExpense.toFixed(2)} Jt
+                            </div>
+                          </div>
+                          <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
+                            <div className="text-slate-400">Fasilitas &amp; Tandang</div>
+                            <div className="font-mono font-bold text-rose-300 tabular-nums">
+                              -€{activeLedger.facilityAndTravelExpense.toFixed(2)} Jt
+                            </div>
+                          </div>
+                          {activeLedger.luxuryTaxPenalty > 0 && (
+                            <div className="col-span-2 flex items-center justify-between rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5">
+                              <span className="font-semibold text-amber-200">
+                                Pajak Kemewahan
+                              </span>
+                              <span className="font-mono font-bold text-amber-300 tabular-nums">
+                                -€{activeLedger.luxuryTaxPenalty.toFixed(2)} Jt
+                              </span>
+                            </div>
+                          )}
                         </div>
-                        <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
-                          <div className="text-slate-400">Hak Siar &amp; Sponsor</div>
-                          <div className="font-mono font-bold text-emerald-300 tabular-nums">
-                            +€{activeLedger.broadcastAndCommercialIncome.toFixed(2)} Jt
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
-                          <div className="text-slate-400">Beban Gaji Mingguan</div>
-                          <div className="font-mono font-bold text-rose-300 tabular-nums">
-                            -€{activeLedger.weeklyWageExpense.toFixed(2)} Jt
-                          </div>
-                        </div>
-                        <div className="rounded-lg border border-slate-800/80 bg-slate-950/70 px-2.5 py-1.5">
-                          <div className="text-slate-400">Fasilitas &amp; Tandang</div>
-                          <div className="font-mono font-bold text-rose-300 tabular-nums">
-                            -€{activeLedger.facilityAndTravelExpense.toFixed(2)} Jt
-                          </div>
-                        </div>
-                        {activeLedger.luxuryTaxPenalty > 0 && (
-                          <div className="col-span-2 flex items-center justify-between rounded-lg border border-amber-500/35 bg-amber-950/25 px-2.5 py-1.5">
-                            <span className="font-semibold text-amber-200">
-                              Pajak Kemewahan
-                            </span>
-                            <span className="font-mono font-bold text-amber-300 tabular-nums">
-                              -€{activeLedger.luxuryTaxPenalty.toFixed(2)} Jt
-                            </span>
-                          </div>
-                        )}
-                      </div>
+                      )}
                     </div>
                     );
                   })()}
@@ -9496,7 +9826,7 @@ export function App() {
                           onClick={() => {
                             if (!st.locked) setOfficeSubTab(st.id);
                           }}
-                          className={`flex min-h-[44px] flex-col items-center justify-center rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
+                          className={`flex min-h-[48px] flex-col items-center justify-center rounded-xl px-1.5 text-[11px] leading-tight transition-all sm:text-xs ${
                             st.locked
                               ? 'cursor-not-allowed border border-dashed border-slate-800 bg-slate-900/40 font-semibold text-slate-500 opacity-50'
                               : active
@@ -9523,7 +9853,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeContractSubTab('MAIN')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeContractSubTab === 'MAIN'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9534,7 +9864,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeContractSubTab('RESERVE')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeContractSubTab === 'RESERVE'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9550,7 +9880,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeTransferSubTab('FREE_AGENT')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeTransferSubTab === 'FREE_AGENT'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9561,7 +9891,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeTransferSubTab('TRADE')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeTransferSubTab === 'TRADE'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9577,7 +9907,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeFinanceSubTab('CAP')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeFinanceSubTab === 'CAP'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9588,7 +9918,7 @@ export function App() {
                       <button
                         type="button"
                         onClick={() => setOfficeFinanceSubTab('BACKUP')}
-                        className={`min-h-[44px] rounded-xl border px-2 text-xs transition-all ${
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
                           officeFinanceSubTab === 'BACKUP'
                             ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -9845,6 +10175,17 @@ export function App() {
               : 0) > 0)
           }
           pressConferenceQuestions={state.pendingPressQuestions ?? []}
+          flashEvents={(state.conditionalEventState?.activeInfoEvents ?? []).map(
+            (ev, idx) => mapResolvedEventToCleanUi(ev, idx)
+          )}
+          choiceEvent={
+            state.conditionalEventState?.activeChoiceEvent
+              ? mapResolvedEventToCleanUi(
+                  state.conditionalEventState.activeChoiceEvent,
+                  0
+                )
+              : null
+          }
           onAnswerPressQuestion={handleAnswerPressConferenceQuestion}
           formations={state.formations}
           strategies={state.strategies}
@@ -9854,6 +10195,64 @@ export function App() {
           homeStartingXI={activeBroadcastPitchLineups.homeStartingXI}
           awayStartingXI={activeBroadcastPitchLineups.awayStartingXI}
           dualAudioEngineRef={matchDualAudioRef}
+          lockedMatchSession={lockedMatchSession}
+          onKickoffLockMatch={({
+            initialMomentumState,
+            initialDisciplineState,
+          }) => {
+            const gRes = activeMatchdayBroadcast.gamerResult;
+            const gClubId = activeMatchdayBroadcast.gamerClubId;
+            const isHome = gRes.homeClubId === gClubId;
+            const oppId = isHome ? gRes.awayClubId : gRes.homeClubId;
+            const oppName = state.clubs[oppId]?.name ?? oppId;
+            const resolvedCId = resolveCareerIdForState(state, gClubId);
+            const resolvedSeed =
+              typeof state.careerSeed === 'number' && state.careerSeed > 0
+                ? state.careerSeed
+                : generateUniqueCareerSeed(gClubId);
+            const gClubObj = state.clubs[gClubId];
+            const lineupIds = gClubObj
+              ? [
+                  ...gClubObj.startingXI.slice(0, 11),
+                  ...gClubObj.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
+                ]
+              : [];
+            const lockedRec = lockMatchSessionBeforeKickoff({
+              careerId: resolvedCId,
+              careerSeed: resolvedSeed,
+              calendarWeek: activeCalendarState.currentWeekOfYear,
+              userClubId: gClubId,
+              opponentClubId: oppId,
+              opponentClubName: oppName,
+              isHomeMatch: isHome,
+              activeLineupIds: lineupIds,
+              initialMomentumState,
+              initialDisciplineState:
+                initialDisciplineState ?? createInitialInMatchDisciplineState(),
+            });
+            activeLockedRecordRef.current = lockedRec;
+            setLockedMatchSession(lockedRec);
+            offlineSaveStorage.save(
+              LOCKED_BROADCAST_BUNDLE_KEY,
+              activeMatchdayBroadcast
+            );
+            return lockedRec;
+          }}
+          onCheckpointLockedMatch={(patch) => {
+            const currentLock = activeLockedRecordRef.current;
+            if (!currentLock) return;
+            const nextRec: MatchSessionLockRecord = {
+              ...currentLock,
+              currentMinute: patch.currentMinute,
+              userGoals: patch.userGoals,
+              opponentGoals: patch.opponentGoals,
+              momentumState: patch.momentumState,
+              disciplineState: patch.disciplineState,
+              commentaryLog: patch.commentaryLog,
+            };
+            activeLockedRecordRef.current = nextRec;
+            updateMatchSessionCheckpoint(nextRec);
+          }}
           onApplyMidMatchIntervention={(updatedResult) => {
             setActiveMatchdayBroadcast((curr) => {
               if (!curr) return curr;
@@ -9863,11 +10262,15 @@ export function App() {
                   ? updatedResult
                   : r
               );
-              return {
+              const nextBundle: ActiveMatchdayBroadcast = {
                 ...curr,
                 gamerResult: updatedResult,
                 weekResults: nextWeekResults,
               };
+              if (activeLockedRecordRef.current) {
+                offlineSaveStorage.save(LOCKED_BROADCAST_BUNDLE_KEY, nextBundle);
+              }
+              return nextBundle;
             });
           }}
           onComplete={handleCompleteMatchdayBroadcast}
@@ -9930,7 +10333,7 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setExitConfirmOpen(false)}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-sm font-bold text-slate-100 transition-colors hover:bg-slate-700"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-sm font-bold text-slate-100 transition-colors hover:bg-slate-700"
               >
                 Batal
               </button>
@@ -9940,7 +10343,7 @@ export function App() {
                   setExitConfirmOpen(false);
                   void exitAndroidApp();
                 }}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white transition-colors hover:bg-rose-500"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white transition-colors hover:bg-rose-500"
               >
                 Keluar
               </button>
@@ -9976,14 +10379,14 @@ export function App() {
               <button
                 type="button"
                 onClick={() => setNewCareerConfirmOpen(false)}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-sm font-bold text-slate-100 transition-colors hover:bg-slate-700"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl border border-slate-700 bg-slate-800 px-4 text-sm font-bold text-slate-100 transition-colors hover:bg-slate-700"
               >
                 Batal
               </button>
               <button
                 type="button"
                 onClick={handleResetGame}
-                className="inline-flex min-h-[44px] flex-1 items-center justify-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white transition-colors hover:bg-rose-500"
+                className="inline-flex min-h-[48px] flex-1 items-center justify-center rounded-xl bg-rose-600 px-4 text-sm font-bold text-white transition-colors hover:bg-rose-500"
               >
                 Hapus &amp; Mulai Baru
               </button>
@@ -10034,7 +10437,7 @@ export function App() {
             <button
               type="button"
               onClick={() => setPresidentRejectionModal(null)}
-              className="inline-flex min-h-[44px] w-full items-center justify-center rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
+              className="inline-flex min-h-[48px] w-full items-center justify-center rounded-xl bg-amber-400 px-4 text-xs font-extrabold text-slate-950 transition-colors hover:bg-amber-300"
             >
               Mengerti
             </button>

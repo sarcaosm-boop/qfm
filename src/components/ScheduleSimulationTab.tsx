@@ -736,7 +736,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 key={`${keyPrefix}-flt-${btn.id}`}
                 type="button"
                 onClick={() => onChangeFilter(btn.id)}
-                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
+                className={`inline-flex min-h-[48px] items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-bold transition-colors ${
                   active
                     ? btn.id === 'ATTACK'
                       ? 'border-amber-400 bg-amber-500/20 text-amber-200'
@@ -1052,7 +1052,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <button
                 type="button"
                 onClick={() => openMatchReport(gamerLastMatchReport)}
-                className="inline-flex min-h-[38px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
+                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400"
               >
                 <Eye className="h-3.5 w-3.5" />
                 <span>Buka Statistik &amp; Rating Lengkap</span>
@@ -1501,7 +1501,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <button
                 type="button"
                 onClick={() => openMatchReport(gamerLastMatchReport)}
-                className="inline-flex min-h-[36px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
+                className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
               >
                 <Eye className="h-3.5 w-3.5" />
                 <span>Lihat Laporan Laga (P{lastSimulatedWeek})</span>
@@ -1668,7 +1668,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               disabled={inspectWeek <= 1}
               onClick={() => setInspectWeek((w) => Math.max(1, w - 1))}
               aria-label="Pekan sebelumnya"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-300 disabled:opacity-40 hover:bg-slate-800"
+              className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-300 disabled:opacity-40 hover:bg-slate-800"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
@@ -1680,7 +1680,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               disabled={inspectWeek >= 38}
               onClick={() => setInspectWeek((w) => Math.min(38, w + 1))}
               aria-label="Pekan berikutnya"
-              className="inline-flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-300 disabled:opacity-40 hover:bg-slate-800"
+              className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-300 disabled:opacity-40 hover:bg-slate-800"
             >
               <ChevronRight className="h-4 w-4" />
             </button>
@@ -1759,7 +1759,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 type="button"
                 disabled={!report}
                 onClick={() => report && openMatchReport(report)}
-                className={`flex min-h-[46px] w-full flex-col justify-center gap-1 px-2 py-2 text-xs transition-colors ${
+                className={`flex min-h-[48px] w-full flex-col justify-center gap-1 px-2 py-2 text-xs transition-colors ${
                   report
                     ? 'rounded-lg hover:bg-slate-800/60'
                     : 'cursor-default'
@@ -1848,7 +1848,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 type="button"
                 onClick={() => setReportModalMatch(null)}
                 aria-label="Tutup Laporan"
-                className="inline-flex h-10 w-10 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
+                className="inline-flex h-12 w-12 items-center justify-center rounded-xl text-slate-400 hover:bg-slate-800 hover:text-slate-100"
               >
                 <X className="h-5 w-5" />
               </button>
@@ -2107,7 +2107,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <button
                 type="button"
                 onClick={() => setReportModalTab('SUMMARY')}
-                className={`min-h-[38px] rounded-lg px-3 text-xs font-bold transition-colors ${
+                className={`min-h-[48px] rounded-lg px-3 text-xs font-bold transition-colors ${
                   reportModalTab === 'SUMMARY'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-400 hover:text-slate-100'
@@ -2118,7 +2118,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <button
                 type="button"
                 onClick={() => setReportModalTab('PLAYER_STATS')}
-                className={`min-h-[38px] rounded-lg px-3 text-xs font-bold transition-colors ${
+                className={`min-h-[48px] rounded-lg px-3 text-xs font-bold transition-colors ${
                   reportModalTab === 'PLAYER_STATS'
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-400 hover:text-slate-100'
@@ -2772,7 +2772,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
             <button
               type="button"
               onClick={() => setReportModalMatch(null)}
-              className="min-h-[44px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
+              className="min-h-[48px] w-full rounded-xl bg-slate-800 text-sm font-semibold text-slate-100 hover:bg-slate-700"
             >
               Tutup Laporan
             </button>

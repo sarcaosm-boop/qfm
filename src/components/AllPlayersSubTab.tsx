@@ -271,7 +271,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
           <button
             type="button"
             onClick={onAutoArrangeBestXI}
-            className="inline-flex min-h-[44px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
+            className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1.5 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400"
           >
             <Sparkles className="h-3.5 w-3.5" />
             <span>Susun Otomatis</span>
@@ -288,7 +288,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
               key={f.id}
               type="button"
               onClick={() => setFilter(f.id)}
-              className={`min-h-[44px] rounded-xl border px-1.5 text-[11px] transition-all ${
+              className={`min-h-[48px] rounded-xl border px-1.5 text-[11px] transition-all ${
                 active
                   ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
                   : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
@@ -320,7 +320,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                 <button
                   type="button"
                   onClick={() => setSelectedId(p.id)}
-                  className="flex min-h-[44px] flex-1 items-center justify-between gap-2 text-left"
+                  className="flex min-h-[48px] flex-1 items-center justify-between gap-2 text-left"
                 >
                   <div className="flex min-w-0 items-center gap-2.5">
                     <span
@@ -383,7 +383,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                     type="button"
                     disabled={demoteDisabled}
                     onClick={() => onDemoteMainToReserve(p.id)}
-                    className="inline-flex min-h-[44px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-200 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500 sm:w-auto"
+                    className="inline-flex min-h-[48px] w-full shrink-0 items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200 transition-colors hover:border-amber-400/50 hover:text-amber-200 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500 sm:w-auto"
                   >
                     <ArrowDownLeft className="h-3.5 w-3.5" />
                     <span>Turunkan ke Tim Cadangan</span>
@@ -442,7 +442,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                     <button
                       type="button"
                       onClick={() => setSelectedId(rp.id)}
-                      className="flex min-h-[44px] flex-1 items-center justify-between gap-2 text-left"
+                      className="flex min-h-[48px] flex-1 items-center justify-between gap-2 text-left"
                     >
                       <div className="flex min-w-0 items-center gap-2.5">
                         <span
@@ -502,7 +502,7 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                           type="button"
                           disabled={!canPromoteMainSlot}
                           onClick={() => onPromoteReserveToMain(rp.id)}
-                          className="inline-flex min-h-[44px] w-full items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 sm:w-auto"
+                          className="inline-flex min-h-[48px] w-full items-center justify-center gap-1 rounded-xl bg-emerald-500 px-3 text-xs font-extrabold text-slate-950 transition-colors hover:bg-emerald-400 disabled:cursor-not-allowed disabled:bg-slate-800 disabled:text-slate-500 sm:w-auto"
                         >
                           <ArrowUpRight className="h-3.5 w-3.5" />
                           <span>
