@@ -31,6 +31,8 @@ import { getPositionLine } from '../utils/clubVisuals';
 import { StartingXISwapModal } from './StartingXISwapModal';
 import { TacticalFormationPitch2D } from './TacticalFormationPitch2D';
 import { formatPlayerLineupStatusBadge } from '../engine/triggersRivalryEscalationAndMobileUx';
+import { computePreMatchReadiness } from '../engine/awardsAndReadinessEngine';
+import { generateAssistantCoachAlignmentNote } from '../engine/footballBriefingEngine';
 import type {
   DynastyPlayerEntity,
   TacticalPosition,
@@ -208,41 +210,68 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
 
   return (
     <div className="space-y-3">
-      {/* Compact Kickoff / Week Action Strip */}
-      <div className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3 sm:flex-row sm:items-center sm:justify-between">
-        <span className="text-xs font-semibold text-slate-300">
-          {!hasLeagueMatch
-            ? `${calendarPhaseLabel} (Tanpa laga liga)`
-            : isReadyToKickoff
-              ? matchLabel
-              : blockReason ?? 'Ganti pemain inti yang cedera atau terkena skorsing.'}
-        </span>
-        <div className="flex gap-2">
-          {!isReadyToKickoff && hasLeagueMatch && (
-            <button
-              type="button"
-              onClick={onAutoRepairLineup}
-              className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 sm:flex-none"
-            >
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Perbaiki</span>
-            </button>
-          )}
-          <button
-            type="button"
-            disabled={hasLeagueMatch && !isReadyToKickoff}
-            onClick={hasLeagueMatch ? onStartMatch : onAdvanceCalendarWeek}
-            className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors sm:flex-none ${
-              hasLeagueMatch && !isReadyToKickoff
-                ? 'cursor-not-allowed bg-slate-800 text-slate-500'
-                : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-            }`}
-          >
-            <Play className="h-3.5 w-3.5 fill-current" />
-            <span>{hasLeagueMatch ? 'Mulai Laga' : 'Pekan Berikutnya'}</span>
-          </button>
-        </div>
-      </div>
+      {/* Compact Kickoff / Week Action Strip + Pre-Match Readiness Badge */}
+      {(() => {
+        const readiness = computePreMatchReadiness({
+          startingXI: gamerClub.startingXI,
+          players,
+          suspendedPlayerIds,
+        });
+        return (
+          <div className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3 sm:flex-row sm:items-center sm:justify-between">
+            <div className="space-y-1">
+              <span className="block text-xs font-semibold text-slate-300">
+                {!hasLeagueMatch
+                  ? `${calendarPhaseLabel} (Tanpa laga liga)`
+                  : isReadyToKickoff
+                    ? matchLabel
+                    : blockReason ?? 'Ganti pemain inti yang cedera atau terkena skorsing.'}
+              </span>
+              <div className="flex flex-wrap gap-1">
+                {readiness.badges.map((b, idx) => (
+                  <span
+                    key={`${b.text}-${idx}`}
+                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
+                      b.tone === 'rose'
+                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                        : b.tone === 'amber'
+                          ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                          : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                    }`}
+                  >
+                    {b.text}
+                  </span>
+                ))}
+              </div>
+            </div>
+            <div className="flex gap-2">
+              {!isReadyToKickoff && hasLeagueMatch && (
+                <button
+                  type="button"
+                  onClick={onAutoRepairLineup}
+                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 sm:flex-none"
+                >
+                  <Sparkles className="h-3.5 w-3.5" />
+                  <span>Perbaiki</span>
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={hasLeagueMatch && !isReadyToKickoff}
+                onClick={hasLeagueMatch ? onStartMatch : onAdvanceCalendarWeek}
+                className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors sm:flex-none ${
+                  hasLeagueMatch && !isReadyToKickoff
+                    ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                    : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                }`}
+              >
+                <Play className="h-3.5 w-3.5 fill-current" />
+                <span>{hasLeagueMatch ? 'Mulai Laga' : 'Pekan Berikutnya'}</span>
+              </button>
+            </div>
+          </div>
+        );
+      })()}
 
       {/* Sub-Sub-Tab Switch: Inti (11) | Cadangan Laga (7) */}
       <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
@@ -266,7 +295,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
               : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
           }`}
         >
-          Cadangan Laga ({benchPlayers.length}/7)
+          Cadangan Laga ({benchPlayers.length}/9)
         </button>
       </div>
 
@@ -608,9 +637,80 @@ export const TacticsSubSubTabView: React.FC<TacticsSubSubTabViewProps> = ({
 
   const formationList = Object.values(formations);
   const strategyList = Object.values(strategies);
+  const alignmentNote = generateAssistantCoachAlignmentNote({
+    formationId: gamerClub.formationId,
+    formations,
+    strategyId: gamerClub.tacticId,
+    strategies,
+    coach,
+  });
+  const { alignment } = alignmentNote;
 
   return (
     <div className="space-y-3">
+      {/* Tactical Alignment Meter (Manajer vs Pelatih Kepala) */}
+      <div
+        className={`rounded-2xl border p-3 text-xs ${
+          alignment.status === 'ALIGNED'
+            ? 'border-emerald-500/40 bg-emerald-950/25'
+            : alignment.status === 'PARTIAL'
+              ? 'border-amber-500/35 bg-amber-950/20'
+              : 'border-rose-500/40 bg-rose-950/20'
+        }`}
+      >
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <div className="font-bold text-white">
+              Keselarasan Taktik Manajer vs Pelatih
+            </div>
+            <div className="text-[10px] text-slate-300">
+              Preferensi {coach?.name ?? 'Pelatih'}: {alignment.preferredFormationLabel} · {alignment.preferredPhilosophyLabel}
+            </div>
+          </div>
+          <div className="text-right font-mono">
+            <div
+              className={`text-base font-extrabold ${
+                alignment.status === 'ALIGNED'
+                  ? 'text-emerald-300'
+                  : alignment.status === 'PARTIAL'
+                    ? 'text-amber-300'
+                    : 'text-rose-300'
+              }`}
+            >
+              {alignment.score}%
+            </div>
+            <div className="text-[9px] font-bold uppercase text-slate-300">
+              {alignment.label}
+            </div>
+          </div>
+        </div>
+        <div className="mt-2 h-1.5 w-full overflow-hidden rounded-full bg-slate-900">
+          <div
+            className={`h-full transition-all ${
+              alignment.status === 'ALIGNED'
+                ? 'bg-emerald-400'
+                : alignment.status === 'PARTIAL'
+                  ? 'bg-amber-400'
+                  : 'bg-rose-400'
+            }`}
+            style={{ width: `${alignment.score}%` }}
+          />
+        </div>
+        <div className="mt-2 rounded-xl border border-slate-800/80 bg-slate-950/75 p-2.5 text-[10px]">
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span className="font-extrabold uppercase tracking-wider text-sky-300">
+              Catatan Asisten Pelatih
+            </span>
+            <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[9px] font-bold text-slate-200">
+              {alignmentNote.adaptationEstimateLabel}
+            </span>
+          </div>
+          <p className="mt-1 text-[11px] leading-relaxed text-slate-200">
+            {alignmentNote.comment}
+          </p>
+        </div>
+      </div>
+
       {/* Sub-Sub-Tab Switch: Formasi | Gaya Main | Arahan Cadangan */}
       <div
         id="squad-tactics-selector"

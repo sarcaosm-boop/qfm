@@ -23,6 +23,7 @@ import {
 } from '../engine/seasonEngine';
 import { getPositionLine } from '../utils/clubVisuals';
 import { PlayerProfileModal } from './PlayerProfileModal';
+import { getPlayerSeasonOvrDelta } from '../engine/systemsAuditAndBridgeEngine';
 import {
   getQualitativePotentialColor,
   getQualitativePotentialLabel,
@@ -466,6 +467,24 @@ export const AllPlayersSubTab: React.FC<AllPlayersSubTabProps> = ({
                                 {rp.nationality}
                               </span>
                             )}
+                            {(() => {
+                              const ovrDelta = getPlayerSeasonOvrDelta(rp.id, rp.overall);
+                              if (ovrDelta === 0) return null;
+                              return (
+                                <span
+                                  className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                                    ovrDelta > 0
+                                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                      : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                  }`}
+                                >
+                                  {ovrDelta > 0 ? `+${ovrDelta}` : ovrDelta} musim ini
+                                </span>
+                              );
+                            })()}
+                            <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+                              Cap-Exempt
+                            </span>
                           </div>
                           <div className="text-[11px] text-slate-400">
                             Usia {rp.age} · €{rp.contract.annualSalary.toFixed(2)}

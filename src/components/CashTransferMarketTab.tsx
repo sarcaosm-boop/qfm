@@ -3,6 +3,7 @@
 
 import React, { useMemo, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowDownLeft,
   ArrowUpRight,
   Banknote,
@@ -11,6 +12,7 @@ import {
   Tag,
   TrendingUp,
 } from 'lucide-react';
+import { evaluateFinancialSoftLockStatus } from '../engine/balancingAndAntiExploitEngine';
 import {
   CBA_CONSTANTS,
   type ClubCbaState,
@@ -19,6 +21,7 @@ import {
 import {
   buildMarketListingsForUser,
   computeRealisticTransferPrice,
+  evaluateSquadPositionNeed,
   type CashMarketListing,
   type CashTransferTransactionRecord,
   type IncomingCashOffer,
@@ -44,6 +47,7 @@ interface CashTransferMarketTabProps {
   onBuyPlayerCash: (params: {
     listing: CashMarketListing;
     offeredFeeMillions: number;
+    offeredSalaryMillions?: number;
   }) => { accepted: boolean; counterOfferMillions?: number; message: string };
   onToggleListForSale: (playerId: string) => void;
   onQuickSellPlayer: (params: { player: DynastyPlayer; feeMillions: number }) => {
@@ -84,10 +88,20 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
   const [maxPrice, setMaxPrice] = useState<string>('');
   const [selectedListingId, setSelectedListingId] = useState<string | null>(null);
   const [bidInput, setBidInput] = useState<string>('');
+  const [salaryInput, setSalaryInput] = useState<string>('');
   const [feedback, setFeedback] = useState<{
     tone: 'ok' | 'warn' | 'err';
     text: string;
   } | null>(null);
+
+  const currentPayroll = useMemo(
+    () =>
+      cbaState.roster
+        .filter((p) => !p.contract?.isTwoWay)
+        .reduce((sum, p) => sum + (p.contract?.annualSalary ?? 0), 0),
+    [cbaState.roster]
+  );
+  const capSpaceRemaining = Math.round((CBA_CONSTANTS.SECOND_APRON - currentPayroll) * 100) / 100;
 
   const treasury = cbaState.finances.treasuryCash;
   const activePendingOffers = useMemo(
@@ -127,16 +141,23 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
   const openBidModal = (listing: CashMarketListing) => {
     setSelectedListingId(listing.id);
     setBidInput(listing.valuation.askingPriceMillions.toFixed(2));
+    setSalaryInput(listing.valuation.annualSalaryEstimate.toFixed(2));
     setFeedback(null);
   };
 
   const handleSubmitBid = (listing: CashMarketListing) => {
     const num = Number(bidInput);
+    const sal = Number(salaryInput);
     if (!Number.isFinite(num) || num <= 0) {
       setFeedback({ tone: 'err', text: 'Masukkan nominal tawaran tunai yang valid.' });
       return;
     }
-    const res = onBuyPlayerCash({ listing, offeredFeeMillions: Math.round(num * 100) / 100 });
+    const res = onBuyPlayerCash({
+      listing,
+      offeredFeeMillions: Math.round(num * 100) / 100,
+      offeredSalaryMillions:
+        Number.isFinite(sal) && sal > 0 ? Math.round(sal * 100) / 100 : undefined,
+    });
     if (res.accepted) {
       setFeedback({ tone: 'ok', text: res.message });
       setSelectedListingId(null);
@@ -168,11 +189,69 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
             <div className="text-[10px] uppercase tracking-wider text-slate-400">
               Kas Klub
             </div>
-            <div className="text-sm font-extrabold text-emerald-300">
+            <div
+              className={`text-sm font-extrabold ${
+                treasury < 0 ? 'text-rose-300' : 'text-emerald-300'
+              }`}
+            >
               {formatEuroM(treasury)}
             </div>
           </div>
         </div>
+
+        {(() => {
+          const softLock = evaluateFinancialSoftLockStatus(treasury);
+          const ffpSanction = cbaState.finances.activeFfpSanction ?? 'NONE';
+          const ffpSpend = cbaState.finances.seasonTransferSpendMillions ?? 0;
+          const ffpSales = cbaState.finances.seasonTransferSalesMillions ?? 0;
+          const sellToBuyLeft = Math.max(0, Math.round((ffpSales - ffpSpend) * 100) / 100);
+          return (
+            <div className="mt-2.5 space-y-2">
+              <div
+                className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-[11px] font-semibold ${
+                  isTransferWindowOpen
+                    ? 'border-emerald-500/40 bg-emerald-950/35 text-emerald-200'
+                    : 'border-amber-500/40 bg-amber-950/35 text-amber-200'
+                }`}
+              >
+                <span>
+                  {isTransferWindowOpen
+                    ? '🟢 Bursa Transfer FIFA Dibuka (Pra-Musim / MW 19–20 / Offseason Stage 5)'
+                    : '🔒 Bursa Transfer Antar-Klub FIFA Tertutup (Dibuka MW 19–20 & Offseason Stage 5)'}
+                </span>
+                <span className="font-mono text-[10px] text-slate-300">
+                  Belanja {formatEuroM(ffpSpend)} · Jual {formatEuroM(ffpSales)}
+                </span>
+              </div>
+              {ffpSanction === 'TRANSFER_EMBARGO' && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-500/55 bg-rose-950/55 px-3 py-2 text-[11px] font-semibold text-rose-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>
+                    Embargo Transfer FFP Aktif (1 Musim): Pembelian antar-klub dibekukan. Hanya Free Agent, Rookie Draft, &amp; promosi Reserve/Youth yang diizinkan.
+                  </span>
+                </div>
+              )}
+              {ffpSanction === 'SELL_TO_BUY' && (
+                <div className="flex items-start gap-2 rounded-xl border border-amber-500/50 bg-amber-950/50 px-3 py-2 text-[11px] font-semibold text-amber-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+                  <span>
+                    Sanksi FFP Sell-to-Buy Aktif: Sisa ruang belanja tunai Anda{' '}
+                    <strong className="font-mono text-white">
+                      {formatEuroM(sellToBuyLeft)}
+                    </strong>
+                    . Jual pemain terlebih dahulu untuk menambah batas belanja.
+                  </span>
+                </div>
+              )}
+              {softLock.isTransferEmbargoActive && (
+                <div className="flex items-start gap-2 rounded-xl border border-rose-500/50 bg-rose-950/50 px-3 py-2 text-[11px] font-semibold text-rose-200">
+                  <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                  <span>{softLock.embargoReason}</span>
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         <div className="mt-3 grid grid-cols-2 gap-1.5 sm:grid-cols-4">
           {(
@@ -232,6 +311,16 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
             <span>
               Skuad Utama: <strong className="text-white">{cbaState.roster.length}/{CBA_CONSTANTS.ROSTER_MAX}</strong>
             </span>
+            <span>
+              Sisa Ruang Cap:{' '}
+              <strong
+                className={`font-mono ${
+                  capSpaceRemaining >= 0 ? 'text-emerald-300' : 'text-rose-300'
+                }`}
+              >
+                {formatEuroM(capSpaceRemaining)}
+              </strong>
+            </span>
             <span className={isTransferWindowOpen ? 'font-bold text-emerald-300' : 'font-bold text-amber-300'}>
               {isTransferWindowOpen ? 'Jendela Transfer Terbuka' : 'Jendela Transfer Tertutup'}
             </span>
@@ -279,6 +368,10 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
               {listings.map((item) => {
                 const isOpen = selectedListingId === item.id;
                 const affordable = treasury >= item.valuation.askingPriceMillions;
+                const posNeed = evaluateSquadPositionNeed(
+                  cbaState.roster,
+                  item.player.position
+                );
                 return (
                   <div
                     key={item.id}
@@ -295,6 +388,25 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
                           </span>
                           <span className="font-mono text-[11px] font-bold text-amber-300">
                             OVR {item.player.overall}
+                          </span>
+                          <span
+                            className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold ${
+                              posNeed.tag === 'KRITIS'
+                                ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                                : posNeed.tag === 'DIBUTUHKAN'
+                                  ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                                  : posNeed.tag === 'PADAT'
+                                    ? 'border-slate-700 bg-slate-800 text-slate-400'
+                                    : 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                            }`}
+                          >
+                            {posNeed.tag === 'KRITIS'
+                              ? 'Butuh Kritis'
+                              : posNeed.tag === 'DIBUTUHKAN'
+                                ? 'Dibutuhkan'
+                                : posNeed.tag === 'PADAT'
+                                  ? 'Posisi Padat'
+                                  : 'Cukup'}
                           </span>
                           {item.isRivalClub && (
                             <span className="rounded border border-rose-500/45 bg-rose-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-rose-200">
@@ -336,41 +448,71 @@ export const CashTransferMarketTab: React.FC<CashTransferMarketTabProps> = ({
                     </div>
 
                     {isOpen ? (
-                      <div className="flex flex-col gap-2 border-t border-slate-800 pt-2 sm:flex-row">
-                        <input
-                          type="number"
-                          min="0.2"
-                          step="0.1"
-                          value={bidInput}
-                          onChange={(e) => setBidInput(e.target.value)}
-                          className="min-h-[48px] flex-1 rounded-xl border border-emerald-500/45 bg-slate-900 px-3 font-mono text-xs font-bold text-white focus:outline-none"
-                        />
-                        <button
-                          type="button"
-                          onClick={() => handleSubmitBid(item)}
-                          disabled={!isTransferWindowOpen}
-                          className="min-h-[48px] rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 disabled:opacity-45"
-                        >
-                          Kirim Tawaran
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setSelectedListingId(null)}
-                          className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200"
-                        >
-                          Batal
-                        </button>
+                      <div className="space-y-2 border-t border-slate-800 pt-2">
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          <label className="block space-y-1">
+                            <span className="text-[10px] font-bold text-slate-400">
+                              Tahap 1: Biaya Transfer (€M)
+                            </span>
+                            <input
+                              type="number"
+                              min="0.2"
+                              step="0.1"
+                              value={bidInput}
+                              onChange={(e) => setBidInput(e.target.value)}
+                              className="min-h-[44px] w-full rounded-xl border border-emerald-500/45 bg-slate-900 px-3 font-mono text-xs font-bold text-white focus:outline-none"
+                            />
+                          </label>
+                          <label className="block space-y-1">
+                            <span className="text-[10px] font-bold text-slate-400">
+                              Tahap 2: Gaji Pemain (€M/thn)
+                            </span>
+                            <input
+                              type="number"
+                              min="0.35"
+                              step="0.1"
+                              value={salaryInput}
+                              onChange={(e) => setSalaryInput(e.target.value)}
+                              className="min-h-[44px] w-full rounded-xl border border-sky-500/45 bg-slate-900 px-3 font-mono text-xs font-bold text-white focus:outline-none"
+                            />
+                          </label>
+                        </div>
+                        <div className="flex gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleSubmitBid(item)}
+                            disabled={!isTransferWindowOpen || treasury < 0}
+                            className="min-h-[48px] flex-1 rounded-xl bg-emerald-500 px-4 text-xs font-extrabold text-slate-950 disabled:opacity-45"
+                          >
+                            {treasury < 0
+                              ? 'Embargo Kas Negatif'
+                              : 'Ajukan Negosiasi 2 Tahap'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedListingId(null)}
+                            className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-800 px-3 text-xs font-bold text-slate-200"
+                          >
+                            Batal
+                          </button>
+                        </div>
                       </div>
                     ) : (
                       <button
                         type="button"
                         onClick={() => openBidModal(item)}
-                        disabled={!isTransferWindowOpen || Boolean(item.valuation.transferBlockedReason)}
+                        disabled={
+                          !isTransferWindowOpen ||
+                          treasury < 0 ||
+                          Boolean(item.valuation.transferBlockedReason)
+                        }
                         className="min-h-[48px] w-full rounded-xl border border-emerald-500/40 bg-emerald-500/15 px-3 text-xs font-bold text-emerald-200 transition-colors hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {item.valuation.transferBlockedReason
                           ? 'Sedang Cedera Berat'
-                          : 'Ajukan Tawaran Beli'}
+                          : treasury < 0
+                            ? 'Embargo Kas Negatif'
+                            : 'Ajukan Tawaran Beli'}
                       </button>
                     )}
                   </div>

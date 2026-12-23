@@ -11,6 +11,9 @@ import {
 } from '../types/dynasty';
 import {
   MASTER_TRAIT_BY_ID,
+  PHYSICAL_TO_MENTAL_CONVERSION_MAP,
+  arePlayerTraitsMutuallyExclusive,
+  enforcePlayerTraitCapAndExclusions,
   inferMasterTraitPolarity,
   pickCatalogCoachTraitIds,
   pickCatalogPlayerTraitIds,
@@ -389,7 +392,7 @@ export function deriveInitialPlayerTraits(params: {
       picked.push(built);
     }
   }
-  return picked;
+  return enforcePlayerTraitCapAndExclusions(picked, false);
 }
 
 /**
@@ -586,13 +589,13 @@ export function computeCoachTraitModifiers(params: {
     const cat = MASTER_TRAIT_BY_ID[t.id];
     if (!cat) continue;
     const m = cat.modifiers;
-    if (m.xgAttackDelta) tacticalEffectivenessMult += m.xgAttackDelta * 0.45;
-    if (m.xgDefenseDelta) defensiveHoldMult += -m.xgDefenseDelta * 0.45;
+    if (m.xgAttackDelta) tacticalEffectivenessMult += m.xgAttackDelta * 0.28;
+    if (m.xgDefenseDelta) defensiveHoldMult += -m.xgDefenseDelta * 0.28;
     if (m.cardRiskMultiplier) cardRiskMult *= m.cardRiskMultiplier;
     if (m.staminaDrainMultiplier) staminaDrainMult *= m.staminaDrainMultiplier;
     if (m.youthGrowthMultiplier) youthGrowthMult *= m.youthGrowthMultiplier;
     if (m.bigMatchRatingBonus && isBigMatchOrDerby) {
-      tacticalEffectivenessMult += m.bigMatchRatingBonus * 0.08;
+      tacticalEffectivenessMult += m.bigMatchRatingBonus * 0.04;
       if (m.bigMatchRatingBonus > 0 && mediaPressToneHint === 'STANDARD') {
         mediaPressToneHint = 'TACTICAL_PRAISE';
       }
@@ -606,12 +609,12 @@ export function computeCoachTraitModifiers(params: {
   }
 
   return {
-    tacticalEffectivenessMult: round2(tacticalEffectivenessMult),
-    lateGameBoostMult: round2(lateGameBoostMult),
-    defensiveHoldMult: round2(defensiveHoldMult),
-    cardRiskMult: round2(cardRiskMult),
-    staminaDrainMult: round2(staminaDrainMult),
-    youthGrowthMult: round2(youthGrowthMult),
+    tacticalEffectivenessMult: round2(Math.max(0.96, Math.min(1.045, tacticalEffectivenessMult))),
+    lateGameBoostMult: round2(Math.max(0.96, Math.min(1.045, lateGameBoostMult))),
+    defensiveHoldMult: round2(Math.max(0.96, Math.min(1.045, defensiveHoldMult))),
+    cardRiskMult: round2(Math.max(0.82, Math.min(1.25, cardRiskMult))),
+    staminaDrainMult: round2(Math.max(0.85, Math.min(1.18, staminaDrainMult))),
+    youthGrowthMult: round2(Math.max(0.85, Math.min(1.35, youthGrowthMult))),
     mediaPressToneHint,
     postMatchSupporterExtraDelta,
     postMatchBoardExtraDelta,
@@ -653,13 +656,13 @@ export function computePlayerTraitModifiers(params: {
   let trainingGrowthMult = 1.0;
   let benchedMoralePenalty = 0;
 
-  if (ids.has('CLINICAL_FINISHER')) shotConversionMult += 0.08;
-  if (ids.has('BIG_GAME_PLAYER') && isBigMatchOrDerby) performanceMult += 0.05;
-  if (ids.has('ENGINE_STAMINA')) staminaDrainMult -= 0.18;
-  if (ids.has('INJURY_PRONE') && currentStamina < 68) injuryRiskMult *= 2.2;
-  if (ids.has('HOT_HEADED')) cardRiskMult += 0.35;
+  if (ids.has('CLINICAL_FINISHER')) shotConversionMult += 0.035;
+  if (ids.has('BIG_GAME_PLAYER') && isBigMatchOrDerby) performanceMult += 0.035;
+  if (ids.has('ENGINE_STAMINA')) staminaDrainMult -= 0.14;
+  if (ids.has('INJURY_PRONE') && currentStamina < 68) injuryRiskMult *= 1.85;
+  if (ids.has('HOT_HEADED')) cardRiskMult += 0.25;
   if (ids.has('INCONSISTENT')) {
-    const swing = ((matchSeed % 13) - 6) * 0.01; // -6% s/d +6%
+    const swing = ((matchSeed % 9) - 4) * 0.008; // mikro-fluktuasi -3.2% s/d +3.2%
     performanceMult += swing;
   }
 
@@ -681,10 +684,10 @@ export function computePlayerTraitModifiers(params: {
     const cat = MASTER_TRAIT_BY_ID[t.id];
     if (!cat) continue;
     const m = cat.modifiers;
-    if (m.xgAttackDelta) shotConversionMult += m.xgAttackDelta * 0.65;
-    if (m.xgDefenseDelta) performanceMult += -m.xgDefenseDelta * 0.25;
+    if (m.xgAttackDelta) shotConversionMult += m.xgAttackDelta * 0.25;
+    if (m.xgDefenseDelta) performanceMult += -m.xgDefenseDelta * 0.2;
     if (m.bigMatchRatingBonus && isBigMatchOrDerby) {
-      performanceMult += m.bigMatchRatingBonus * 0.1;
+      performanceMult += m.bigMatchRatingBonus * 0.04;
     }
     if (m.staminaDrainMultiplier) staminaDrainMult *= m.staminaDrainMultiplier;
     if (m.injuryRiskMultiplier) injuryRiskMult *= m.injuryRiskMultiplier;
@@ -696,13 +699,13 @@ export function computePlayerTraitModifiers(params: {
   }
 
   return {
-    shotConversionMult: round2(shotConversionMult),
-    performanceMult: round2(performanceMult),
-    staminaDrainMult: round2(staminaDrainMult),
-    injuryRiskMult: round2(injuryRiskMult),
-    cardRiskMult: round2(cardRiskMult),
+    shotConversionMult: round2(Math.max(0.96, Math.min(1.045, shotConversionMult))),
+    performanceMult: round2(Math.max(0.96, Math.min(1.045, performanceMult))),
+    staminaDrainMult: round2(Math.max(0.82, Math.min(1.22, staminaDrainMult))),
+    injuryRiskMult: round2(Math.max(0.75, Math.min(1.9, injuryRiskMult))),
+    cardRiskMult: round2(Math.max(0.75, Math.min(1.38, cardRiskMult))),
     contractWillingnessBonus,
-    trainingGrowthMult: round2(trainingGrowthMult),
+    trainingGrowthMult: round2(Math.max(0.85, Math.min(1.35, trainingGrowthMult))),
     benchedMoralePenalty,
   };
 }
@@ -733,6 +736,8 @@ export function evaluateDynamicTraitEvolution(params: {
       cleanCardStreakMatches: number;
       injuryFreeStreakMatches: number;
       consecutiveStartsWithHighMorale: number;
+      apps?: number;
+      avgRating?: number;
     }
   >;
   coachTrackingStats: {
@@ -892,11 +897,157 @@ export function evaluateDynamicTraitEvolution(params: {
     )
       ? [...((player as unknown as { traits: DynamicTrait[] }).traits)]
       : [];
-    let currentList = [...existing];
+    let currentList = enforcePlayerTraitCapAndExclusions([...existing], true);
     const hasTrait = (id: string) => currentList.some((t) => t.id === id);
     const stats = playerTrackingStats[player.id];
+    const playerApps = stats?.apps ?? player.seasonStats?.appearances ?? 0;
+    const playerAvgRating = stats?.avgRating ?? player.seasonStats?.averageRating ?? 6.5;
 
-    // Kemunculan Trait Baru (menggunakan Katalog 100 PLT_*)
+    const addOrReplaceTrait = (trait: DynamicTrait, replaceReason?: string) => {
+      const conflicts = currentList.filter((t) =>
+        arePlayerTraitsMutuallyExclusive(t.id, trait.id)
+      );
+      if (conflicts.length > 0) {
+        currentList = currentList.filter(
+          (t) => !arePlayerTraitsMutuallyExclusive(t.id, trait.id)
+        );
+        for (const c of conflicts) {
+          if (c.id !== trait.id) {
+            evolutionEvents.push({
+              entityKind: 'PLAYER',
+              entityName: player.name,
+              changeType: 'LOST',
+              trait: c,
+              reasonText:
+                replaceReason ??
+                `Digantikan secara natural oleh perkembangan trait baru (${trait.name}).`,
+            });
+          }
+        }
+      }
+      const nextWithNew = enforcePlayerTraitCapAndExclusions([...currentList, trait], true);
+      if (nextWithNew.some((t) => t.id === trait.id)) {
+        currentList = nextWithNew;
+        evolutionEvents.push({
+          entityKind: 'PLAYER',
+          entityName: player.name,
+          changeType: 'GAINED',
+          trait,
+          reasonText: trait.acquiredReason ?? trait.description,
+        });
+      }
+    };
+
+    // 1. Pemulihan Trait Negatif ketika performa, disiplin, atau kebugaran membaik
+    if (
+      stats &&
+      stats.cleanCardStreakMatches >= 8 &&
+      (hasTrait('HOT_HEADED') || hasTrait('PLT_41') || hasTrait('TR_PL_COM_HOTHEAD'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'HOT_HEADED' || t.id === 'PLT_41' || t.id === 'TR_PL_COM_HOTHEAD'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'HOT_HEADED' && t.id !== 'PLT_41' && t.id !== 'TR_PL_COM_HOTHEAD'
+      );
+      evolutionEvents.push({
+        entityKind: 'PLAYER',
+        entityName: player.name,
+        changeType: 'LOST',
+        trait: lost,
+        reasonText: 'Menjaga emosi dan bermain bersih dalam 8 laga beruntun tanpa kartu.',
+      });
+    }
+
+    if (
+      stats &&
+      stats.injuryFreeStreakMatches >= 10 &&
+      (hasTrait('INJURY_PRONE') || hasTrait('PLT_42') || hasTrait('TR_PL_COM_GLASS'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'INJURY_PRONE' || t.id === 'PLT_42' || t.id === 'TR_PL_COM_GLASS'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'INJURY_PRONE' && t.id !== 'PLT_42' && t.id !== 'TR_PL_COM_GLASS'
+      );
+      evolutionEvents.push({
+        entityKind: 'PLAYER',
+        entityName: player.name,
+        changeType: 'LOST',
+        trait: lost,
+        reasonText: 'Pulih total setelah tampil bugar 10 laga beruntun tanpa cedera.',
+      });
+    }
+
+    if (
+      stats &&
+      stats.consecutiveStartsWithHighMorale >= 8 &&
+      (hasTrait('HIGH_EGO') || hasTrait('PLT_43'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'HIGH_EGO' || t.id === 'PLT_43'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'HIGH_EGO' && t.id !== 'PLT_43'
+      );
+      evolutionEvents.push({
+        entityKind: 'PLAYER',
+        entityName: player.name,
+        changeType: 'LOST',
+        trait: lost,
+        reasonText: 'Menyatu dengan kolektivitas tim setelah 8 laga inti beruntun.',
+      });
+    }
+
+    if (
+      playerApps >= 8 &&
+      playerAvgRating >= 6.95 &&
+      (hasTrait('INCONSISTENT') || hasTrait('PLT_44') || hasTrait('TR_PL_COM_STREAKY'))
+    ) {
+      const lost = currentList.find(
+        (t) => t.id === 'INCONSISTENT' || t.id === 'PLT_44' || t.id === 'TR_PL_COM_STREAKY'
+      )!;
+      currentList = currentList.filter(
+        (t) => t.id !== 'INCONSISTENT' && t.id !== 'PLT_44' && t.id !== 'TR_PL_COM_STREAKY'
+      );
+      evolutionEvents.push({
+        entityKind: 'PLAYER',
+        entityName: player.name,
+        changeType: 'LOST',
+        trait: lost,
+        reasonText: 'Konsistensi performa membaik (rating rata-rata >= 6,95 dalam 8+ laga).',
+      });
+    }
+
+    // 2. Konversi bertahap trait fisik -> mental/taktis untuk pemain usia >= 31 tahun
+    if (player.age >= 31) {
+      const physicalCandidate = currentList.find(
+        (t) => Boolean(PHYSICAL_TO_MENTAL_CONVERSION_MAP[t.id])
+      );
+      if (physicalCandidate) {
+        const conv = PHYSICAL_TO_MENTAL_CONVERSION_MAP[physicalCandidate.id];
+        if (!hasTrait(conv.targetId)) {
+          const convertedTrait = buildDynamicTraitFromCatalog(
+            conv.targetId,
+            seasonYear,
+            conv.reason
+          );
+          if (convertedTrait) {
+            currentList = currentList.filter((t) => t.id !== physicalCandidate.id);
+            evolutionEvents.push({
+              entityKind: 'PLAYER',
+              entityName: player.name,
+              changeType: 'LOST',
+              trait: physicalCandidate,
+              reasonText: conv.reason,
+            });
+            addOrReplaceTrait(convertedTrait, conv.reason);
+          }
+        }
+      }
+    }
+
+    // 3. Kemunculan Trait Baru (maks 2 Gameplay + 1 Mental, saling menggantikan bila berlawanan)
     if (
       stats?.bigMatchGoals >= 3 &&
       !hasTrait('BIG_GAME_PLAYER') &&
@@ -912,14 +1063,7 @@ export function evaluateDynamicTraitEvolution(params: {
           acquiredSeason: seasonYear,
           acquiredReason: 'Mencetak 3 gol krusial di pertandingan besar.',
         };
-      currentList.push(trait);
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'GAINED',
-        trait,
-        reasonText: trait.acquiredReason ?? trait.description,
-      });
+      addOrReplaceTrait(trait);
     }
 
     if (
@@ -938,14 +1082,7 @@ export function evaluateDynamicTraitEvolution(params: {
           acquiredSeason: seasonYear,
           acquiredReason: 'Akumulasi pelanggaran keras dan kartu sepanjang musim.',
         };
-      currentList.push(trait);
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'GAINED',
-        trait,
-        reasonText: trait.acquiredReason ?? trait.description,
-      });
+      addOrReplaceTrait(trait);
     }
 
     if (
@@ -964,14 +1101,7 @@ export function evaluateDynamicTraitEvolution(params: {
           acquiredSeason: seasonYear,
           acquiredReason: 'Mengalami 3 cedera berbeda dalam satu musim.',
         };
-      currentList.push(trait);
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'GAINED',
-        trait,
-        reasonText: trait.acquiredReason ?? trait.description,
-      });
+      addOrReplaceTrait(trait);
     }
 
     if (
@@ -989,19 +1119,12 @@ export function evaluateDynamicTraitEvolution(params: {
           acquiredSeason: seasonYear,
           acquiredReason: 'Mengabdi selama 4 musim penuh bersama klub.',
         };
-      currentList.push(trait);
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'GAINED',
-        trait,
-        reasonText: trait.acquiredReason ?? trait.description,
-      });
+      addOrReplaceTrait(trait);
     }
 
     if (
       player.age >= 30 &&
-      (player.seasonStats?.appearances ?? 0) >= 15 &&
+      playerApps >= 15 &&
       !hasTrait('SENIOR_MENTOR') &&
       !hasTrait('PLT_37')
     ) {
@@ -1015,78 +1138,10 @@ export function evaluateDynamicTraitEvolution(params: {
           acquiredSeason: seasonYear,
           acquiredReason: 'Menjadi panutan berpengalaman bagi pemain muda di ruang ganti.',
         };
-      currentList.push(trait);
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'GAINED',
-        trait,
-        reasonText: trait.acquiredReason ?? trait.description,
-      });
+      addOrReplaceTrait(trait);
     }
 
-    // Hilangnya Trait Lama karena Perubahan Perilaku / Kondisi
-    if (
-      stats &&
-      stats.cleanCardStreakMatches >= 15 &&
-      (hasTrait('HOT_HEADED') || hasTrait('PLT_41'))
-    ) {
-      const lost = currentList.find(
-        (t) => t.id === 'HOT_HEADED' || t.id === 'PLT_41'
-      )!;
-      currentList = currentList.filter(
-        (t) => t.id !== 'HOT_HEADED' && t.id !== 'PLT_41'
-      );
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'LOST',
-        trait: lost,
-        reasonText: 'Bermain disiplin 15 laga beruntun tanpa menerima satu pun kartu.',
-      });
-    }
-
-    if (
-      stats &&
-      stats.injuryFreeStreakMatches >= 20 &&
-      (hasTrait('INJURY_PRONE') || hasTrait('PLT_42'))
-    ) {
-      const lost = currentList.find(
-        (t) => t.id === 'INJURY_PRONE' || t.id === 'PLT_42'
-      )!;
-      currentList = currentList.filter(
-        (t) => t.id !== 'INJURY_PRONE' && t.id !== 'PLT_42'
-      );
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'LOST',
-        trait: lost,
-        reasonText: 'Menjalani 20 pertandingan beruntun tanpa cedera dengan manajemen kebugaran baik.',
-      });
-    }
-
-    if (
-      stats &&
-      stats.consecutiveStartsWithHighMorale >= 10 &&
-      (hasTrait('HIGH_EGO') || hasTrait('PLT_43'))
-    ) {
-      const lost = currentList.find(
-        (t) => t.id === 'HIGH_EGO' || t.id === 'PLT_43'
-      )!;
-      currentList = currentList.filter(
-        (t) => t.id !== 'HIGH_EGO' && t.id !== 'PLT_43'
-      );
-      evolutionEvents.push({
-        entityKind: 'PLAYER',
-        entityName: player.name,
-        changeType: 'LOST',
-        trait: lost,
-        reasonText: 'Menyatu dengan kolektivitas tim setelah 10 laga inti beruntun.',
-      });
-    }
-
-    updatedPlayerTraitsMap[player.id] = currentList;
+    updatedPlayerTraitsMap[player.id] = enforcePlayerTraitCapAndExclusions(currentList, true);
   }
 
   return {

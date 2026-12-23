@@ -268,6 +268,23 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
                 ? 'Pertandingan Sedang Berlangsung'
                 : 'Mulai Pertandingan'}
             </span>
+            {!isLiveBroadcastActive && (
+              <span
+                className={`ml-1 rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                  !isReadyToKickoff
+                    ? 'bg-rose-500/20 text-rose-300'
+                    : lowStaminaCount > 0
+                      ? 'bg-amber-950/50 text-amber-200'
+                      : 'bg-emerald-950/30 text-emerald-950'
+                }`}
+              >
+                {!isReadyToKickoff
+                  ? 'Belum Siap'
+                  : lowStaminaCount > 0
+                    ? `${lowStaminaCount} Lelah`
+                    : 'Siap'}
+              </span>
+            )}
           </button>
 
           <div className="grid grid-cols-2 gap-2.5">

@@ -13,12 +13,16 @@ import {
   buildReserveLeagueStatistics,
   type ReservePlayerLeaderboardEntry,
 } from '../engine/tacticalPitchAndReserveStats';
-import type { ClubEntity } from '../types/dynasty';
+import { getPlayerSeasonOvrDelta } from '../engine/systemsAuditAndBridgeEngine';
+import type { ClubEntity, DynastyPlayerEntity } from '../types/dynasty';
+import type { Player, PositionCode } from '../engine/quantumEngine';
+import { PlayerProfileModal } from './PlayerProfileModal';
 
 interface ReserveLeagueSubTabProps {
   reserveLeague: ReserveLeagueState;
   gamerClubId: string;
   clubEntities?: ClubEntity[];
+  canPromoteToMain?: boolean;
   onChangeDirective?: (directive: ReserveTacticalDirective) => void;
   onPromoteReserveToMain?: (playerId: string) => void;
 }
@@ -30,12 +34,15 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
   reserveLeague,
   gamerClubId,
   clubEntities = [],
+  canPromoteToMain = true,
   onChangeDirective,
   onPromoteReserveToMain,
 }) => {
   const [subTab, setSubTab] = useState<ReserveLeagueSubSubTab>('SQUAD');
   const [statsCategory, setStatsCategory] =
     useState<ReserveStatsCategory>('SCORERS');
+  const [selectedReserve, setSelectedReserve] =
+    useState<DynastyPlayerEntity | null>(null);
 
   const gamerEntity = useMemo(
     () => clubEntities.find((c) => c.id === gamerClubId) ?? null,
@@ -183,7 +190,11 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
                     key={rp.id}
                     className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2.5"
                   >
-                    <div className="min-w-0">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedReserve(rp)}
+                      className="min-w-0 flex-1 text-left"
+                    >
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] font-bold text-slate-200">
                           {rp.primaryPosition}
@@ -194,24 +205,45 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
                         <span className="font-mono text-[11px] font-bold text-amber-300">
                           OVR {rp.overall}
                         </span>
+                        {(() => {
+                          const ovrDelta = getPlayerSeasonOvrDelta(rp.id, rp.overall);
+                          if (ovrDelta === 0) return null;
+                          return (
+                            <span
+                              className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                                ovrDelta > 0
+                                  ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                  : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                              }`}
+                            >
+                              {ovrDelta > 0 ? `+${ovrDelta}` : ovrDelta} musim ini
+                            </span>
+                          );
+                        })()}
                         {isYouth && (
                           <span className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-extrabold text-sky-200">
-                            Cadangan U-21
+                            Cadangan U-21 · Cap-Exempt
+                          </span>
+                        )}
+                        {!isYouth && (
+                          <span className="rounded border border-slate-600 bg-slate-800 px-1.5 py-0.5 text-[9px] font-bold text-slate-300">
+                            Cap-Exempt
                           </span>
                         )}
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
                         Usia {rp.age} · Kebugaran {Math.round(rp.stamina ?? 85)}% · Gaji €
-                        {(rp.contract?.annualSalary ?? 0.35).toFixed(2)}M
+                        {(rp.contract?.annualSalary ?? 0.35).toFixed(2)}M · Ketuk untuk detail
                       </div>
-                    </div>
+                    </button>
                     {onPromoteReserveToMain && (
                       <button
                         type="button"
+                        disabled={!canPromoteToMain}
                         onClick={() => onPromoteReserveToMain(rp.id)}
-                        className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+                        className="min-h-[48px] shrink-0 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 disabled:cursor-not-allowed disabled:border-slate-800 disabled:bg-slate-900 disabled:text-slate-500"
                       >
-                        Promosikan
+                        {canPromoteToMain ? 'Promosikan' : 'Slot Penuh'}
                       </button>
                     )}
                   </div>
@@ -439,6 +471,78 @@ export const ReserveLeagueSubTab: React.FC<ReserveLeagueSubTabProps> = ({
           )}
         </section>
       )}
+
+      <PlayerProfileModal
+        player={
+          selectedReserve
+            ? ({
+                id: selectedReserve.id,
+                name: selectedReserve.name,
+                age: selectedReserve.age,
+                nationality: selectedReserve.nationality ?? 'Eropa',
+                originClubId: gamerClubId,
+                currentClubId: gamerClubId,
+                primaryPos: selectedReserve.primaryPosition as PositionCode,
+                secondaryPos:
+                  (selectedReserve.secondaryPositions?.[0] as PositionCode | undefined) ??
+                  null,
+                secondaryPositions: (selectedReserve.secondaryPositions ??
+                  []) as PositionCode[],
+                baseOvr: selectedReserve.overall,
+                overall: selectedReserve.overall,
+                potential: selectedReserve.potential,
+                shirtNumber: selectedReserve.shirtNumber,
+                pace: selectedReserve.attributes.pace,
+                shooting: selectedReserve.attributes.shooting,
+                passing: selectedReserve.attributes.passing,
+                dribbling: selectedReserve.attributes.dribbling,
+                defending: selectedReserve.attributes.defending,
+                physical: selectedReserve.attributes.physical,
+                vision: selectedReserve.attributes.vision,
+                heading: selectedReserve.attributes.heading,
+                goalkeeping: selectedReserve.attributes.goalkeeping,
+                form: 75,
+                stamina: selectedReserve.stamina,
+                yellowCards: 0,
+                suspendedWeeks: 0,
+                injuryWeeks: 0,
+                seasonApps:
+                  selectedReserve.reserveStats?.appearances ??
+                  selectedReserve.seasonStats?.appearances ??
+                  0,
+                seasonGoals:
+                  selectedReserve.reserveStats?.goals ??
+                  selectedReserve.seasonStats?.goals ??
+                  0,
+                seasonAssists:
+                  selectedReserve.reserveStats?.assists ??
+                  selectedReserve.seasonStats?.assists ??
+                  0,
+                seasonCleanSheets:
+                  selectedReserve.reserveStats?.cleanSheets ??
+                  selectedReserve.seasonStats?.cleanSheets ??
+                  0,
+                seasonConceded: 0,
+                seasonSaves: 0,
+                seasonKeyDuelsWon: 0,
+                seasonMotmCount: 0,
+                seasonRedCards: 0,
+                seasonH2hDeltaSum: 0,
+                careerAwards: { goldenBoot: 0, goldenGlove: 0, ballonDor: 0 },
+                contract: selectedReserve.contract,
+                traits: selectedReserve.traits,
+              } as Player)
+            : null
+        }
+        roleLabel={
+          selectedReserve &&
+          (selectedReserve.age <= 21 || selectedReserve.contract?.isTwoWay)
+            ? 'Tim Cadangan U-21 (Cap-Exempt)'
+            : 'Tim Cadangan (Cap-Exempt)'
+        }
+        contractInfo={selectedReserve?.contract ?? null}
+        onClose={() => setSelectedReserve(null)}
+      />
     </div>
   );
 };

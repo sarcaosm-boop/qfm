@@ -436,7 +436,7 @@ export function executeGrandUnifiedWeeklyCycle(
     (workingClub.cashBalance ?? preOrganicCash) -
     (organicReport.updatedUserClub.cashBalance ?? preOrganicCash);
   const syncedCash = Math.max(
-    0,
+    -150,
     Math.round(
       (preOrganicCash + balancedLedger.netWeeklyCashDelta + Math.min(0, fineDiff)) *
         100

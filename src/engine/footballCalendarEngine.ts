@@ -189,21 +189,18 @@ export function buildAnnual52WeekCalendar(): CalendarWeekDescriptor[] {
       } else if (weekOfYear === 1 || weekOfYear === 2) {
         phase = 'MID_SEASON_BREAK';
         phaseTitle = 'Tengah Musim';
-        isTransferWindowOpen = true;
-        transferWindowLabel = 'Bursa Transfer Dibuka';
+        isTransferWindowOpen = false;
+        transferWindowLabel = null;
         activityHint =
-          'Jeda paruh musim tanpa pertandingan liga. Evaluasi target bersama Presiden Klub dan manfaatkan Bursa Transfer Januari.';
+          'Jeda paruh musim tanpa pertandingan liga. Bursa transfer tengah musim resmi dibuka pada Pekan 19–20 (MW 19–20).';
       } else if (weekOfYear >= 3 && weekOfYear <= 5) {
         phase = 'LEAGUE_SECOND_HALF';
         phaseTitle = 'Paruh Kedua';
         hasLeagueMatch = true;
-        isTransferWindowOpen = true;
-        transferWindowLabel =
-          weekOfYear === 5
-            ? 'Pekan Terakhir Bursa Transfer!'
-            : 'Bursa Transfer Dibuka';
+        isTransferWindowOpen = false;
+        transferWindowLabel = null;
         activityHint =
-          'Pertandingan liga berlanjut bersamaan dengan negosiasi akhir bursa transfer tengah musim.';
+          'Pertandingan liga berlanjut. Evaluasi kedalaman skuad menjelang jendela transfer tengah musim resmi.';
       } else if (weekOfYear >= 34 && weekOfYear <= 52) {
         phase = 'LEAGUE_FIRST_HALF';
         phaseTitle = 'Paruh Pertama';
@@ -244,6 +241,22 @@ export function buildAnnual52WeekCalendar(): CalendarWeekDescriptor[] {
   for (const idx of seasonOrderIndices) {
     if (calendar[idx].hasLeagueMatch && matchCounter <= 38) {
       calendar[idx].leagueMatchdayNumber = matchCounter;
+      // Aturan Resmi Bursa Transfer FIFA: Matchweek 1–18 & 21–38 TERTUTUP,
+      // hanya Matchweek 19–20 (Bursa Tengah Musim) yang dibuka selama musim liga berjalan.
+      if (matchCounter === 19 || matchCounter === 20) {
+        calendar[idx].isTransferWindowOpen = true;
+        calendar[idx].transferWindowLabel =
+          matchCounter === 20
+            ? 'Pekan Terakhir Bursa (MW 20)!'
+            : 'Bursa Tengah Musim (MW 19–20)';
+        calendar[idx].activityHint =
+          matchCounter === 20
+            ? 'Pekan terakhir Bursa Transfer Tengah Musim (MW 20). Selesaikan negosiasi antar-klub sebelum jendela ditutup.'
+            : 'Bursa Transfer Tengah Musim resmi dibuka (MW 19–20). Negosiasi transfer tunai dan barter aktif pekan ini.';
+      } else {
+        calendar[idx].isTransferWindowOpen = false;
+        calendar[idx].transferWindowLabel = null;
+      }
       matchCounter += 1;
     }
   }
@@ -259,10 +272,11 @@ export function getNextTransferWindowDescription(weekOfYear: number): string {
   if (info.isTransferWindowOpen) {
     return info.transferWindowLabel ?? 'Bursa Transfer Dibuka';
   }
-  if (normalized >= 34 && normalized <= 52) {
-    return 'Bursa transfer berikutnya dibuka pada Januari Pekan 1 (Jeda Tengah Musim).';
+  const md = info.leagueMatchdayNumber;
+  if ((md !== null && md < 19) || normalized >= 34 || normalized <= 3) {
+    return 'Bursa transfer berikutnya dibuka pada Pekan 19–20 (Bursa Tengah Musim FIFA).';
   }
-  return 'Bursa transfer berikutnya dibuka pada Juli Pekan 3 (Pra-Musim).';
+  return 'Bursa transfer berikutnya dibuka pada Offseason (Stage 5) & Pra-Musim (Pekan 29–33).';
 }
 
 export function getCalendarWeekInfo(weekOfYear: number): CalendarWeekDescriptor {

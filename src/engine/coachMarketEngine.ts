@@ -125,6 +125,137 @@ export function computeCoachSigningFee(coach: Coach, contractYears = 2): number 
   return Number((salary * (0.35 + years * 0.12)).toFixed(2));
 }
 
+export function computeCoachBuyoutFee(coach?: Coach | null): number {
+  if (!coach || isInterimCoach(coach) || !coach.currentClubId) return 0;
+  const salary = computeCoachAnnualSalary(coach);
+  const years = clamp(coach.contractYearsRemaining ?? 1.5, 0.5, 4);
+  return Number((salary * years * 0.85).toFixed(2));
+}
+
+export function getEmployedPoachableCoaches(
+  coaches: Record<string, Coach>,
+  clubs: Record<string, ClubState>,
+  excludeClubId: string
+): Array<{ coach: Coach; club: ClubState; buyoutFee: number }> {
+  const results: Array<{ coach: Coach; club: ClubState; buyoutFee: number }> = [];
+  for (const club of Object.values(clubs)) {
+    if (club.id === excludeClubId || !club.coachId) continue;
+    const coach = coaches[club.coachId];
+    if (!coach || isInterimCoach(coach)) continue;
+    results.push({
+      coach,
+      club,
+      buyoutFee: computeCoachBuyoutFee({ ...coach, currentClubId: club.id }),
+    });
+  }
+  return results.sort((a, b) => b.coach.rating - a.coach.rating);
+}
+
+export function computeCoachSquadTacticalFit(
+  coach: Coach,
+  squadPlayers: Player[]
+): { fitPercent: number; label: string; summary: string } {
+  if (squadPlayers.length === 0) {
+    return {
+      fitPercent: 65,
+      label: 'Cukup',
+      summary: 'Belum cukup data pemain untuk menilai kecocokan taktik.',
+    };
+  }
+  const avg = (fn: (p: Player) => number) =>
+    squadPlayers.reduce((sum, p) => sum + fn(p), 0) / squadPlayers.length;
+
+  const avgPass = avg((p) => p.passing ?? p.overall ?? p.baseOvr);
+  const avgPace = avg((p) => p.pace ?? p.overall ?? p.baseOvr);
+  const avgDef = avg((p) => p.defending ?? p.overall ?? p.baseOvr);
+  const avgDrib = avg((p) => p.dribbling ?? p.overall ?? p.baseOvr);
+  const avgPhys = avg((p) => p.physical ?? p.overall ?? p.baseOvr);
+  const avgVis = avg((p) => p.vision ?? p.overall ?? p.baseOvr);
+
+  const tac = String(coach.preferredTactic || '').toLowerCase();
+  let rawScore = 66;
+  let focusLabel = 'keseimbangan tim';
+
+  if (tac.includes('tiki') || tac.includes('overload')) {
+    rawScore = avgPass * 0.45 + avgVis * 0.35 + avgDrib * 0.2;
+    focusLabel = 'operan & visi lini tengah';
+  } else if (tac.includes('gegen') || tac.includes('high_line')) {
+    rawScore = avgPace * 0.4 + avgPhys * 0.35 + avgDef * 0.25;
+    focusLabel = 'kecepatan & tekanan tinggi';
+  } else if (tac.includes('counter') || tac.includes('wing')) {
+    rawScore = avgPace * 0.45 + avgDrib * 0.35 + avgPass * 0.2;
+    focusLabel = 'transisi cepat & sayap';
+  } else if (tac.includes('bus') || tac.includes('catenaccio')) {
+    rawScore = avgDef * 0.55 + avgPhys * 0.3 + avgPass * 0.15;
+    focusLabel = 'kedisiplinan bertahan';
+  } else {
+    rawScore = (avgPass + avgPace + avgDef + avgDrib + avgPhys) / 5;
+  }
+
+  const fitPercent = Math.round(clamp(rawScore * 1.05 - 4, 38, 98));
+  const label =
+    fitPercent >= 82
+      ? 'Sangat Cocok'
+      : fitPercent >= 70
+        ? 'Cocok'
+        : fitPercent >= 58
+          ? 'Adaptasi Sedang'
+          : 'Kurang Cocok';
+
+  return {
+    fitPercent,
+    label,
+    summary: `Kecocokan pada ${focusLabel}.`,
+  };
+}
+
+export function computeCoachClubInterest(
+  coach: Coach,
+  club: ClubState,
+  leagueRank = 10
+): {
+  interested: boolean;
+  prestigeScore: number;
+  requiredSalaryMultiplier: number;
+  reason: string;
+} {
+  const tierBase =
+    club.marketTier === 'ELITE'
+      ? 88
+      : club.marketTier === 'CONTENDER'
+        ? 78
+        : club.marketTier === 'MID_TABLE'
+          ? 68
+          : 58;
+  const rankBonus = clamp((11 - leagueRank) * 1.1, -9, 10);
+  const fanBonus = clamp(((club.supporterFanaticism ?? 70) - 65) * 0.18, -3, 6);
+  const prestigeScore = Math.round(clamp(tierBase + rankBonus + fanBonus, 40, 99));
+
+  const gap = coach.rating - prestigeScore;
+  if (gap >= 16) {
+    return {
+      interested: false,
+      prestigeScore,
+      requiredSalaryMultiplier: 1.4,
+      reason: `Reputasi klub (${prestigeScore}) belum sepadan dengan ambisi ${coach.name} (Rating ${coach.rating}).`,
+    };
+  }
+  if (gap >= 8) {
+    return {
+      interested: true,
+      prestigeScore,
+      requiredSalaryMultiplier: 1.2,
+      reason: 'Tertarik namun meminta premi reputasi (+20% gaji/kontrak).',
+    };
+  }
+  return {
+    interested: true,
+    prestigeScore,
+    requiredSalaryMultiplier: 1.0,
+    reason: 'Tertarik memimpin proyek klub ini.',
+  };
+}
+
 export function fireClubCoach(params: {
   club: ClubState;
   coach: Coach | undefined;
@@ -256,16 +387,20 @@ export function hireCoachForClub(params: {
   calendarWeek: number;
   season: number;
   isUserClub: boolean;
+  allowPoachBuyout?: boolean;
+  clubLeagueRank?: number;
   reason?: string;
 }): {
   ok: boolean;
   error?: string;
   updatedClub: ClubState;
+  updatedClubsMap?: Record<string, ClubState>;
   updatedCoaches: Record<string, Coach>;
   updatedPlayers: Record<string, Player>;
   totalCost: number;
   signingFee: number;
   severanceFee: number;
+  buyoutFee: number;
   events: CoachMarketEventRecord[];
 } {
   const {
@@ -277,20 +412,27 @@ export function hireCoachForClub(params: {
     calendarWeek,
     season,
     isUserClub,
+    allowPoachBuyout = false,
+    clubLeagueRank = 10,
   } = params;
   const years = clamp(Math.round(params.contractYears || 2), 1, 4);
 
   const employedMap = getActiveCoachClubMap(clubs);
-  if (employedMap[newCoach.id] && employedMap[newCoach.id].id !== club.id) {
+  const currentEmployerClub = employedMap[newCoach.id];
+  const isPoach = Boolean(
+    currentEmployerClub && currentEmployerClub.id !== club.id
+  );
+  if (isPoach && !allowPoachBuyout) {
     return {
       ok: false,
-      error: `${newCoach.name} saat ini sedang terikat kontrak dengan ${employedMap[newCoach.id].name}.`,
+      error: `${newCoach.name} saat ini sedang terikat kontrak dengan ${currentEmployerClub.name}. Aktifkan opsi tebus kontrak (buyout) untuk membajaknya.`,
       updatedClub: club,
       updatedCoaches: coaches,
       updatedPlayers: players,
       totalCost: 0,
       signingFee: 0,
       severanceFee: 0,
+      buyoutFee: 0,
       events: [],
     };
   }
@@ -305,6 +447,23 @@ export function hireCoachForClub(params: {
       totalCost: 0,
       signingFee: 0,
       severanceFee: 0,
+      buyoutFee: 0,
+      events: [],
+    };
+  }
+
+  const interest = computeCoachClubInterest(newCoach, club, clubLeagueRank);
+  if (isUserClub && !interest.interested) {
+    return {
+      ok: false,
+      error: interest.reason,
+      updatedClub: club,
+      updatedCoaches: coaches,
+      updatedPlayers: players,
+      totalCost: 0,
+      signingFee: 0,
+      severanceFee: 0,
+      buyoutFee: 0,
       events: [],
     };
   }
@@ -314,26 +473,81 @@ export function hireCoachForClub(params: {
     prevCoach && !isInterimCoach(prevCoach)
       ? computeCoachSeveranceFee(prevCoach)
       : 0;
-  const signingFee = computeCoachSigningFee(newCoach, years);
-  const totalCost = Number((signingFee + severanceFee).toFixed(2));
+  const buyoutFee = isPoach
+    ? computeCoachBuyoutFee({
+        ...newCoach,
+        currentClubId: currentEmployerClub.id,
+      })
+    : 0;
+  const signingFee = Number(
+    (computeCoachSigningFee(newCoach, years) * interest.requiredSalaryMultiplier).toFixed(2)
+  );
+  const totalCost = Number((signingFee + severanceFee + buyoutFee).toFixed(2));
   const currentCash = club.finances?.treasuryCash ?? 25;
 
-  if (isUserClub && currentCash < totalCost) {
+  if (isUserClub && currentCash < 0 && totalCost > 0) {
     return {
       ok: false,
-      error: `Dana kas klub (€${currentCash.toFixed(1)}M) tidak mencukupi biaya kontrak & kompensasi (€${totalCost.toFixed(1)}M).`,
+      error: `Embargo Transfer & Buyout Aktif: kas klub negatif (€${currentCash.toFixed(2)}M). Rekrutmen pelatih berbayar atau buyout (€${totalCost.toFixed(1)}M) dibekukan hingga kas kembali positif.`,
       updatedClub: club,
       updatedCoaches: coaches,
       updatedPlayers: players,
       totalCost,
       signingFee,
       severanceFee,
+      buyoutFee,
+      events: [],
+    };
+  }
+
+  if (isUserClub && currentCash < totalCost) {
+    return {
+      ok: false,
+      error: `Dana kas klub (€${currentCash.toFixed(1)}M) tidak mencukupi total biaya kontrak, pesangon & buyout (€${totalCost.toFixed(1)}M).`,
+      updatedClub: club,
+      updatedCoaches: coaches,
+      updatedPlayers: players,
+      totalCost,
+      signingFee,
+      severanceFee,
+      buyoutFee,
       events: [],
     };
   }
 
   const nextCoaches: Record<string, Coach> = { ...coaches };
+  const nextClubs: Record<string, ClubState> = { ...clubs };
   const events: CoachMarketEventRecord[] = [];
+
+  if (isPoach && currentEmployerClub) {
+    const employerInterim = createInterimCoachForClub(currentEmployerClub);
+    nextCoaches[employerInterim.id] = employerInterim;
+    nextClubs[currentEmployerClub.id] = {
+      ...currentEmployerClub,
+      coachId: employerInterim.id,
+      finances: currentEmployerClub.finances
+        ? {
+            ...currentEmployerClub.finances,
+            treasuryCash: Number(
+              ((currentEmployerClub.finances.treasuryCash ?? 0) + buyoutFee).toFixed(2)
+            ),
+          }
+        : currentEmployerClub.finances,
+    };
+    events.push({
+      id: `cm_poach_${currentEmployerClub.id}_${newCoach.id}_s${season}w${calendarWeek}`,
+      week: calendarWeek,
+      season,
+      clubId: currentEmployerClub.id,
+      clubName: currentEmployerClub.name,
+      coachId: newCoach.id,
+      coachName: newCoach.name,
+      type: 'INTERIM_ASSIGNED',
+      isUserClub: false,
+      feeMillions: buyoutFee,
+      reason: `Dibajak oleh ${club.name} (kompensasi buyout €${buyoutFee.toFixed(1)}M).`,
+    });
+  }
 
   if (prevCoach && !isInterimCoach(prevCoach)) {
     nextCoaches[prevCoach.id] = {
@@ -365,7 +579,9 @@ export function hireCoachForClub(params: {
     isUnemployed: false,
     isInterim: false,
     contractYearsRemaining: years,
-    annualSalary: computeCoachAnnualSalary(newCoach),
+    annualSalary: Number(
+      (computeCoachAnnualSalary(newCoach) * interest.requiredSalaryMultiplier).toFixed(2)
+    ),
     touchlineBanRemaining: 0,
   };
 
@@ -397,6 +613,7 @@ export function hireCoachForClub(params: {
       : club.finances,
     atmosphere: updatedAtmosphere ?? club.atmosphere,
   };
+  nextClubs[club.id] = updatedClub;
 
   // Moral skuad terangkat oleh energi pelatih baru
   const updatedPlayers: Record<string, Player> = { ...players };
@@ -421,20 +638,24 @@ export function hireCoachForClub(params: {
     coachName: newCoach.name,
     type: 'HIRED',
     isUserClub,
-    feeMillions: signingFee,
+    feeMillions: signingFee + buyoutFee,
     reason:
       params.reason ??
-      `Menandatangani kontrak ${years} tahun bersama ${club.name}.`,
+      (isPoach
+        ? `Tebus kontrak dari ${currentEmployerClub.name} (€${buyoutFee.toFixed(1)}M) selama ${years} tahun.`
+        : `Menandatangani kontrak ${years} tahun bersama ${club.name}.`),
   });
 
   return {
     ok: true,
     updatedClub,
+    updatedClubsMap: nextClubs,
     updatedCoaches: nextCoaches,
     updatedPlayers,
     totalCost,
     signingFee,
     severanceFee,
+    buyoutFee,
     events,
   };
 }

@@ -17,13 +17,24 @@ import {
   ClubState,
   LeagueHistoryState,
 } from '../engine/seasonEngine';
+import type { ClubHonourRecord } from '../engine/awardsAndReadinessEngine';
+import type { DynastyLedger } from '../types/dynastyLedger';
 import { ClubBadge } from './ClubBadge';
+
+export type HallOfFameMode =
+  | 'COMBINED'
+  | 'STATS_ARCHIVE_ONLY'
+  | 'WORLD_HOF'
+  | 'CLUB_HOF';
 
 interface HallOfFameTabProps {
   currentSeason: number;
   gamerClubId: string;
   clubs: Record<string, ClubState>;
   leagueHistory: LeagueHistoryState;
+  mode?: HallOfFameMode;
+  clubHonours?: ClubHonourRecord[];
+  dynastyLedger?: DynastyLedger;
 }
 
 type HofSubTab =
@@ -37,8 +48,17 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
   gamerClubId,
   clubs,
   leagueHistory,
+  mode = 'COMBINED',
+  clubHonours = [],
+  dynastyLedger,
 }) => {
-  const [subTab, setSubTab] = useState<HofSubTab>('SEASON_ARCHIVE');
+  const defaultTab: HofSubTab =
+    mode === 'WORLD_HOF'
+      ? 'ALL_TIME_RECORDS'
+      : mode === 'CLUB_HOF'
+        ? 'CLUB_ALL_TIME'
+        : 'SEASON_ARCHIVE';
+  const [subTab, setSubTab] = useState<HofSubTab>(defaultTab);
   const sortedSeasons = useMemo(
     () =>
       [...leagueHistory.seasonArchives].sort((a, b) => b.season - a.season),
@@ -103,16 +123,30 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
 
   return (
     <div className="space-y-5 pb-20 sm:pb-0">
-      {/* Header & 4 Sub-Tab Switcher */}
+      {/* Header & Mode-Scoped Sub-Tab Switcher */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 sm:p-5 space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h1 className="flex items-center gap-2 font-display text-lg font-extrabold text-amber-300 sm:text-xl">
               <Trophy className="h-5 w-5 text-amber-400" />
-              <span>Hall of Fame &amp; Penghargaan Permanen</span>
+              <span>
+                {mode === 'STATS_ARCHIVE_ONLY'
+                  ? 'Arsip Tabel Statistik Musiman'
+                  : mode === 'WORLD_HOF'
+                    ? 'World Hall of Fame'
+                    : mode === 'CLUB_HOF'
+                      ? 'Club Hall of Fame & Trophy Room'
+                      : 'Hall of Fame & Penghargaan Permanen'}
+              </span>
             </h1>
             <p className="mt-0.5 text-xs text-slate-400">
-              Arsip kejuaraan, peraih penghargaan individu &amp; klub, rekor sepanjang masa, serta legenda seluruh 20 klub.
+              {mode === 'STATS_ARCHIVE_ONLY'
+                ? 'Arsip statistik mentah dan rekap performa per musim kompetisi.'
+                : mode === 'WORLD_HOF'
+                  ? 'Rekor sepanjang masa seluruh liga, pemenang penghargaan tahunan, dan legenda pensiun lintas klub.'
+                  : mode === 'CLUB_HOF'
+                    ? 'Lemari trofi klub, top skor dan penampilan sepanjang masa klub, serta legenda internal klub.'
+                    : 'Arsip kejuaraan, peraih penghargaan individu & klub, rekor sepanjang masa, serta legenda seluruh 20 klub.'}
             </p>
           </div>
           <span className="rounded-full border border-slate-700 bg-slate-950 px-3 py-1 font-mono text-xs font-semibold text-slate-300">
@@ -120,55 +154,103 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
           </span>
         </div>
 
-        <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 lg:grid-cols-4">
-          <button
-            type="button"
-            onClick={() => setSubTab('SEASON_ARCHIVE')}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
-              subTab === 'SEASON_ARCHIVE'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <Award className="h-3.5 w-3.5 shrink-0" />
-            <span>Liga Per Musim</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('ALL_TIME_RECORDS')}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
-              subTab === 'ALL_TIME_RECORDS'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <Crown className="h-3.5 w-3.5 shrink-0" />
-            <span>Rekor All-Time Liga</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('CLUB_SEASON')}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
-              subTab === 'CLUB_SEASON'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <History className="h-3.5 w-3.5 shrink-0" />
-            <span>Rekap Klub / Musim</span>
-          </button>
-          <button
-            type="button"
-            onClick={() => setSubTab('CLUB_ALL_TIME')}
-            className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
-              subTab === 'CLUB_ALL_TIME'
-                ? 'bg-amber-400 text-slate-950'
-                : 'text-slate-400 hover:text-slate-100'
-            }`}
-          >
-            <Users className="h-3.5 w-3.5 shrink-0" />
-            <span>Klub All-Time &amp; Legenda</span>
-          </button>
+        {mode === 'CLUB_HOF' && clubHonours.length > 0 && (
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-amber-500/30 bg-amber-950/20 p-2.5">
+            {clubHonours.slice(0, 8).map((h) => (
+              <span
+                key={h.id}
+                className="inline-flex items-center gap-1 rounded-lg border border-amber-500/35 bg-amber-500/15 px-2 py-1 text-[10px] font-bold text-amber-200"
+              >
+                <Trophy className="h-3 w-3 shrink-0 text-amber-400" />
+                <span>
+                  M{h.season}: {h.label}
+                </span>
+              </span>
+            ))}
+          </div>
+        )}
+
+        <div
+          className={`grid gap-1.5 rounded-xl border border-slate-800 bg-slate-950 p-1 ${
+            mode === 'COMBINED'
+              ? 'grid-cols-2 lg:grid-cols-4'
+              : mode === 'STATS_ARCHIVE_ONLY'
+                ? 'hidden'
+                : 'grid-cols-2'
+          }`}
+        >
+          {(mode === 'COMBINED' || mode === 'STATS_ARCHIVE_ONLY') && (
+            <button
+              type="button"
+              onClick={() => setSubTab('SEASON_ARCHIVE')}
+              className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                subTab === 'SEASON_ARCHIVE'
+                  ? 'bg-amber-400 text-slate-950'
+                  : 'text-slate-400 hover:text-slate-100'
+              }`}
+            >
+              <Award className="h-3.5 w-3.5 shrink-0" />
+              <span>Liga Per Musim</span>
+            </button>
+          )}
+          {(mode === 'COMBINED' || mode === 'WORLD_HOF') && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSubTab('ALL_TIME_RECORDS')}
+                className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  subTab === 'ALL_TIME_RECORDS'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <Crown className="h-3.5 w-3.5 shrink-0" />
+                <span>Rekor All-Time Liga</span>
+              </button>
+              {mode === 'WORLD_HOF' && (
+                <button
+                  type="button"
+                  onClick={() => setSubTab('SEASON_ARCHIVE')}
+                  className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                    subTab === 'SEASON_ARCHIVE'
+                      ? 'bg-amber-400 text-slate-950'
+                      : 'text-slate-400 hover:text-slate-100'
+                  }`}
+                >
+                  <Award className="h-3.5 w-3.5 shrink-0" />
+                  <span>Pemenang Tahunan</span>
+                </button>
+              )}
+            </>
+          )}
+          {(mode === 'COMBINED' || mode === 'CLUB_HOF') && (
+            <>
+              <button
+                type="button"
+                onClick={() => setSubTab('CLUB_ALL_TIME')}
+                className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  subTab === 'CLUB_ALL_TIME'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <Users className="h-3.5 w-3.5 shrink-0" />
+                <span>Trofi &amp; Legenda Klub</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSubTab('CLUB_SEASON')}
+                className={`inline-flex min-h-[48px] items-center justify-center gap-1.5 rounded-lg px-3 text-xs font-bold transition-colors ${
+                  subTab === 'CLUB_SEASON'
+                    ? 'bg-amber-400 text-slate-950'
+                    : 'text-slate-400 hover:text-slate-100'
+                }`}
+              >
+                <History className="h-3.5 w-3.5 shrink-0" />
+                <span>Rekap Klub / Musim</span>
+              </button>
+            </>
+          )}
         </div>
       </div>
 
@@ -749,6 +831,84 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
               </div>
             );
           })()}
+
+          {dynastyLedger && (
+            <div className="space-y-4">
+              {Object.keys(dynastyLedger.allTimeRecords).length > 0 && (
+                <div className="rounded-2xl border border-amber-500/30 bg-slate-900/95 p-4 space-y-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <h2 className="flex items-center gap-2 font-display text-sm font-extrabold text-amber-300">
+                      <Crown className="h-4 w-4 text-amber-400" />
+                      <span>Rekor Sepanjang Masa Liga (Dynasty Ledger)</span>
+                    </h2>
+                    <span className="font-mono text-[10px] text-slate-400">
+                      {Object.keys(dynastyLedger.allTimeRecords).length}/10 Kategori Tercatat
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                    {Object.values(dynastyLedger.allTimeRecords).map((entry) => (
+                      <div
+                        key={entry.recordKey}
+                        className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs"
+                      >
+                        <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                          {entry.label}
+                        </div>
+                        <div className="mt-1 font-mono text-base font-extrabold text-amber-300">
+                          {entry.displayValue}
+                        </div>
+                        <div className="mt-0.5 truncate font-semibold text-white">
+                          {entry.holderName}
+                        </div>
+                        <div className="truncate text-[10px] text-slate-400">
+                          {entry.clubName} · {entry.seasonLabel}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {dynastyLedger.retiredLegends.length > 0 && (
+                <div className="rounded-2xl border border-emerald-500/25 bg-slate-900/95 p-4 space-y-3">
+                  <h2 className="flex items-center gap-2 font-display text-sm font-extrabold text-emerald-300">
+                    <Star className="h-4 w-4 text-emerald-400" />
+                    <span>Legenda Pensiun Lintas Klub</span>
+                  </h2>
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    {dynastyLedger.retiredLegends.slice(0, 12).map((leg) => (
+                      <div
+                        key={leg.playerId}
+                        className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="truncate font-bold text-white">
+                              {leg.name}
+                            </span>
+                            {leg.isWorldLegend && (
+                              <span className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[9px] font-bold text-amber-300">
+                                Dunia
+                              </span>
+                            )}
+                          </div>
+                          <div className="truncate text-[10px] text-slate-400">
+                            {leg.position} · {leg.primaryClubName} · Pensiun {leg.retiredSeason} (Usia {leg.retiredAge})
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono text-[10px] text-emerald-300">
+                          <div>{leg.careerStats.apps} Laga</div>
+                          <div>
+                            {leg.careerStats.goals}G {leg.careerStats.assists}A · {leg.careerStats.trophies}🏆
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       )}
 
@@ -1100,6 +1260,132 @@ export const HallOfFameTab: React.FC<HallOfFameTabProps> = ({
                   </table>
                 </div>
               </div>
+
+              {dynastyLedger && (() => {
+                const clubBucket = dynastyLedger.clubAllTimeRecords[selectedClub.id];
+                const clubRecords = clubBucket ? Object.values(clubBucket) : [];
+                const clubLegends = dynastyLedger.retiredLegends.filter(
+                  (l) => l.primaryClubId === selectedClub.id
+                );
+                const clubSeasonSummaries = dynastyLedger.archivedSeasons.filter(
+                  (s) => s.userClubSummary.clubId === selectedClub.id
+                );
+                if (
+                  clubRecords.length === 0 &&
+                  clubLegends.length === 0 &&
+                  clubSeasonSummaries.length === 0
+                ) {
+                  return (
+                    <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-5 text-center text-xs text-slate-400">
+                      <Trophy className="mx-auto mb-2 h-8 w-8 text-amber-400/50" />
+                      <div className="font-bold text-slate-200">
+                        Belum Ada Arsip Permanen untuk {selectedClub.name}
+                      </div>
+                      <p className="mt-1">
+                        Rekor klub, riwayat peringkat, trofi, dan legenda pensiun akan terekam otomatis ke IndexedDB setelah pekan pertandingan &amp; Musim 1 selesai.
+                      </p>
+                    </div>
+                  );
+                }
+                return (
+                  <div className="space-y-4">
+                    {clubSeasonSummaries.length > 0 && (
+                      <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-2.5">
+                        <h3 className="flex items-center gap-2 font-display text-sm font-extrabold text-amber-300">
+                          <History className="h-4 w-4 text-amber-400" />
+                          <span>Riwayat Peringkat &amp; Trofi {selectedClub.name}</span>
+                        </h3>
+                        <div className="space-y-1.5">
+                          {clubSeasonSummaries.map((s) => (
+                            <div
+                              key={`ledger-club-s-${s.seasonNumber}`}
+                              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-xs"
+                            >
+                              <div>
+                                <span className="font-bold text-white">
+                                  Musim {s.seasonLabel}
+                                </span>
+                                <span className="ml-2 text-slate-400">
+                                  Peringkat #{s.userClubSummary.finalRank} · {s.userClubSummary.points} Poin ({s.userClubSummary.won}M-{s.userClubSummary.drawn}S-{s.userClubSummary.lost}K)
+                                </span>
+                              </div>
+                              {s.userClubSummary.trophiesWon.length > 0 && (
+                                <div className="flex flex-wrap gap-1">
+                                  {s.userClubSummary.trophiesWon.map((t) => (
+                                    <span
+                                      key={t}
+                                      className="rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300"
+                                    >
+                                      {t}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {clubRecords.length > 0 && (
+                      <div className="rounded-2xl border border-amber-500/30 bg-slate-900/95 p-4 space-y-3">
+                        <h3 className="flex items-center gap-2 font-display text-sm font-extrabold text-amber-300">
+                          <Medal className="h-4 w-4 text-amber-400" />
+                          <span>Rekor Musiman Sepanjang Masa {selectedClub.name}</span>
+                        </h3>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4">
+                          {clubRecords.map((recItem) => (
+                            <div
+                              key={`${selectedClub.id}-${recItem.recordKey}`}
+                              className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs"
+                            >
+                              <div className="text-[10px] font-bold uppercase tracking-wide text-slate-400">
+                                {recItem.label}
+                              </div>
+                              <div className="mt-1 font-mono text-base font-extrabold text-amber-300">
+                                {recItem.displayValue}
+                              </div>
+                              <div className="truncate font-semibold text-white">
+                                {recItem.holderName}
+                              </div>
+                              <div className="text-[10px] text-slate-400">
+                                {recItem.seasonLabel}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                    {clubLegends.length > 0 && (
+                      <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-4 space-y-2">
+                        <h3 className="flex items-center gap-2 font-display text-sm font-extrabold text-emerald-300">
+                          <Sparkles className="h-4 w-4 text-emerald-400" />
+                          <span>Legenda Pensiun {selectedClub.name}</span>
+                        </h3>
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                          {clubLegends.map((leg) => (
+                            <div
+                              key={leg.playerId}
+                              className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 text-xs"
+                            >
+                              <div className="min-w-0">
+                                <div className="truncate font-bold text-white">
+                                  {leg.name}
+                                </div>
+                                <div className="text-[10px] text-slate-400">
+                                  {leg.position} · Pensiun {leg.retiredSeason}
+                                </div>
+                              </div>
+                              <div className="shrink-0 text-right font-mono text-[10px] text-amber-300">
+                                {leg.careerStats.apps}L · {leg.careerStats.goals}G {leg.careerStats.assists}A
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           )}
         </div>

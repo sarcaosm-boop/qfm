@@ -340,7 +340,12 @@ export function evaluateMatchCardIncidentV2(params: {
   }
 
   const projectedSeasonYellows = (player.yellowCardsSeason ?? 0) + 1;
-  const triggersAccumulation = projectedSeasonYellows % 5 === 0;
+  const triggersAccumulation =
+    projectedSeasonYellows === 5 ||
+    projectedSeasonYellows === 10 ||
+    (projectedSeasonYellows > 10 && projectedSeasonYellows % 5 === 0);
+  const suspensionMatches =
+    projectedSeasonYellows === 10 ? 2 : 1;
   let suspensionRecord: ActivePlayerSuspensionRecord | undefined;
 
   if (triggersAccumulation) {
@@ -348,8 +353,8 @@ export function evaluateMatchCardIncidentV2(params: {
       playerId: player.id,
       playerName: player.name,
       reason: 'YELLOW_ACCUMULATION',
-      reasonLabel: `Akumulasi ${projectedSeasonYellows} Kartu Kuning (Absen 1 laga)`,
-      matchesRemaining: 1,
+      reasonLabel: `Akumulasi ${projectedSeasonYellows} Kartu Kuning (Absen ${suspensionMatches} laga)`,
+      matchesRemaining: suspensionMatches,
     };
     if (isUserTeam) {
       upsertSingleMatchSuspension(suspensionRecord);
@@ -357,8 +362,8 @@ export function evaluateMatchCardIncidentV2(params: {
   }
 
   const tickerText = triggersAccumulation
-    ? `${minute}' YELLOW CARD! ${player.name} is booked—his fifth caution of the campaign triggers an automatic one-match suspension!`
-    : `${minute}' YELLOW CARD! ${player.name} goes into the referee's notebook.`;
+    ? `${minute}' KARTU KUNING! ${player.name} menerima kartu kuning ke-${projectedSeasonYellows} musim ini — otomatis absen ${suspensionMatches} laga berikutnya!`
+    : `${minute}' KARTU KUNING! ${player.name} dicatat dalam buku wasit.`;
 
   return {
     cardIssued: 'YELLOW',

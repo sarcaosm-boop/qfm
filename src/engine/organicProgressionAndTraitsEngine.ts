@@ -20,11 +20,23 @@ import {
   WeeklyFinancialLedger,
 } from './balancingAndAntiExploitEngine';
 import { computeWeeklyStaminaRecovery } from './fitnessSystem';
+import {
+  MASTER_TRAIT_BY_ID,
+  PHYSICAL_TO_MENTAL_CONVERSION_MAP,
+  arePlayerTraitsMutuallyExclusive,
+  enforcePlayerTraitCapAndExclusions,
+  inferMasterTraitPolarity,
+} from '../data/masterTraits100Catalog';
 
 export {
   calculate52WeekBalancedFinances,
   calculateBalancedWeeklyFinances,
 };
+export {
+  getPlayerSeasonOvrDelta,
+  loadSeasonOvrDeltaMap,
+  runWeeklyReserveAndYouthProgression,
+} from './systemsAuditAndBridgeEngine';
 export type { Balanced52WeekLedger, WeeklyFinancialLedger };
 
 export type TraitRarityTier = 'COMMON' | 'RARE';
@@ -425,7 +437,10 @@ function evaluateOrganicEntityTraitGrowth(params: {
   acquired?: { trait: TieredTraitDefinition; isEvolution: boolean };
 } {
   const { player, calendarWeek, earnedGrowthCredit } = params;
-  const currentTraits = normalizeDynamicTraitArray(player.traits);
+  let currentTraits = enforcePlayerTraitCapAndExclusions(
+    normalizeDynamicTraitArray(player.traits),
+    true
+  );
   const hasTraitId = (id: string) => currentTraits.some((t) => t.id === id);
 
   // EXP-04: Pemain pengganti menit akhir (< 25 menit) tidak memanen kredit evolusi trait
@@ -433,8 +448,81 @@ function evaluateOrganicEntityTraitGrowth(params: {
     return { updatedTraits: currentTraits };
   }
 
-  // Evolusi COMMON -> RARE setiap kelipatan 8 pekan
-  if (calendarWeek % 8 === 0) {
+  // Evaluasi periodik setiap 9 pekan (setara blok 8-10 laga)
+  if (calendarWeek % 9 === 0) {
+    // 1. Pemulihan trait negatif bila disiplin & kebugaran/forma membaik
+    const yellowCards =
+      player.yellowCardsSeason ?? player.yellowCardsAccumulated ?? 0;
+    const avgRating = player.seasonStats?.averageRating ?? 6.5;
+
+    if (yellowCards <= 1 && (hasTraitId('TR_PL_COM_HOTHEAD') || hasTraitId('PLT_41'))) {
+      currentTraits = currentTraits.filter(
+        (t) => t.id !== 'TR_PL_COM_HOTHEAD' && t.id !== 'PLT_41'
+      );
+    }
+    if (
+      avgRating >= 6.95 &&
+      (hasTraitId('TR_PL_COM_STREAKY') || hasTraitId('PLT_44'))
+    ) {
+      currentTraits = currentTraits.filter(
+        (t) => t.id !== 'TR_PL_COM_STREAKY' && t.id !== 'PLT_44'
+      );
+    }
+    if (
+      (player.injuryMatchesRemaining ?? 0) === 0 &&
+      player.stamina >= 80 &&
+      (hasTraitId('TR_PL_COM_GLASS') || hasTraitId('PLT_42'))
+    ) {
+      currentTraits = currentTraits.filter(
+        (t) => t.id !== 'TR_PL_COM_GLASS' && t.id !== 'PLT_42'
+      );
+    }
+
+    // 2. Konversi bertahap trait fisik -> mental/taktis untuk pemain usia >= 31 tahun
+    if (player.age >= 31) {
+      const physicalIdx = currentTraits.findIndex(
+        (t) => Boolean(PHYSICAL_TO_MENTAL_CONVERSION_MAP[t.id])
+      );
+      if (physicalIdx >= 0) {
+        const physTrait = currentTraits[physicalIdx];
+        const conv = PHYSICAL_TO_MENTAL_CONVERSION_MAP[physTrait.id];
+        const targetMaster = MASTER_TRAIT_BY_ID[conv.targetId];
+        if (targetMaster && !hasTraitId(conv.targetId)) {
+          const withoutPhysical = currentTraits.filter((t) => t.id !== physTrait.id);
+          const filtered = withoutPhysical.filter(
+            (t) => !arePlayerTraitsMutuallyExclusive(t.id, targetMaster.id)
+          );
+          const convertedDyn: DynamicTrait = {
+            id: targetMaster.id,
+            name: targetMaster.name,
+            polarity: inferMasterTraitPolarity(targetMaster),
+            description: targetMaster.description,
+            acquiredReason: conv.reason,
+          };
+          const nextEnforced = enforcePlayerTraitCapAndExclusions(
+            [...filtered, convertedDyn],
+            true
+          );
+          return {
+            updatedTraits: nextEnforced,
+            acquired: {
+              trait: {
+                id: targetMaster.id,
+                name: targetMaster.name,
+                role: 'PLAYER',
+                tier: 'RARE',
+                polarity: inferMasterTraitPolarity(targetMaster),
+                description: conv.reason,
+                modifiers: {},
+              },
+              isEvolution: true,
+            },
+          };
+        }
+      }
+    }
+
+    // 3. Evolusi COMMON -> RARE
     for (let i = 0; i < currentTraits.length; i++) {
       const def = TRAIT_MAP.get(currentTraits[i].id);
       if (
@@ -448,25 +536,34 @@ function evaluateOrganicEntityTraitGrowth(params: {
         if (rareDef) {
           currentTraits[i] = toDynamicTraitObject(rareDef);
           return {
-            updatedTraits: currentTraits,
+            updatedTraits: enforcePlayerTraitCapAndExclusions(currentTraits, true),
             acquired: { trait: rareDef, isEvolution: true },
           };
         }
       }
     }
-  }
 
-  // Perolehan trait baru organik tanpa batas slot setiap kelipatan 10 pekan
-  if (calendarWeek % 10 === 0) {
-    const yellowCards =
-      player.yellowCardsSeason ?? player.yellowCardsAccumulated ?? 0;
+    // 4. Perolehan trait baru organik (dibatasi 2 Gameplay + 1 Mental & anti-kontradiksi)
+    const tryAcquireTiered = (def: TieredTraitDefinition) => {
+      const compat = currentTraits.filter(
+        (t) => !arePlayerTraitsMutuallyExclusive(t.id, def.id)
+      );
+      const next = enforcePlayerTraitCapAndExclusions(
+        [...compat, toDynamicTraitObject(def)],
+        true
+      );
+      if (next.some((t) => t.id === def.id)) {
+        return {
+          updatedTraits: next,
+          acquired: { trait: def, isEvolution: false },
+        };
+      }
+      return null;
+    };
+
     if (yellowCards >= 4 && !hasTraitId('TR_PL_COM_HOTHEAD')) {
-      const def = TRAIT_MAP.get('TR_PL_COM_HOTHEAD')!;
-      currentTraits.push(toDynamicTraitObject(def));
-      return {
-        updatedTraits: currentTraits,
-        acquired: { trait: def, isEvolution: false },
-      };
+      const res = tryAcquireTiered(TRAIT_MAP.get('TR_PL_COM_HOTHEAD')!);
+      if (res) return res;
     }
 
     if (
@@ -475,12 +572,8 @@ function evaluateOrganicEntityTraitGrowth(params: {
       !hasTraitId('TR_PL_COM_LEADER') &&
       !hasTraitId('TR_PL_RAR_CAPTAIN')
     ) {
-      const def = TRAIT_MAP.get('TR_PL_COM_LEADER')!;
-      currentTraits.push(toDynamicTraitObject(def));
-      return {
-        updatedTraits: currentTraits,
-        acquired: { trait: def, isEvolution: false },
-      };
+      const res = tryAcquireTiered(TRAIT_MAP.get('TR_PL_COM_LEADER')!);
+      if (res) return res;
     }
 
     if (
@@ -489,16 +582,12 @@ function evaluateOrganicEntityTraitGrowth(params: {
       !hasTraitId('TR_PL_COM_ENGINE') &&
       !hasTraitId('TR_PL_RAR_METRONOME')
     ) {
-      const def = TRAIT_MAP.get('TR_PL_COM_ENGINE')!;
-      currentTraits.push(toDynamicTraitObject(def));
-      return {
-        updatedTraits: currentTraits,
-        acquired: { trait: def, isEvolution: false },
-      };
+      const res = tryAcquireTiered(TRAIT_MAP.get('TR_PL_COM_ENGINE')!);
+      if (res) return res;
     }
   }
 
-  return { updatedTraits: currentTraits };
+  return { updatedTraits: enforcePlayerTraitCapAndExclusions(currentTraits, true) };
 }
 
 /**

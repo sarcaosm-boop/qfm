@@ -1,6 +1,7 @@
 // src/components/MatchdayBroadcastOverlay.tsx
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { generateAssistantCoachPostMatchBriefing } from '../engine/footballBriefingEngine';
 import {
   AlertTriangle,
   ArrowDown,
@@ -3685,11 +3686,27 @@ export const MatchdayBroadcastOverlay: React.FC<
                   <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-400" />
                 )}
                 {isLiveComplete
-                  ? `FT ${latestEntry?.minute ?? 90}'`
+                  ? matchResult.walkoverResult?.triggered
+                    ? `WO ${matchResult.walkoverResult.minute}'`
+                    : `FT ${latestEntry?.displayMinuteLabel ?? `${latestEntry?.minute ?? 90}'`}`
                   : isPaused
-                    ? `JEDA ${latestEntry?.minute ?? 0}'`
-                    : `${latestEntry?.minute ?? 0}'`}
+                    ? `JEDA ${latestEntry?.displayMinuteLabel ?? `${latestEntry?.minute ?? 0}'`}`
+                    : `${latestEntry?.displayMinuteLabel ?? `${latestEntry?.minute ?? 0}'`}`}
               </span>
+              {(latestEntry?.minute ?? 0) >= 45 &&
+                (latestEntry?.minute ?? 0) <= 45 &&
+                (matchResult.stoppageTimeFirstHalf ?? 0) > 0 && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 ring-1 ring-amber-400/40">
+                    +{matchResult.stoppageTimeFirstHalf}&apos;
+                  </span>
+                )}
+              {(latestEntry?.minute ?? 0) >= 90 &&
+                !matchResult.walkoverResult?.triggered &&
+                (matchResult.stoppageTimeSecondHalf ?? 0) > 0 && (
+                  <span className="rounded bg-amber-500/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-300 ring-1 ring-amber-400/40">
+                    +{matchResult.stoppageTimeSecondHalf}&apos;
+                  </span>
+                )}
             </div>
 
             <div className="flex min-w-0 flex-1 items-center gap-1.5 text-left">
@@ -3704,6 +3721,12 @@ export const MatchdayBroadcastOverlay: React.FC<
               </span>
             </div>
           </div>
+
+          {isLiveComplete && matchResult.walkoverResult?.triggered && (
+            <div className="mx-auto mt-1.5 max-w-4xl rounded-xl border border-rose-500/55 bg-rose-950/60 px-3 py-1.5 text-center text-[11px] font-bold text-rose-100">
+              ⚖️ WALKOVER {matchResult.walkoverResult.awardedScore}: {matchResult.walkoverResult.reason}
+            </div>
+          )}
 
           {/* Baris 2: 3 Statistik Utama Ringkas + tombol lipat Detail Laga */}
           <div className="mx-auto mt-1.5 flex max-w-4xl items-center justify-between gap-2 text-[11px] font-mono tabular-nums">
@@ -4272,10 +4295,13 @@ export const MatchdayBroadcastOverlay: React.FC<
                 const isGoal = entry.eventType === 'GOAL';
                 const isCard = entry.eventType === 'CARD';
                 const isRedCard = isCard && entry.badge === 'KARTU MERAH';
+                const isCooling = Boolean(entry.isCoolingBreak);
+                const isVarSaot = Boolean(entry.isVarEvent || entry.isSaotOffside);
                 const isSkyAccent =
                   entry.eventType === 'SUBSTITUTION' ||
                   entry.eventType === 'INJURY' ||
-                  entry.eventType === 'GREAT_SAVE';
+                  entry.eventType === 'GREAT_SAVE' ||
+                  isCooling;
 
                 const cardShellCls = isGoal
                   ? 'border border-emerald-400/40 border-l-4 border-l-emerald-400 bg-emerald-950/50 p-3'
@@ -4283,11 +4309,13 @@ export const MatchdayBroadcastOverlay: React.FC<
                     ? isRedCard
                       ? 'border border-rose-500/45 border-l-4 border-l-rose-500 bg-rose-950/35 p-3'
                       : 'border border-amber-400/45 border-l-4 border-l-amber-400 bg-amber-950/25 p-3'
-                    : isSkyAccent
-                      ? 'border border-sky-400/40 border-l-4 border-l-sky-400 bg-sky-950/30 p-3'
-                      : grounded
-                        ? 'border border-slate-800/80 bg-slate-900/55 px-3 py-2.5'
-                        : `border p-3 ${vis.cardCls}`;
+                    : isVarSaot
+                      ? 'border border-violet-400/45 border-l-4 border-l-violet-400 bg-violet-950/35 p-3'
+                      : isSkyAccent
+                        ? 'border border-sky-400/40 border-l-4 border-l-sky-400 bg-sky-950/30 p-3'
+                        : grounded
+                          ? 'border border-slate-800/80 bg-slate-900/55 px-3 py-2.5'
+                          : `border p-3 ${vis.cardCls}`;
 
                 const badgeStyleCls = isGoal
                   ? 'border-emerald-300/60 bg-emerald-400 text-slate-950 font-extrabold'
@@ -4295,9 +4323,11 @@ export const MatchdayBroadcastOverlay: React.FC<
                     ? isRedCard
                       ? 'border-rose-300/70 bg-rose-600 text-white font-extrabold'
                       : 'border-amber-300/70 bg-amber-400 text-slate-950 font-extrabold'
-                    : isSkyAccent
-                      ? 'border-sky-300/60 bg-sky-500/25 text-sky-100 font-extrabold'
-                      : `${vis.badgeCls} ${grounded ? 'font-semibold' : 'font-extrabold'}`;
+                    : isVarSaot
+                      ? 'border-violet-300/70 bg-violet-500/30 text-violet-100 font-extrabold'
+                      : isSkyAccent
+                        ? 'border-sky-300/60 bg-sky-500/25 text-sky-100 font-extrabold'
+                        : `${vis.badgeCls} ${grounded ? 'font-semibold' : 'font-extrabold'}`;
 
                 const minBadgeCls = isGoal
                   ? 'bg-emerald-400 text-slate-950'
@@ -4305,13 +4335,18 @@ export const MatchdayBroadcastOverlay: React.FC<
                     ? isRedCard
                       ? 'bg-rose-500 text-white'
                       : 'bg-amber-400 text-slate-950'
-                    : isSkyAccent
-                      ? 'bg-sky-500/30 text-sky-100'
-                      : vis.minCls;
+                    : isVarSaot
+                      ? 'bg-violet-500/35 text-violet-100'
+                      : isSkyAccent
+                        ? 'bg-sky-500/30 text-sky-100'
+                        : vis.minCls;
+
+                const minuteChipLabel =
+                  entry.displayMinuteLabel ?? `${entry.minute}'`;
 
                 return (
                   <div
-                    key={`live-${entry.minute}-${entry.eventType}-${idx}`}
+                    key={`live-${entry.minute}-${entry.stoppageExtraMinute ?? 0}-${entry.eventType}-${idx}`}
                     onClick={
                       isActiveTypingCard ? handleFinishCurrentEntry : undefined
                     }
@@ -4322,9 +4357,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                     }`}
                   >
                     <span
-                      className={`mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-extrabold tabular-nums ${minBadgeCls}`}
+                      className={`mt-0.5 flex h-8 min-w-[2rem] shrink-0 items-center justify-center rounded-full px-1 font-mono text-[10px] font-extrabold tabular-nums ${minBadgeCls}`}
                     >
-                      {entry.minute}&apos;
+                      {minuteChipLabel}
                     </span>
 
                     <div className="min-w-0 flex-1 space-y-1">
@@ -4869,7 +4904,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                   </div>
                 )}
 
-                {/* 11 Pemain Aktif + 7 Cadangan */}
+                {/* 11 Pemain Aktif + 9 Cadangan (Aturan FIFA/IFAB) */}
                 {(() => {
                   const userCtx =
                     frozenModalState.userSide === 'HOME'
@@ -4887,7 +4922,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                           (pair) => pair.playerInId === pt.player.id
                         )
                     )
-                    .slice(0, 7);
+                    .slice(0, 9);
                   const subsRemaining = Math.max(
                     0,
                     5 - userCtx.subsUsed - pendingSubPairs.length
@@ -5802,6 +5837,30 @@ export const MatchdayBroadcastOverlay: React.FC<
                           broadcast.phase3PostMatch.newspaperHeadline}
                       </p>
                     </div>
+
+                    {/* Evaluasi Asisten Pelatih (2-3 baris otomatis) */}
+                    {(() => {
+                      const reviewLines = generateAssistantCoachPostMatchBriefing({
+                        result: matchResult,
+                        gamerClubId: gamerClubId ?? matchResult.homeClubId,
+                      });
+                      if (reviewLines.length === 0) return null;
+                      return (
+                        <div className="rounded-2xl border border-emerald-500/35 bg-emerald-950/20 p-3 text-xs">
+                          <div className="mb-1.5 text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">
+                            Evaluasi Asisten Pelatih
+                          </div>
+                          <ul className="space-y-1 text-[11px] leading-relaxed text-slate-200">
+                            {reviewLines.map((line, i) => (
+                              <li key={i} className="flex gap-1.5">
+                                <span className="text-emerald-400">•</span>
+                                <span>{line}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      );
+                    })()}
 
                     {/* Sorotan Kinerja Wasit (Multi-Trigger Referee Scrutiny) */}
                     {matchResult.refereeScrutiny && (

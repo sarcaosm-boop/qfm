@@ -11,7 +11,11 @@ import {
   type DynastyPlayer,
   estimateFairMarketSalary,
 } from './cbaCapAndDraftEngine';
-import { calculateAdjustedPlayerValuation } from './balancingAndAntiExploitEngine';
+import {
+  calculateAdjustedPlayerValuation,
+  evaluateFfpTransferPurchaseGate,
+  type FfpTransferSanction,
+} from './balancingAndAntiExploitEngine';
 import type { DynamicRivalryRecord } from './disputesAndRivalriesEngine';
 import { getSeededUnitFloat } from './careerSeedAndMatchLockEngine';
 import type { DynastyPlayerEntity, TacticalPosition } from '../types/dynasty';
@@ -74,12 +78,84 @@ export interface CashTransferTransactionRecord {
   summary: string;
 }
 
+export type PositionNeedTag = 'KRITIS' | 'DIBUTUHKAN' | 'CUKUP' | 'PADAT';
+
+export interface SquadPositionNeed {
+  position: string;
+  count: number;
+  bestOverall: number;
+  tag: PositionNeedTag;
+  label: string;
+}
+
 export interface CashNegotiationResult {
   decision: 'ACCEPTED' | 'COUNTER' | 'REJECTED';
   counterOfferMillions?: number;
   message: string;
   agreedSalaryMillions?: number;
   agreedYears?: number;
+  stage1ClubStance?: {
+    passed: boolean;
+    label: string;
+    detail: string;
+  };
+  stage2PlayerWillingness?: {
+    passed: boolean;
+    label: string;
+    score: number; // 0..100
+    detail: string;
+  };
+  capSpaceAfterMillions?: number;
+  positionNeedTag?: PositionNeedTag;
+}
+
+export function evaluateSquadPositionNeed(
+  roster: DynastyPlayer[],
+  position: string
+): SquadPositionNeed {
+  const posKey = String(position || 'CM').toUpperCase();
+  const samePos = roster.filter(
+    (p) => !p.contract?.isTwoWay && String(p.position).toUpperCase() === posKey
+  );
+  const count = samePos.length;
+  const bestOverall =
+    samePos.length > 0 ? Math.max(...samePos.map((p) => p.overall)) : 0;
+
+  const isGk = posKey === 'GK';
+  if (count === 0 || (isGk && count < 2)) {
+    return {
+      position: posKey,
+      count,
+      bestOverall,
+      tag: 'KRITIS',
+      label: `Kebutuhan Kritis (${count} pemain)`,
+    };
+  }
+  if (count === 1 || bestOverall < 72) {
+    return {
+      position: posKey,
+      count,
+      bestOverall,
+      tag: 'DIBUTUHKAN',
+      label: `Dibutuhkan (${count} pemain)`,
+    };
+  }
+  if (count >= (isGk ? 3 : 4)) {
+    return {
+      position: posKey,
+      count,
+      bestOverall,
+      tag: 'PADAT',
+      label: `Posisi Padat (${count} pemain)`,
+    };
+  }
+  return {
+    position: posKey,
+    count,
+    bestOverall,
+    tag: 'CUKUP',
+    label: `Cukup (${count} pemain)`,
+  };
 }
 
 function clamp(v: number, min: number, max: number): number {
@@ -382,30 +458,97 @@ export function buildMarketListingsForUser(params: {
 export function evaluateCashBuyOffer(params: {
   listing: CashMarketListing;
   offeredFeeMillions: number;
+  offeredSalaryMillions?: number;
   buyerTreasuryCash: number;
   buyerRosterCount: number;
   buyerGkCount: number;
+  buyerLeagueRank?: number;
+  buyerPopularity?: number;
+  buyerRoster?: DynastyPlayer[];
+  buyerCurrentPayroll?: number;
+  buyerSecondApron?: number;
   sellerRosterCount: number;
   sellerGkCount: number;
+  sellerPopularity?: number;
   isTransferWindowOpen: boolean;
+  activeFfpSanction?: FfpTransferSanction;
+  seasonTransferSpendMillions?: number;
+  seasonTransferSalesMillions?: number;
   seedKey?: string;
 }): CashNegotiationResult {
   const {
     listing,
     offeredFeeMillions,
+    offeredSalaryMillions,
     buyerTreasuryCash,
     buyerRosterCount,
     buyerGkCount,
+    buyerLeagueRank = 10,
+    buyerPopularity = 65,
+    buyerRoster,
+    buyerCurrentPayroll,
+    buyerSecondApron = CBA_CONSTANTS.SECOND_APRON,
     sellerRosterCount,
     sellerGkCount,
+    sellerPopularity = 65,
     isTransferWindowOpen,
+    activeFfpSanction,
+    seasonTransferSpendMillions,
+    seasonTransferSalesMillions,
     seedKey,
   } = params;
+
+  const posNeed = buyerRoster
+    ? evaluateSquadPositionNeed(buyerRoster, listing.player.position)
+    : undefined;
+  const fairSalary = listing.valuation.annualSalaryEstimate;
+  const proposedSalary = round2(
+    Math.max(
+      CBA_CONSTANTS.VETERAN_MINIMUM,
+      offeredSalaryMillions && offeredSalaryMillions > 0
+        ? offeredSalaryMillions
+        : fairSalary
+    )
+  );
+  const currentPayroll =
+    typeof buyerCurrentPayroll === 'number'
+      ? buyerCurrentPayroll
+      : buyerRoster
+        ? buyerRoster
+            .filter((p) => !p.contract?.isTwoWay)
+            .reduce((sum, p) => sum + (p.contract?.annualSalary ?? 0), 0)
+        : undefined;
+  const capSpaceAfterMillions =
+    typeof currentPayroll === 'number'
+      ? round2(buyerSecondApron - (currentPayroll + proposedSalary))
+      : undefined;
 
   if (!isTransferWindowOpen) {
     return {
       decision: 'REJECTED',
-      message: 'Jendela transfer sedang tertutup. Pembelian pemain hanya dapat dilakukan saat bursa transfer dibuka.',
+      message: 'Jendela transfer sedang tertutup. Pembelian pemain hanya dapat dilakukan saat bursa transfer resmi FIFA dibuka (MW 19–20, Pra-Musim, atau Offseason Stage 5).',
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
+    };
+  }
+
+  const ffpGate = evaluateFfpTransferPurchaseGate({
+    activeFfpSanction,
+    seasonTransferSpendMillions,
+    seasonTransferSalesMillions,
+    offeredFeeMillions,
+  });
+  if (!ffpGate.allowed) {
+    return {
+      decision: 'REJECTED',
+      capSpaceAfterMillions,
+      positionNeedTag: posNeed?.tag,
+      stage1ClubStance: {
+        passed: false,
+        label: 'Sanksi FFP',
+        detail: ffpGate.reason ?? 'Transaksi dibatasi oleh aturan FIFA FFP.',
+      },
+      message: ffpGate.reason ?? 'Pembelian diblokir oleh sanksi FIFA Financial Fair Play.',
     };
   }
 
@@ -413,6 +556,8 @@ export function evaluateCashBuyOffer(params: {
     return {
       decision: 'REJECTED',
       message: listing.valuation.transferBlockedReason,
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
     };
   }
 
@@ -420,6 +565,41 @@ export function evaluateCashBuyOffer(params: {
     return {
       decision: 'REJECTED',
       message: `Skuad utama sudah penuh (${buyerRosterCount}/${CBA_CONSTANTS.ROSTER_MAX}). Jual atau kirim pemain ke Tim Cadangan terlebih dahulu.`,
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
+    };
+  }
+
+  // Validasi batas keras CBA Salary Cap (Second Apron)
+  if (
+    typeof currentPayroll === 'number' &&
+    currentPayroll + proposedSalary > buyerSecondApron &&
+    proposedSalary > CBA_CONSTANTS.VETERAN_MINIMUM
+  ) {
+    return {
+      decision: 'REJECTED',
+      capSpaceAfterMillions,
+      positionNeedTag: posNeed?.tag,
+      stage1ClubStance: {
+        passed: false,
+        label: 'Diblokir Cap',
+        detail: `Total gaji akan menembus batas Second Apron (€${buyerSecondApron.toFixed(1)}M).`,
+      },
+      message: `Transfer diblokir CBA Salary Cap: gaji ${listing.player.name} (€${proposedSalary.toFixed(2)}M) membuat total gaji melampaui Second Apron €${buyerSecondApron.toFixed(1)}M.`,
+    };
+  }
+
+  if (buyerTreasuryCash < 0) {
+    return {
+      decision: 'REJECTED',
+      capSpaceAfterMillions,
+      positionNeedTag: posNeed?.tag,
+      stage1ClubStance: {
+        passed: false,
+        label: 'Embargo Kas',
+        detail: `Kas klub negatif (€${buyerTreasuryCash.toFixed(2)}M). Transfer tunai dibekukan hingga kas kembali positif.`,
+      },
+      message: `Embargo Transfer & Buyout Aktif: kas klub negatif (€${buyerTreasuryCash.toFixed(2)}M). Hanya Free Agent murah (≤ €1,00M), Rookie Draft, & promosi Youth yang diizinkan.`,
     };
   }
 
@@ -427,12 +607,21 @@ export function evaluateCashBuyOffer(params: {
     return {
       decision: 'REJECTED',
       message: 'Kas klub tidak mencukupi untuk memenuhi nominal tawaran transfer ini.',
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
     };
   }
 
   if (sellerRosterCount <= 18 || (listing.player.position === 'GK' && sellerGkCount <= 1)) {
     return {
       decision: 'REJECTED',
+      stage1ClubStance: {
+        passed: false,
+        label: 'Skuad Tipis',
+        detail: `${listing.sellerClubName} tidak punya pelapis memadai.`,
+      },
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
       message: `${listing.sellerClubName} menolak melepas ${listing.player.name} karena kedalaman skuad mereka tidak mencukupi.`,
     };
   }
@@ -449,33 +638,106 @@ export function evaluateCashBuyOffer(params: {
   const moodJitter = (getSeededUnitFloat(seedHash, listing.id) - 0.5) * 0.08;
   const acceptFloor = round2(listing.valuation.minimumAcceptMillions * (1 + moodJitter));
 
-  if (offeredFeeMillions >= acceptFloor) {
-    const agreedYears = listing.player.age <= 24 ? 4 : listing.player.age <= 29 ? 3 : 2;
+  // === TAHAP 1: SIKAP KLUB PENJUAL ===
+  if (offeredFeeMillions < acceptFloor) {
+    if (offeredFeeMillions >= listing.valuation.fairValueMillions * 0.72) {
+      const counter = round2(
+        Math.max(
+          offeredFeeMillions + 0.35,
+          (acceptFloor + listing.valuation.askingPriceMillions) / 2
+        )
+      );
+      return {
+        decision: 'COUNTER',
+        counterOfferMillions: counter,
+        positionNeedTag: posNeed?.tag,
+        capSpaceAfterMillions,
+        stage1ClubStance: {
+          passed: false,
+          label: 'Ajukan Harga Balik',
+          detail: `${listing.sellerClubName} meminta €${counter.toFixed(2)}M.`,
+        },
+        message: `[Tahap 1 · Klub] ${listing.sellerClubName} menilai tawaran masih di bawah harga jual. Mereka mengajukan angka balik €${counter.toFixed(2)}M.`,
+      };
+    }
+
     return {
-      decision: 'ACCEPTED',
-      agreedSalaryMillions: listing.valuation.annualSalaryEstimate,
-      agreedYears,
-      message: `${listing.sellerClubName} menerima tawaran tunai sebesar €${offeredFeeMillions.toFixed(2)}M untuk ${listing.player.name}${gkNeedNote}.`,
+      decision: 'REJECTED',
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
+      stage1ClubStance: {
+        passed: false,
+        label: 'Menolak Keras',
+        detail: 'Selisih terlalu jauh dari valuasi pasar.',
+      },
+      message: `[Tahap 1 · Klub] ${listing.sellerClubName} menolak tegas tawaran tersebut karena terpaut terlalu jauh dari valuasi ${listing.player.name}.`,
     };
   }
 
-  if (offeredFeeMillions >= listing.valuation.fairValueMillions * 0.72) {
-    const counter = round2(
-      Math.max(
-        offeredFeeMillions + 0.35,
-        (acceptFloor + listing.valuation.askingPriceMillions) / 2
-      )
-    );
+  const stage1ClubStance = {
+    passed: true,
+    label: 'Sepakat Biaya Transfer',
+    detail: `${listing.sellerClubName} menerima biaya €${offeredFeeMillions.toFixed(2)}M.`,
+  };
+
+  // === TAHAP 2: KEINGINAN PEMAIN (REPUTASI, POPULARITAS, GAJI, PERAN SKUAD, RIVALITAS) ===
+  let willingnessScore = 62;
+  const rankDelta = listing.sellerLeagueRank - buyerLeagueRank; // positif = pindah ke klub lebih tinggi
+  willingnessScore += clamp(rankDelta * 2.2, -16, 18);
+
+  const popularityBonus = clamp((buyerPopularity - 60) * 0.28 + (buyerPopularity - sellerPopularity) * 0.12, -10, 12);
+  willingnessScore += popularityBonus;
+
+  const wageRatio = proposedSalary / Math.max(0.35, fairSalary);
+  if (wageRatio >= 1.15) willingnessScore += 18;
+  else if (wageRatio >= 1.0) willingnessScore += 10;
+  else if (wageRatio >= 0.85) willingnessScore -= 8;
+  else willingnessScore -= 28;
+
+  if (posNeed) {
+    if (posNeed.tag === 'KRITIS' || posNeed.tag === 'DIBUTUHKAN') {
+      willingnessScore += 12; // jaminan menit bermain utama
+    } else if (posNeed.tag === 'PADAT' && listing.player.overall <= posNeed.bestOverall) {
+      willingnessScore -= 14; // persaingan ketat di posisi yang sama
+    }
+  }
+  if (listing.isRivalClub) willingnessScore -= 12;
+  if ((listing.player.contract?.yearsRemaining ?? 2) <= 1) willingnessScore += 10;
+
+  willingnessScore = Math.round(clamp(willingnessScore, 10, 99));
+
+  if (willingnessScore < 45) {
+    const suggestedWage = round2(fairSalary * 1.15);
     return {
-      decision: 'COUNTER',
-      counterOfferMillions: counter,
-      message: `${listing.sellerClubName} menilai tawaran masih di bawah harga jual. Mereka mengajukan angka balik €${counter.toFixed(2)}M.`,
+      decision: 'REJECTED',
+      stage1ClubStance,
+      positionNeedTag: posNeed?.tag,
+      capSpaceAfterMillions,
+      stage2PlayerWillingness: {
+        passed: false,
+        label: 'Pemain Menolak',
+        score: willingnessScore,
+        detail: `Minat bergabung ${willingnessScore}% — tawarkan gaji lebih tinggi (~€${suggestedWage.toFixed(2)}M) atau tunggu reputasi klub naik.`,
+      },
+      message: `[Tahap 2 · Pemain] ${listing.sellerClubName} sudah sepakat, namun ${listing.player.name} menolak pindah (minat ${willingnessScore}%). Pertimbangkan menaikkan tawaran gaji ke sekitar €${suggestedWage.toFixed(2)}M/thn.`,
     };
   }
 
+  const agreedYears = listing.player.age <= 24 ? 4 : listing.player.age <= 29 ? 3 : 2;
   return {
-    decision: 'REJECTED',
-    message: `${listing.sellerClubName} menolak tegas tawaran tersebut karena terpaut terlalu jauh dari valuasi ${listing.player.name}.`,
+    decision: 'ACCEPTED',
+    agreedSalaryMillions: proposedSalary,
+    agreedYears,
+    stage1ClubStance,
+    positionNeedTag: posNeed?.tag,
+    capSpaceAfterMillions,
+    stage2PlayerWillingness: {
+      passed: true,
+      label: willingnessScore >= 75 ? 'Sangat Antusias' : 'Bersedia Bergabung',
+      score: willingnessScore,
+      detail: `Sepakat gaji €${proposedSalary.toFixed(2)}M/thn (${agreedYears} thn).`,
+    },
+    message: `Transfer selesai! ${listing.sellerClubName} menerima €${offeredFeeMillions.toFixed(2)}M dan ${listing.player.name} setuju bergabung${gkNeedNote} (minat ${willingnessScore}%).`,
   };
 }
 

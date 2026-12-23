@@ -240,26 +240,16 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                 const rankColor =
                   row.rank === 1
                     ? 'text-amber-300'
-                    : row.rank <= 4
+                    : row.rank <= 10
                       ? 'text-emerald-300'
-                      : row.rank === 5
-                        ? 'text-sky-300'
-                        : row.rank === 6
-                          ? 'text-violet-300'
-                          : row.rank >= 18
-                            ? 'text-rose-400'
-                            : 'text-slate-300';
+                      : 'text-sky-300';
 
                 const zoneBorder =
-                  row.rank <= 4
-                    ? 'border-l-4 border-l-emerald-500'
-                    : row.rank === 5
-                      ? 'border-l-4 border-l-sky-500'
-                      : row.rank === 6
-                        ? 'border-l-4 border-l-violet-500'
-                        : row.rank >= 18
-                          ? 'border-l-4 border-l-rose-500'
-                          : 'border-l-4 border-l-transparent';
+                  row.rank === 1
+                    ? 'border-l-4 border-l-amber-400'
+                    : row.rank <= 10
+                      ? 'border-l-4 border-l-emerald-500'
+                      : 'border-l-4 border-l-sky-500/70';
 
                 const rankDelta =
                   row.played > 0 && row.previousRank > 0
@@ -433,23 +423,19 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
           </table>
         </div>
 
-        {/* Zone Color Legend */}
+        {/* Pure 3-Impact Standings Legend (No Promotion/Relegation/Cups) */}
         <div className="flex flex-wrap items-center gap-x-5 gap-y-2 border-t border-slate-800 bg-slate-950/60 px-4 py-2.5 text-[11px] text-slate-400 sm:px-5">
           <span className="inline-flex items-center gap-1.5">
+            <span className="h-2.5 w-2.5 rounded-sm bg-amber-400" />
+            <span>#1 Juara Klasemen &amp; Bonus Kas Tertinggi</span>
+          </span>
+          <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm bg-emerald-500" />
-            <span>#1–4 Liga Champions</span>
+            <span>#2–10 Papan Atas (Naik Popularitas &amp; Bonus Kas)</span>
           </span>
           <span className="inline-flex items-center gap-1.5">
             <span className="h-2.5 w-2.5 rounded-sm bg-sky-500" />
-            <span>#5 Liga Europa</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm bg-violet-500" />
-            <span>#6 Conference League</span>
-          </span>
-          <span className="inline-flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-sm bg-rose-500" />
-            <span>#18–20 Zona Degradasi</span>
+            <span>#11–20 Prioritas Rookie Draft Teratas (#20 = Pick #1 · Tanpa Degradasi)</span>
           </span>
         </div>
       </div>
@@ -518,9 +504,35 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                 </div>
 
                 <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
-                  <div className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
-                    {card.appearances}/{card.totalSeasonMatches} Laga •{' '}
-                    {card.minutesPlayed} Menit
+                  <div className="flex flex-wrap items-center justify-between gap-1.5">
+                    <div className="inline-flex items-center rounded-md border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] font-bold text-amber-200 tabular-nums">
+                      {card.appearances}/{card.totalSeasonMatches} Laga •{' '}
+                      {card.minutesPlayed} Menit
+                    </div>
+                    {(() => {
+                      const matchesPlayed = Math.max(1, card.totalSeasonMatches);
+                      const isYoung = card.awardKey === 'YOUNG_PLAYER_OF_THE_SEASON';
+                      const minReq = Math.max(
+                        1,
+                        Math.ceil(matchesPlayed * (isYoung ? 0.5 : 0.6))
+                      );
+                      const isEligible = card.appearances >= minReq;
+                      return (
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[9px] font-extrabold ${
+                            isEligible
+                              ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                              : 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          }`}
+                        >
+                          {isEligible
+                            ? isYoung
+                              ? 'Lolos ≥50% & ≤21'
+                              : 'Lolos ≥60% Laga'
+                            : `Min ${minReq} Laga`}
+                        </span>
+                      );
+                    })()}
                   </div>
                   <p className="text-[11px] leading-snug text-slate-400">
                     {card.qualificationNote}
@@ -623,6 +635,13 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                 metricColor = 'text-violet-300';
               }
 
+              const totalPlayedLeague = Math.max(
+                1,
+                currentWeek ?? standings[0]?.played ?? 1
+              );
+              const minRegularApps = Math.max(1, Math.ceil(totalPlayedLeague * 0.6));
+              const isEligibleRegular = (p.seasonApps ?? 0) >= minRegularApps;
+
               return (
                 <div
                   key={p.id}
@@ -633,12 +652,25 @@ export const StandingsStatsTab: React.FC<StandingsStatsTabProps> = ({
                       {idx + 1}
                     </span>
                     <div className="min-w-0">
-                      <div
-                        className={`truncate text-sm font-semibold ${
-                          isGamer ? 'text-emerald-300' : 'text-slate-100'
-                        }`}
-                      >
-                        {p.name}
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`truncate text-sm font-semibold ${
+                            isGamer ? 'text-emerald-300' : 'text-slate-100'
+                          }`}
+                        >
+                          {p.name}
+                        </span>
+                        <span
+                          className={`shrink-0 rounded border px-1.5 py-0.5 text-[9px] font-bold ${
+                            isEligibleRegular
+                              ? 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                              : 'border-slate-700 bg-slate-900 text-slate-400'
+                          }`}
+                        >
+                          {isEligibleRegular
+                            ? `Syarat ≥60% (${p.seasonApps}L)`
+                            : `<60% (${p.seasonApps}/${minRegularApps}L)`}
+                        </span>
                       </div>
                       <div className="truncate text-[11px] text-slate-400">
                         {subtitle}

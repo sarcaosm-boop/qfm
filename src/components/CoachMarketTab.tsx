@@ -3,25 +3,35 @@
 // Bersih di layar HP 360px, semua tombol aksi min-h-[48px], tanpa teks delta statistik mentah.
 
 import React, { useMemo, useState } from 'react';
-import type { Coach } from '../engine/quantumEngine';
+import type { Coach, Player } from '../engine/quantumEngine';
 import type { ClubState } from '../engine/seasonEngine';
 import {
   computeCoachAnnualSalary,
+  computeCoachClubInterest,
   computeCoachSeveranceFee,
   computeCoachSigningFee,
+  computeCoachSquadTacticalFit,
+  getEmployedPoachableCoaches,
   getUnemployedCoaches,
   isInterimCoach,
   type CoachMarketEventRecord,
 } from '../engine/coachMarketEngine';
+import { evaluateFinancialSoftLockStatus } from '../engine/balancingAndAntiExploitEngine';
 
 interface CoachMarketTabProps {
   gamerClub: ClubState;
   clubs: Record<string, ClubState>;
   coaches: Record<string, Coach>;
+  players?: Record<string, Player>;
+  gamerLeagueRank?: number;
   treasuryCash: number;
   history: CoachMarketEventRecord[];
   onFireCoach: () => void;
-  onHireCoach: (coachId: string, contractYears: number) => void;
+  onHireCoach: (
+    coachId: string,
+    contractYears: number,
+    allowPoachBuyout?: boolean
+  ) => void;
 }
 
 const TACTIC_LABELS: Record<string, string> = {
@@ -51,11 +61,14 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
   gamerClub,
   clubs,
   coaches,
+  players = {},
+  gamerLeagueRank = 10,
   treasuryCash,
   history,
   onFireCoach,
   onHireCoach,
 }) => {
+  const [marketMode, setMarketMode] = useState<'FREE' | 'POACH'>('FREE');
   const [searchQuery, setSearchQuery] = useState('');
   const [tacticFilter, setTacticFilter] = useState<string>('ALL');
   const [selectedYearsByCoach, setSelectedYearsByCoach] = useState<
@@ -69,14 +82,35 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
   const currentSeverance = computeCoachSeveranceFee(currentCoach);
   const currentSalary = currentCoach ? computeCoachAnnualSalary(currentCoach) : 0;
 
+  const squadPlayers = useMemo(() => {
+    const ids = [...gamerClub.startingXI, ...gamerClub.bench];
+    return ids.map((id) => players[id]).filter((p): p is Player => Boolean(p));
+  }, [gamerClub.startingXI, gamerClub.bench, players]);
+
   const unemployedCoaches = useMemo(
     () => getUnemployedCoaches(coaches, clubs),
     [coaches, clubs]
   );
+  const poachableCoaches = useMemo(
+    () => getEmployedPoachableCoaches(coaches, clubs, gamerClub.id),
+    [coaches, clubs, gamerClub.id]
+  );
 
-  const filteredCoaches = useMemo(() => {
+  const displayList = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    return unemployedCoaches.filter((c) => {
+    const base =
+      marketMode === 'FREE'
+        ? unemployedCoaches.map((c) => ({
+            coach: c,
+            employerClub: null as ClubState | null,
+            buyoutFee: 0,
+          }))
+        : poachableCoaches.map((entry) => ({
+            coach: entry.coach,
+            employerClub: entry.club,
+            buyoutFee: entry.buyoutFee,
+          }));
+    return base.filter(({ coach: c, employerClub }) => {
       if (tacticFilter !== 'ALL' && c.preferredTactic !== tacticFilter) {
         return false;
       }
@@ -84,11 +118,12 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
       return (
         c.name.toLowerCase().includes(q) ||
         c.nationality.toLowerCase().includes(q) ||
+        (employerClub?.name ?? '').toLowerCase().includes(q) ||
         (c.preferredPhilosophy ?? '').toLowerCase().includes(q) ||
         (c.traits ?? []).some((t) => t.name.toLowerCase().includes(q))
       );
     });
-  }, [unemployedCoaches, searchQuery, tacticFilter]);
+  }, [marketMode, unemployedCoaches, poachableCoaches, searchQuery, tacticFilter]);
 
   const availableTactics = useMemo(() => {
     const set = new Set<string>();
@@ -118,11 +153,24 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
               </span>
               <span className="text-[11px] font-semibold text-slate-400">
                 Kas Klub:{' '}
-                <span className="font-mono font-bold text-emerald-300 tabular-nums">
+                <span
+                  className={`font-mono font-bold tabular-nums ${
+                    treasuryCash < 0 ? 'text-rose-300' : 'text-emerald-300'
+                  }`}
+                >
                   €{treasuryCash.toFixed(1)}M
                 </span>
               </span>
             </div>
+            {(() => {
+              const softLock = evaluateFinancialSoftLockStatus(treasuryCash);
+              if (!softLock.isTransferEmbargoActive) return null;
+              return (
+                <div className="mt-2 rounded-xl border border-rose-500/50 bg-rose-950/50 px-3 py-2 text-[11px] font-semibold text-rose-200">
+                  {softLock.embargoReason}
+                </div>
+              );
+            })()}
 
             <div className="mt-1.5 text-sm font-extrabold text-white">
               {currentCoach?.name ?? 'Belum Ada Pelatih'}
@@ -227,15 +275,17 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
         )}
       </div>
 
-      {/* Daftar Pelatih Menganggur / Bursa Pelatih */}
+      {/* Daftar Pelatih Menganggur / Bajak Klub Lain */}
       <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3">
         <div className="flex items-center justify-between gap-2">
           <div>
             <div className="text-xs font-extrabold text-amber-300">
-              Bursa Pelatih Bebas Kontrak ({filteredCoaches.length})
+              {marketMode === 'FREE'
+                ? `Pelatih Bebas Kontrak (${displayList.length})`
+                : `Bajak Pelatih Klub Lain (${displayList.length})`}
             </div>
             <div className="text-[11px] text-slate-400">
-              Tersedia untuk dikontrak klub Anda maupun klub pesaing.
+              Dilengkapi indikator kecocokan taktik skuad, reputasi klub, pesangon, &amp; biaya buyout.
             </div>
           </div>
           <button
@@ -244,6 +294,31 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
             className="min-h-[40px] shrink-0 rounded-xl border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 active:scale-95"
           >
             {showHistory ? 'Tutup Log' : 'Riwayat'}
+          </button>
+        </div>
+
+        <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+          <button
+            type="button"
+            onClick={() => setMarketMode('FREE')}
+            className={`min-h-[44px] rounded-xl border text-xs font-bold transition-colors ${
+              marketMode === 'FREE'
+                ? 'border-emerald-400 bg-emerald-500 text-slate-950'
+                : 'border-slate-700 bg-slate-800 text-slate-200'
+            }`}
+          >
+            Bebas Kontrak ({unemployedCoaches.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => setMarketMode('POACH')}
+            className={`min-h-[44px] rounded-xl border text-xs font-bold transition-colors ${
+              marketMode === 'POACH'
+                ? 'border-amber-400 bg-amber-500 text-slate-950'
+                : 'border-slate-700 bg-slate-800 text-slate-200'
+            }`}
+          >
+            Bajak Klub Lain ({poachableCoaches.length})
           </button>
         </div>
 
@@ -308,17 +383,32 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
 
         {/* Kartu Kandidat */}
         <div className="mt-3 space-y-2.5">
-          {filteredCoaches.length === 0 ? (
+          {displayList.length === 0 ? (
             <div className="rounded-xl border border-dashed border-slate-700 bg-slate-950/60 p-5 text-center text-xs text-slate-400">
-              Tidak ada pelatih bebas kontrak yang sesuai pencarian.
+              Tidak ada pelatih yang sesuai pencarian.
             </div>
           ) : (
-            filteredCoaches.map((c) => {
+            displayList.map(({ coach: c, employerClub, buyoutFee }) => {
               const years = selectedYearsByCoach[c.id] ?? 2;
-              const salary = computeCoachAnnualSalary(c);
-              const signingFee = computeCoachSigningFee(c, years);
-              const totalCost = Number((signingFee + currentSeverance).toFixed(2));
-              const canAfford = treasuryCash >= totalCost;
+              const interest = computeCoachClubInterest(
+                c,
+                gamerClub,
+                gamerLeagueRank
+              );
+              const tacFit = computeCoachSquadTacticalFit(c, squadPlayers);
+              const salary = Number(
+                (computeCoachAnnualSalary(c) * interest.requiredSalaryMultiplier).toFixed(2)
+              );
+              const signingFee = Number(
+                (computeCoachSigningFee(c, years) * interest.requiredSalaryMultiplier).toFixed(2)
+              );
+              const totalCost = Number(
+                (signingFee + currentSeverance + buyoutFee).toFixed(2)
+              );
+              const embargoBlocked = treasuryCash < 0 && totalCost > 0;
+              const canHire =
+                interest.interested && !embargoBlocked && treasuryCash >= totalCost;
+              const isPoach = Boolean(employerClub);
 
               return (
                 <div
@@ -331,8 +421,14 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
                         <span className="text-xs font-extrabold text-white">
                           {c.name}
                         </span>
-                        <span className="rounded border border-slate-700 bg-slate-800 px-1.5 py-0.5 text-[10px] font-semibold text-slate-300">
-                          Menganggur
+                        <span
+                          className={`rounded border px-1.5 py-0.5 text-[10px] font-semibold ${
+                            isPoach
+                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+                              : 'border-slate-700 bg-slate-800 text-slate-300'
+                          }`}
+                        >
+                          {employerClub ? employerClub.name : 'Menganggur'}
                         </span>
                       </div>
                       <div className="mt-0.5 text-[11px] text-slate-400">
@@ -346,6 +442,66 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
                       </div>
                       <div className="text-[9px] font-bold uppercase text-amber-200/80">
                         RTG
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Tactical Fit & Club Interest Indicators */}
+                  <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5">
+                      <div className="flex items-center justify-between text-[10px]">
+                        <span className="font-semibold text-slate-400">
+                          Squad Tactical Fit
+                        </span>
+                        <span
+                          className={`font-mono font-bold ${
+                            tacFit.fitPercent >= 78
+                              ? 'text-emerald-300'
+                              : tacFit.fitPercent >= 62
+                                ? 'text-amber-300'
+                                : 'text-rose-300'
+                          }`}
+                        >
+                          {tacFit.fitPercent}% ({tacFit.label})
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full rounded-full ${
+                            tacFit.fitPercent >= 78
+                              ? 'bg-emerald-400'
+                              : tacFit.fitPercent >= 62
+                                ? 'bg-amber-400'
+                                : 'bg-rose-400'
+                          }`}
+                          style={{ width: `${tacFit.fitPercent}%` }}
+                        />
+                      </div>
+                    </div>
+
+                    <div className="rounded-lg border border-slate-800 bg-slate-900/80 px-2.5 py-1.5 text-[10px]">
+                      <div className="flex items-center justify-between">
+                        <span className="font-semibold text-slate-400">
+                          Minat / Reputasi
+                        </span>
+                        <span
+                          className={`font-bold ${
+                            !interest.interested
+                              ? 'text-rose-300'
+                              : interest.requiredSalaryMultiplier > 1
+                                ? 'text-amber-300'
+                                : 'text-emerald-300'
+                          }`}
+                        >
+                          {!interest.interested
+                            ? 'Menolak'
+                            : interest.requiredSalaryMultiplier > 1
+                              ? 'Premi +20%'
+                              : 'Tertarik'}
+                        </span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] text-slate-400">
+                        {interest.reason}
                       </div>
                     </div>
                   </div>
@@ -369,6 +525,22 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
                         €{salary.toFixed(1)}M/thn
                       </strong>
                     </span>
+                    {buyoutFee > 0 && (
+                      <span>
+                        Buyout:{' '}
+                        <strong className="font-mono text-amber-300 tabular-nums">
+                          €{buyoutFee.toFixed(1)}M
+                        </strong>
+                      </span>
+                    )}
+                    {currentSeverance > 0 && (
+                      <span>
+                        Pesangon:{' '}
+                        <strong className="font-mono text-rose-300 tabular-nums">
+                          €{currentSeverance.toFixed(1)}M
+                        </strong>
+                      </span>
+                    )}
                   </div>
 
                   {c.traits && c.traits.length > 0 && (
@@ -406,19 +578,27 @@ export const CoachMarketTab: React.FC<CoachMarketTabProps> = ({
                     </select>
                     <button
                       type="button"
-                      disabled={!canAfford}
-                      onClick={() => onHireCoach(c.id, years)}
+                      disabled={!canHire}
+                      onClick={() => onHireCoach(c.id, years, isPoach)}
                       className={`min-h-[48px] flex-1 rounded-xl border px-3 text-xs font-bold transition-all ${
-                        canAfford
-                          ? 'border-emerald-400 bg-emerald-600 text-white active:scale-[0.98]'
+                        canHire
+                          ? isPoach
+                            ? 'border-amber-400 bg-amber-600 text-slate-950 active:scale-[0.98]'
+                            : 'border-emerald-400 bg-emerald-600 text-white active:scale-[0.98]'
                           : 'cursor-not-allowed border-slate-700 bg-slate-800 text-slate-500'
                       }`}
                     >
-                      {canAfford
-                        ? currentSeverance > 0
-                          ? `Rekrut (€${totalCost.toFixed(1)}M incl. pesangon)`
-                          : `Kontrak (€${signingFee.toFixed(1)}M)`
-                        : `Dana Kurang (€${totalCost.toFixed(1)}M)`}
+                      {!interest.interested
+                        ? 'Reputasi Belum Cukup'
+                        : embargoBlocked
+                          ? 'Embargo Kas Negatif'
+                          : canHire
+                            ? isPoach
+                              ? `Tebus & Rekrut (€${totalCost.toFixed(1)}M)`
+                              : currentSeverance > 0
+                                ? `Rekrut (€${totalCost.toFixed(1)}M incl. pesangon)`
+                                : `Kontrak (€${signingFee.toFixed(1)}M)`
+                            : `Dana Kurang (€${totalCost.toFixed(1)}M)`}
                     </button>
                   </div>
                 </div>

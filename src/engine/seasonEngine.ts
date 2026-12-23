@@ -71,6 +71,8 @@ import {
   computePlayerTraitModifiers,
   type DynamicTrait,
 } from './dynamicTraitsAndSalaryEngine';
+import { createDraftRookieReserveContract } from './contractRolloverEngine';
+import { evaluateSquadPositionNeed } from './cashTransferMarketEngine';
 import {
   aggregateCatalogEffectsForIds,
   collectClubActiveCatalogTraitIds,
@@ -2751,7 +2753,7 @@ export function validateMatchdaySquadEligibility(params: {
     if (p.stamina < 65) lowStaminaStarterIds.push(pid);
   }
 
-  for (const pid of club.bench.slice(0, 7)) {
+  for (const pid of club.bench.slice(0, 9)) {
     const p = players[pid];
     if (!p) continue;
     if (getPlayerSuspendedRemaining(p) > 0 || getPlayerInjuredRemaining(p) > 0) {
@@ -5485,8 +5487,16 @@ export function commitMatchweekResultsToSeason(
       p.seasonYellowCards = nextSeasonYellows;
       p.yellowCards = nextSeasonYellows;
 
-      const yellowAccumulationBan =
-        Math.floor(nextSeasonYellows / 5) - Math.floor(prevSeasonYellows / 5);
+      let yellowAccumulationBan = 0;
+      if (prevSeasonYellows < 5 && nextSeasonYellows >= 5) {
+        yellowAccumulationBan += 1;
+      }
+      if (prevSeasonYellows < 10 && nextSeasonYellows >= 10) {
+        yellowAccumulationBan += 2;
+      } else if (nextSeasonYellows > 10) {
+        yellowAccumulationBan +=
+          Math.floor(nextSeasonYellows / 5) - Math.floor(Math.max(10, prevSeasonYellows) / 5);
+      }
 
       if (consequence?.redCardEarned || statLine.redCard) {
         p.seasonRedCards = (p.seasonRedCards ?? 0) + 1;
@@ -5517,7 +5527,10 @@ export function commitMatchweekResultsToSeason(
           consequence?.cardIncident?.disciplineLabel ??
           cardEv?.cardIncident?.disciplineLabel;
         if (yellowAccumulationBan > 0 && !(consequence?.redCardEarned || statLine.redCard)) {
-          p.activeSuspensionReason = 'Akumulasi 5 Kartu Kuning';
+          p.activeSuspensionReason =
+            nextSeasonYellows >= 10
+              ? `Akumulasi ${nextSeasonYellows} Kartu Kuning (Absen ${yellowAccumulationBan} laga)`
+              : 'Akumulasi 5 Kartu Kuning';
         } else if (cardEv?.isSecondYellow) {
           p.activeSuspensionReason = rawDisciplineLabel
             ? `Kartu Kuning Kedua: ${rawDisciplineLabel}`
@@ -6477,7 +6490,7 @@ export function buildWeeklyLeagueMediaDigest(
         giantKillSummary
           ? `Di laga lain, ${giantKillSummary.homeClubName} vs ${giantKillSummary.awayClubName} (${giantKillSummary.homeGoals}-${giantKillSummary.awayGoals}) mencuri perhatian. `
           : ''
-      }Sementara zona degradasi dihuni ${relZoneClubs.join(', ')}.`,
+      }Sementara papan bawah (prioritas Pick Draft teratas) dihuni ${relZoneClubs.join(', ')}.`,
       relatedClubNames: [
         topLeaderAfter.clubName,
         ...(runnerUpAfter ? [runnerUpAfter.clubName] : []),
@@ -7205,10 +7218,22 @@ export function simulateAiFreeAgencyWave(params: {
 
       const eligible = remaining
         .filter((fa) => fa.waveTier <= wave)
+        .filter((fa) => {
+          const need = evaluateSquadPositionNeed(aiRoster, fa.position);
+          // AI tidak menumpuk posisi yang sudah padat kecuali pemain jauh lebih baik dari terbaik yang ada
+          if (need.tag === 'PADAT' && fa.overall <= need.bestOverall + 3) {
+            return false;
+          }
+          return true;
+        })
         .sort((a, b) => {
-          const aGkBoost = needsGk && a.position.toUpperCase() === 'GK' ? 20 : 0;
-          const bGkBoost = needsGk && b.position.toUpperCase() === 'GK' ? 20 : 0;
-          return b.overall + bGkBoost - (a.overall + aGkBoost);
+          const aNeed = evaluateSquadPositionNeed(aiRoster, a.position);
+          const bNeed = evaluateSquadPositionNeed(aiRoster, b.position);
+          const aNeedBoost =
+            aNeed.tag === 'KRITIS' ? 18 : aNeed.tag === 'DIBUTUHKAN' ? 8 : 0;
+          const bNeedBoost =
+            bNeed.tag === 'KRITIS' ? 18 : bNeed.tag === 'DIBUTUHKAN' ? 8 : 0;
+          return b.overall + bNeedBoost - (a.overall + aNeedBoost);
         });
 
       let chosen: FreeAgentListing | null = null;
@@ -7223,6 +7248,9 @@ export function simulateAiFreeAgencyWave(params: {
         const ask = candidate.askingSalary;
         const capProj = capStatus.totalCapPayroll + ask;
         if (finances.isHardCappedAtFirstApron && capProj > CBA_CONSTANTS.FIRST_APRON) {
+          continue;
+        }
+        if (capStatus.capTier === 'SECOND_APRON' && ask > CBA_CONSTANTS.VETERAN_MINIMUM) {
           continue;
         }
         const check = validateContractSigning({
@@ -7364,11 +7392,21 @@ export function applyAiDraftPickToClub(params: {
   const targetClub = clubs[clubId];
   if (!targetClub) return { clubs, players };
 
-  const currentCount = targetClub.startingXI.length + targetClub.bench.length;
-  if (currentCount >= CBA_CONSTANTS.ROSTER_MAX) {
+  const currentReserveRoster = targetClub.reserveAcademyRoster ?? [];
+  const reserveOnlyCount = currentReserveRoster.filter(
+    (p) =>
+      p.squadTier !== 'YOUTH' &&
+      p.contract?.tier !== 'YOUTH' &&
+      !p.contract?.isTwoWay
+  ).length;
+  if (reserveOnlyCount >= 20) {
     return { clubs, players };
   }
 
+  const rookieContract = createDraftRookieReserveContract(
+    prospect.overall,
+    prospect.rookieScaleSalary
+  );
   const pos = prospect.position as PositionCode;
   const simProspect = enrichPlayerBaselineFields({
     id: prospect.id,
@@ -7377,6 +7415,7 @@ export function applyAiDraftPickToClub(params: {
     nationality: 'International',
     originClubId: clubId,
     currentClubId: clubId,
+    squadTier: 'RESERVE',
     primaryPos: pos,
     primaryPosition: pos,
     secondaryPos: null,
@@ -7394,11 +7433,12 @@ export function applyAiDraftPickToClub(params: {
     injuredMatchesRemaining: 0,
     injuryMatchesRemaining: 0,
     contract: {
-      annualSalary: prospect.rookieScaleSalary,
-      yearsRemaining: 3,
-      contractType: 'ROOKIE_SCALE',
+      tier: 'RESERVE',
+      annualSalary: rookieContract.annualSalary,
+      yearsRemaining: rookieContract.yearsRemaining,
+      contractType: rookieContract.contractType,
       yearsWithClub: 0,
-      hasTeamOption: true,
+      hasTeamOption: false,
       isTwoWay: false,
       twoWayCallUpsUsed: 0,
     },
@@ -7422,6 +7462,49 @@ export function applyAiDraftPickToClub(params: {
     weeksAtClub: 0,
   }) as Player;
 
+  const newReserveEntity: DynastyPlayerEntity = {
+    id: prospect.id,
+    name: prospect.name,
+    age: prospect.age,
+    clubId,
+    squadTier: 'RESERVE',
+    shirtNumber: 30 + currentReserveRoster.length,
+    primaryPosition: pos as DynastyPlayerEntity['primaryPosition'],
+    secondaryPositions: [],
+    attributes: {
+      pace: simProspect.pace ?? prospect.overall,
+      shooting: simProspect.shooting ?? prospect.overall,
+      passing: simProspect.passing ?? prospect.overall,
+      dribbling: simProspect.dribbling ?? prospect.overall,
+      defending: simProspect.defending ?? prospect.overall,
+      physical: simProspect.physical ?? prospect.overall,
+      vision: simProspect.vision ?? prospect.overall,
+      heading: simProspect.heading ?? prospect.overall,
+      goalkeeping: pos === 'GK' ? prospect.overall : 18,
+    },
+    overall: prospect.overall,
+    potential: prospect.potential,
+    stamina: 95,
+    injuryMatchesRemaining: 0,
+    yellowCardsAccumulated: 0,
+    suspendedMatchesRemaining: 0,
+    seasonStats: {
+      appearances: 0,
+      goals: 0,
+      assists: 0,
+      cleanSheets: 0,
+      averageRating: 6.5,
+    },
+    reserveStats: {
+      appearances: 0,
+      goals: 0,
+      assists: 0,
+      cleanSheets: 0,
+      averageRating: 6.5,
+    },
+    contract: rookieContract,
+  };
+
   return {
     players: {
       ...players,
@@ -7431,7 +7514,7 @@ export function applyAiDraftPickToClub(params: {
       ...clubs,
       [clubId]: {
         ...targetClub,
-        bench: [...targetClub.bench, prospect.id],
+        reserveAcademyRoster: [...currentReserveRoster, newReserveEntity],
       },
     },
   };

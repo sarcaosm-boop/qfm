@@ -2574,6 +2574,14 @@ export interface Player {
   careerAssists?: number;
   careerCleanSheets?: number;
   careerMotm?: number;
+  careerStats?: {
+    apps: number;
+    goals: number;
+    assists: number;
+    cleanSheets: number;
+    motm: number;
+    trophies: number;
+  };
   careerAwards: CareerAwards;
   traits?: DynamicTrait[];
 }
@@ -3208,8 +3216,55 @@ export interface ZoneDuelSummary {
   delta: number;
 }
 
+export interface StoppageTimeBreakdown {
+  firstHalfSeconds: number;
+  secondHalfSeconds: number;
+  firstHalfMinutes: number;
+  secondHalfMinutes: number;
+  firstHalfDetails: {
+    goalsSec: number;
+    subsSec: number;
+    injuriesSec: number;
+    yellowsSec: number;
+    redsSec: number;
+    varSaotSec: number;
+    coolingBreakSec: number;
+  };
+  secondHalfDetails: {
+    goalsSec: number;
+    subsSec: number;
+    injuriesSec: number;
+    yellowsSec: number;
+    redsSec: number;
+    varSaotSec: number;
+    timeWastingSec: number;
+    coolingBreakSec: number;
+  };
+}
+
+export interface CoolingBreakRecord {
+  minute: 30 | 75;
+  reason: string;
+  staminaRecoveryPct: number;
+  addedStoppageSeconds: number;
+}
+
+export interface WalkoverForfeitResult {
+  triggered: boolean;
+  forfeitingClubId: string;
+  forfeitingClubName: string;
+  beneficiaryClubId: string;
+  beneficiaryClubName: string;
+  activePlayersRemaining: number;
+  minute: number;
+  awardedScore: '3-0' | '0-3';
+  reason: string;
+}
+
 export interface GoalEvent {
   minute: number;
+  stoppageExtraMinute?: number;
+  displayMinuteLabel?: string;
   teamId: string;
   scorerId: string;
   scorerName: string;
@@ -3229,6 +3284,8 @@ export interface GoalEvent {
 
 export interface DisciplineInjuryEvent {
   minute: number;
+  stoppageExtraMinute?: number;
+  displayMinuteLabel?: string;
   playerId: string;
   playerName: string;
   teamId: string;
@@ -3238,6 +3295,7 @@ export interface DisciplineInjuryEvent {
   injuryWeeks?: number;
   injuryReport?: DetailedInjuryReport;
   isSecondYellow?: boolean;
+  isConcussion?: boolean;
   cardIncident?: DetailedCardIncident;
   suspendedNextWeek: boolean;
 }
@@ -3285,6 +3343,8 @@ export interface DynamicPostMatchEditorial {
 export interface LiveCommentaryEntry {
   id?: string;
   minute: number;
+  stoppageExtraMinute?: number;
+  displayMinuteLabel?: string;
   periodLabel:
     | 'BABAK PERTAMA'
     | 'TURUN MINUM'
@@ -3334,6 +3394,9 @@ export interface LiveCommentaryEntry {
   };
   forceImmediateSub?: boolean;
   isVarEvent?: boolean;
+  isSaotOffside?: boolean;
+  isCoolingBreak?: boolean;
+  isAddedTimeChance?: boolean;
   animationCue?: MatchAnimationCue;
 }
 
@@ -3866,6 +3929,11 @@ export interface ThreePhaseMatchBroadcast {
     matchDisciplineState?: InMatchDisciplineAndMedicalState;
     forceInjurySubMinutes?: number[];
     hadVarControversyInMatch?: boolean;
+    stoppageTimeFirstHalf?: number;
+    stoppageTimeSecondHalf?: number;
+    stoppageTimeBreakdown?: StoppageTimeBreakdown;
+    coolingBreaks?: CoolingBreakRecord[];
+    walkoverResult?: WalkoverForfeitResult | null;
   };
   phase3PostMatch: {
     newspaperKicker: string;
@@ -3972,6 +4040,11 @@ export interface MatchSimulationResult {
   matchDisciplineState?: InMatchDisciplineAndMedicalState;
   forceInjurySubMinutes?: number[];
   hadVarControversyInMatch?: boolean;
+  stoppageTimeFirstHalf?: number;
+  stoppageTimeSecondHalf?: number;
+  stoppageTimeBreakdown?: StoppageTimeBreakdown;
+  coolingBreaks?: CoolingBreakRecord[];
+  walkoverResult?: WalkoverForfeitResult | null;
   coachDirectives?: CoachDirectivesMatchSummary;
   refereeScrutiny?: MatchRefereeScrutinyReport;
   coachRotationSummary?: CoachRotationMatchReport | null;
@@ -5109,10 +5182,32 @@ export function evaluateStartingXI(
       leadershipRole: leadership.role,
       consecutiveStrategyWeeks,
     });
+    const alignmentMatch = (() => {
+      const norm = (s: string | undefined) => (s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+      const prefForms = (coach.preferredFormations ?? []).map(norm);
+      const activeForm = norm(formation.name);
+      const activeFormId = norm(formation.id);
+      const exactForm = prefForms.some((pf) => pf && (activeForm.includes(pf) || pf.includes(activeForm) || activeFormId.includes(pf)));
+      const activeBack = formation.name.match(/\d/)?.[0] ?? '4';
+      const prefBack = String(coach.preferredFormations?.[0] ?? formation.name).match(/\d/)?.[0] ?? '4';
+      const fScore = exactForm ? 55 : activeBack === prefBack ? 34 : 18;
+
+      const prefPhil = norm(coach.preferredPhilosophy ?? coach.preferredTactic ?? 'Seimbang');
+      const activeStrat = norm(`${strategy.name} ${strategy.id}`);
+      const exactPhil = Boolean(prefPhil) && (activeStrat.includes(prefPhil.slice(0, 5)) || prefPhil.includes(activeStrat.slice(0, 5)));
+      const pScore = exactPhil ? 45 : activeStrat.includes('balanced') || prefPhil.includes('balanced') || prefPhil.includes('seimbang') ? 30 : 20;
+      const total = clamp(fScore + pScore, 25, 100);
+      if (total >= 80) return 5;
+      if (total >= 60) return 0;
+      // Adaptasi bertahap: berkurang dari -3 menjadi 0 setelah 3 pekan taktik berjalan
+      return -Math.max(0, 3 - Math.min(3, consecutiveStrategyWeeks));
+    })();
+
     const harmonyScore = Math.round(
       clamp(
         baseHarmonyScore +
           (philosophyEval?.harmonyMod ?? 0) +
+          alignmentMatch +
           zenoHarmonyPenalty +
           (quantumContext?.nextMatchHarmonyBonus ?? 0),
         22,
@@ -5200,7 +5295,8 @@ export function evaluateStartingXI(
       quantumEntanglementBonus +
       observerOvrMod +
       (quantumContext?.nextMatchOvrTempBonus ?? 0);
-    const effectiveOvr = baseEffectiveOvr * pTraitMods.performanceMult;
+    const effectiveOvr =
+      baseEffectiveOvr * clamp(pTraitMods.performanceMult, 0.96, 1.045);
 
     return {
       player,
@@ -5304,6 +5400,22 @@ export function evaluateTacticalTriangle(
   const superpositionBonusApplied = versatileCount >= 2;
   const superpositionPhaseShift = superpositionBonusApplied ? 0.05 : 0;
 
+  // 5. Keselarasan Taktik Manajer vs Preferensi Pelatih Kepala (Tactical Alignment)
+  const normTok = (s: string | undefined) => (s ?? '').toLowerCase().replace(/[^a-z0-9]/g, '');
+  const prefFormToks = (coach.preferredFormations ?? []).map(normTok);
+  const fTok = normTok(formation.name);
+  const fIdTok = normTok(formation.id);
+  const formMatch = prefFormToks.some((pf) => pf && (fTok.includes(pf) || pf.includes(fTok) || fIdTok.includes(pf)));
+  const aBack = formation.name.match(/\d/)?.[0] ?? '4';
+  const pBack = String(coach.preferredFormations?.[0] ?? formation.name).match(/\d/)?.[0] ?? '4';
+  const alignFormScore = formMatch ? 55 : aBack === pBack ? 34 : 18;
+  const prefPhilTok = normTok(coach.preferredPhilosophy ?? coach.preferredTactic ?? 'Seimbang');
+  const stratTok = normTok(`${strategy.name} ${strategy.id}`);
+  const philMatch = Boolean(prefPhilTok) && (stratTok.includes(prefPhilTok.slice(0, 5)) || prefPhilTok.includes(stratTok.slice(0, 5)));
+  const alignPhilScore = philMatch ? 45 : stratTok.includes('balanced') || prefPhilTok.includes('balanced') || prefPhilTok.includes('seimbang') ? 30 : 20;
+  const tacticalAlignmentScore = clamp(alignFormScore + alignPhilScore, 25, 100);
+  const alignmentPhaseMod = tacticalAlignmentScore >= 80 ? 0.03 : tacticalAlignmentScore >= 60 ? 0 : -0.015;
+
   return {
     effectiveCoachRating: coach.rating * coachMultiplier,
     coachMultiplier,
@@ -5312,7 +5424,8 @@ export function evaluateTacticalTriangle(
       harmonyShift +
       (philosophyEval?.phaseShiftMod ?? 0) +
       weatherPhaseShift +
-      superpositionPhaseShift,
+      superpositionPhaseShift +
+      alignmentPhaseMod,
     formationMastery: fMastery,
     tacticMastery: tMastery,
     superpositionBonusApplied,
@@ -6015,7 +6128,7 @@ export interface ActivePitchParticipant {
   slotIndex: number;
   enteredMinute: number;
   exitedMinute: number | null; // terisi saat diganti keluar atau kartu merah
-  exitReason: 'SUBSTITUTED' | 'RED_CARD' | null;
+  exitReason: 'SUBSTITUTED' | 'RED_CARD' | 'INJURY' | null;
   yellowCardsInMatch: number;
   isActingGoalkeeper: boolean;
 }
@@ -6024,8 +6137,8 @@ export interface MatchTeamContext {
   clubId: string;
   clubName: string;
   shortName: string;
-  participants: ActivePitchParticipant[]; // 11 starter + maksimal 7 cadangan
-  subsUsed: number; // maksimal 5
+  participants: ActivePitchParticipant[]; // 11 starter + maksimal 9 cadangan (FIFA/IFAB)
+  subsUsed: number; // maksimal 5 (+1 concussion sub bila cedera kepala)
 }
 
 export type MatchActionCategory =
@@ -6043,7 +6156,7 @@ export type MatchActionCategory =
   | 'INTERCEPT_OR_CLEARANCE';
 
 const MAX_MATCHDAY_SUBS = 5;
-const MAX_MATCHDAY_BENCH = 7;
+const MAX_MATCHDAY_BENCH = 9;
 
 export function createMatchTeamContext(params: {
   clubId: string;
@@ -6153,15 +6266,24 @@ export function executeControlledSubstitution(params: {
   outPlayerId: string;
   inPlayer: DynastyPlayerEntity;
   assignedPositionOverride?: TacticalPosition;
+  isConcussionSub?: boolean;
 }): {
   success: boolean;
   reason: string;
+  usedConcussionSlot?: boolean;
   outParticipant?: ActivePitchParticipant;
   inParticipant?: ActivePitchParticipant;
 } {
-  const { context, minute, outPlayerId, inPlayer, assignedPositionOverride } = params;
+  const {
+    context,
+    minute,
+    outPlayerId,
+    inPlayer,
+    assignedPositionOverride,
+    isConcussionSub = false,
+  } = params;
 
-  if (context.subsUsed >= MAX_MATCHDAY_SUBS) {
+  if (!isConcussionSub && context.subsUsed >= MAX_MATCHDAY_SUBS) {
     return {
       success: false,
       reason: `Kuota maksimal ${MAX_MATCHDAY_SUBS} pergantian pemain sudah habis.`,
@@ -6199,7 +6321,7 @@ export function executeControlledSubstitution(params: {
 
   const targetPos = assignedPositionOverride ?? outParticipant.assignedPosition;
   outParticipant.exitedMinute = minute;
-  outParticipant.exitReason = 'SUBSTITUTED';
+  outParticipant.exitReason = isConcussionSub ? 'INJURY' : 'SUBSTITUTED';
 
   let inParticipant: ActivePitchParticipant;
   if (existingIn) {
@@ -6212,10 +6334,10 @@ export function executeControlledSubstitution(params: {
       targetPos === 'GK' || outParticipant.isActingGoalkeeper;
     inParticipant = existingIn;
   } else {
-    if (context.participants.length >= 11 + MAX_MATCHDAY_BENCH) {
+    if (!isConcussionSub && context.participants.length >= 11 + MAX_MATCHDAY_BENCH) {
       return {
         success: false,
-        reason: 'Daftar peserta hari laga sudah penuh (11 inti + 7 cadangan).',
+        reason: 'Daftar peserta hari laga sudah penuh (11 inti + 9 cadangan).',
       };
     }
     inParticipant = {
@@ -6232,11 +6354,16 @@ export function executeControlledSubstitution(params: {
     context.participants.push(inParticipant);
   }
 
-  context.subsUsed += 1;
+  if (!isConcussionSub) {
+    context.subsUsed += 1;
+  }
 
   return {
     success: true,
-    reason: `${inPlayer.name} masuk menggantikan ${outParticipant.player.name} pada menit ${minute}'.`,
+    usedConcussionSlot: isConcussionSub,
+    reason: isConcussionSub
+      ? `Slot Gegar Otak (+1): ${inPlayer.name} masuk menggantikan ${outParticipant.player.name} pada menit ${minute}'.`
+      : `${inPlayer.name} masuk menggantikan ${outParticipant.player.name} pada menit ${minute}'.`,
     outParticipant,
     inParticipant,
   };
@@ -6698,6 +6825,8 @@ export interface TacticalInterventionPayload {
 export interface LiveMatchTimelineEvent {
   id: string;
   minute: number;
+  stoppageExtraMinute?: number;
+  displayMinuteLabel?: string;
   side: 'HOME' | 'AWAY';
   type:
     | 'GOAL'
@@ -8182,8 +8311,7 @@ export function selectQuantumGoalScorer(
       fermiOccupancy *
       roleMult *
       observerWeightMult *
-      traitMods.shotConversionMult *
-      traitMods.performanceMult
+      clamp(traitMods.shotConversionMult, 0.96, 1.045)
     );
   });
 
@@ -9807,7 +9935,11 @@ export function evaluateQuantumDisciplineAndInjuries(
           suspendedNextWeek: true,
         });
       } else {
-        const willSuspend = (p.yellowCards + 1) % 5 === 0;
+        const projectedYellows = (p.yellowCards ?? 0) + 1;
+        const willSuspend =
+          projectedYellows === 5 ||
+          projectedYellows === 10 ||
+          (projectedYellows > 10 && projectedYellows % 5 === 0);
         const cardIncident = resolveCardInfractionAndSuspension({
           cardKind: 'YELLOW',
           minute,
@@ -10169,14 +10301,14 @@ function computeCausalMatchFlow(params: {
 
     const catalogShotScale =
       1 +
-      (ownInfra?.xgAttackDelta ?? 0) * 0.55 +
-      (ownCatalog?.dribbleSuccessDelta ?? 0) * 0.007 -
-      (oppCatalog?.tackleWinDelta ?? 0) * 0.006 +
-      (ownCatalog?.setPieceBonus ?? 0) * 0.0025;
+      (ownInfra?.xgAttackDelta ?? 0) * 0.4 +
+      (ownCatalog?.dribbleSuccessDelta ?? 0) * 0.004 -
+      (oppCatalog?.tackleWinDelta ?? 0) * 0.0035 +
+      (ownCatalog?.setPieceBonus ?? 0) * 0.002;
     const shotMult =
       (rivalryImpact?.shotVolumeMultiplier ?? 1.0) *
       longShotDangerMultiplier *
-      clamp(catalogShotScale, 0.88, 1.18);
+      clamp(catalogShotScale, 0.96, 1.045);
     const expectedShots =
       (8.8 +
         possChanceFactor +
@@ -13078,6 +13210,7 @@ export function buildThreePhaseMatchBroadcast(params: {
   pitchAndWeather?: MatchPitchAndWeather;
   playerSeasonContexts?: Record<string, PlayerSeasonContext>;
   tacticalShifts?: MatchTimelineEvent[];
+  walkoverResult?: WalkoverForfeitResult | null;
 }): ThreePhaseMatchBroadcast {
   const {
     home,
@@ -15135,6 +15268,32 @@ export function buildThreePhaseMatchBroadcast(params: {
   let matchDisciplineState = createInitialInMatchDisciplineState();
   const forceInjurySubMinutes: number[] = [];
   let hadVarControversyInMatch = false;
+  const varIncidentMinutes: number[] = [];
+  const coolingBreaks: CoolingBreakRecord[] = [];
+  const needsCoolingBreak =
+    params.pitchAndWeather?.weather === 'HUMID_WARM' ||
+    (events.filter((e) => e.type === 'YELLOW_CARD').length >= 4 &&
+      Boolean(rivalry.isRivalry));
+  if (needsCoolingBreak) {
+    const breakReason =
+      params.pitchAndWeather?.weather === 'HUMID_WARM'
+        ? 'Suhu panas & kelembapan tinggi (Protokol FIFA Cooling Break)'
+        : 'Intensitas laga tinggi & suhu lapangan meningkat';
+    coolingBreaks.push(
+      {
+        minute: 30,
+        reason: breakReason,
+        staminaRecoveryPct: 4,
+        addedStoppageSeconds: 60,
+      },
+      {
+        minute: 75,
+        reason: breakReason,
+        staminaRecoveryPct: 4,
+        addedStoppageSeconds: 60,
+      }
+    );
+  }
 
   const toDisciplinePlayerStub = (
     pid: string | undefined,
@@ -15846,12 +16005,14 @@ export function buildThreePhaseMatchBroadcast(params: {
       generatedLineText = varGoalRes.tickerLines[0] ?? '';
       if (shouldCheckGoalVar && varGoalRes.hadVarCheck) {
         hadVarControversyInMatch = true;
+        varIncidentMinutes.push(it.minute);
         preBuiltVarCheckTicker = varGoalRes.tickerLines[1] ?? '';
         preBuiltVarVerdictTicker = varGoalRes.tickerLines[2] ?? '';
-        preBuiltVarHeadline = 'VAR: Gol Sah & Disahkan Wasit';
+        preBuiltVarHeadline = 'VAR / SAOT: Gol Sah & Disahkan Wasit';
       }
     } else if (shouldCheckDisallowedGoalVar) {
       hadVarControversyInMatch = true;
+      varIncidentMinutes.push(it.minute);
       const disallowedRoll =
         ((it.minute * 17 + liveEntries.length * 13) % 68) / 100;
       const varDisallowedRes = resolveGoalAttemptWithVarSync({
@@ -15874,7 +16035,7 @@ export function buildThreePhaseMatchBroadcast(params: {
       preBuiltVarVerdictTicker = varDisallowedRes.tickerLines[2] ?? '';
       preBuiltVarHeadline =
         disallowedRoll < 0.34
-          ? 'VAR: Gol Dianulir karena Offside'
+          ? 'VAR / SAOT: Gol Dianulir (Offside)'
           : disallowedRoll < 0.56
             ? 'VAR: Gol Dianulir karena Pelanggaran'
             : 'VAR: Gol Dianulir karena Handball';
@@ -16012,6 +16173,7 @@ export function buildThreePhaseMatchBroadcast(params: {
         runningAwayGoals: runningAway,
         isHighlight: true,
         isVarEvent: true,
+        isSaotOffside: preBuiltVarHeadline.includes('SAOT'),
         teamSide: resolvedTeamSide,
         expressiveCommentaryEn: auditAndVerifyDisplayCopy({
           text: preBuiltVarVerdictTicker,
@@ -16021,6 +16183,7 @@ export function buildThreePhaseMatchBroadcast(params: {
       });
     } else if (shouldCheckSeriousFoulVar) {
       hadVarControversyInMatch = true;
+      varIncidentMinutes.push(it.minute);
       const varRes = evaluateVarReviewIncident({
         minute: it.minute,
         incidentContext: 'SERIOUS_FOUL_CHECK',
@@ -16136,8 +16299,88 @@ export function buildThreePhaseMatchBroadcast(params: {
     });
   };
 
+  let emittedCooling30 = false;
+  let emittedCooling75 = false;
+  const emitCoolingBreakEntry = (cb: CoolingBreakRecord) => {
+    liveEntries.push({
+      id: `cooling_break_${cb.minute}_${liveEntries.length}`,
+      minute: cb.minute,
+      displayMinuteLabel: `${cb.minute}'`,
+      periodLabel: cb.minute === 30 ? 'BABAK PERTAMA' : 'BABAK KEDUA',
+      eventType: 'TACTICAL_NOTE',
+      badge: 'COOLING BREAK',
+      headline: `Cooling Break Menit ${cb.minute}' (+4% Pemulihan Stamina)`,
+      commentary: `Wasit menghentikan laga sejenak pada menit ${cb.minute}' untuk Cooling Break resmi FIFA (${cb.reason}). Seluruh pemain aktif mendapat hidrasi & pemulihan stamina +4% (+60 detik waktu tambahan).`,
+      runningHomeGoals: runningHome,
+      runningAwayGoals: runningAway,
+      isHighlight: false,
+      teamSide: 'NEUTRAL',
+      isCoolingBreak: true,
+    });
+  };
+
   for (const it of firstHalfItems) {
+    if (!emittedCooling30 && coolingBreaks.some((c) => c.minute === 30) && it.minute >= 30) {
+      emittedCooling30 = true;
+      emitCoolingBreakEntry(coolingBreaks.find((c) => c.minute === 30)!);
+    }
     pushRawItem(it);
+  }
+  if (!emittedCooling30 && coolingBreaks.some((c) => c.minute === 30)) {
+    emittedCooling30 = true;
+    emitCoolingBreakEntry(coolingBreaks.find((c) => c.minute === 30)!);
+  }
+
+  // Perhitungan FIFA Precision Injury Time (Babak 1 & Babak 2)
+  const firstHalfSubWindows = new Set(
+    substitutions.filter((s) => s.minute < 45).map((s) => s.minute)
+  ).size;
+  const secondHalfSubWindows = new Set(
+    substitutions.filter((s) => s.minute > 45 && s.minute <= 90).map((s) => s.minute)
+  ).size;
+  const fhDetails = {
+    goalsSec: goals.filter((g) => g.minute <= 45).length * 45,
+    subsSec: firstHalfSubWindows * 30,
+    injuriesSec: events.filter((e) => e.type === 'INJURY' && e.minute <= 45).length * 75,
+    yellowsSec: events.filter((e) => e.type === 'YELLOW_CARD' && e.minute <= 45).length * 30,
+    redsSec: events.filter((e) => e.type === 'RED_CARD' && e.minute <= 45).length * 60,
+    varSaotSec: varIncidentMinutes.filter((m) => m <= 45).length * 75,
+    coolingBreakSec: coolingBreaks.filter((c) => c.minute === 30).length * 60,
+  };
+  const fhTotalSec =
+    fhDetails.goalsSec +
+    fhDetails.subsSec +
+    fhDetails.injuriesSec +
+    fhDetails.yellowsSec +
+    fhDetails.redsSec +
+    fhDetails.varSaotSec +
+    fhDetails.coolingBreakSec;
+  const stoppageTimeFirstHalf = Math.max(1, Math.min(8, Math.ceil(fhTotalSec / 60) || 1));
+
+  // Peluang & urgensi masa tambahan waktu Babak 1 (45+1'..45+X')
+  const trailingSideHT: 'HOME' | 'AWAY' | null =
+    runningHome < runningAway ? 'HOME' : runningAway < runningHome ? 'AWAY' : null;
+  if (stoppageTimeFirstHalf >= 1) {
+    const extra1 = Math.min(stoppageTimeFirstHalf, 1);
+    const label1 = `45+${extra1}'`;
+    const attClubHT =
+      trailingSideHT === 'AWAY' ? away : trailingSideHT === 'HOME' ? home : home;
+    liveEntries.push({
+      id: `stoppage_fh_board_${liveEntries.length}`,
+      minute: 45,
+      stoppageExtraMinute: extra1,
+      displayMinuteLabel: label1,
+      periodLabel: 'MASA INJURY TIME',
+      eventType: 'TACTICAL_NOTE',
+      badge: `TAMBAHAN +${stoppageTimeFirstHalf}'`,
+      headline: `Ofisial Keempat Angkat Papan +${stoppageTimeFirstHalf}' Menit Babak Pertama`,
+      commentary: `Kalkulasi resmi FIFA menambah +${stoppageTimeFirstHalf} menit (${fhTotalSec} detik insiden laga)${trailingSideHT ? `. ${attClubHT.name} meningkatkan intensitas serangan demi menyamakan kedudukan sebelum turun minum!` : '.'}`,
+      runningHomeGoals: runningHome,
+      runningAwayGoals: runningAway,
+      isHighlight: stoppageTimeFirstHalf >= 4,
+      isAddedTimeChance: true,
+      teamSide: trailingSideHT ?? 'NEUTRAL',
+    });
   }
 
   // Transisi Turun Minum (45')
@@ -16217,14 +16460,103 @@ export function buildThreePhaseMatchBroadcast(params: {
   });
 
   for (const it of secondHalfItems) {
+    if (!emittedCooling75 && coolingBreaks.some((c) => c.minute === 75) && it.minute >= 75) {
+      emittedCooling75 = true;
+      emitCoolingBreakEntry(coolingBreaks.find((c) => c.minute === 75)!);
+    }
     pushRawItem(it);
   }
+  if (!emittedCooling75 && coolingBreaks.some((c) => c.minute === 75)) {
+    emittedCooling75 = true;
+    emitCoolingBreakEntry(coolingBreaks.find((c) => c.minute === 75)!);
+  }
 
-  // Peluit panjang (Fulltime) — selalu cocok dengan skor akhir simulasi
+  // Kalkulasi presisi Injury Time Babak 2 (memperhitungkan time-wasting tim unggul >75')
+  const isCloseLeadLate =
+    homeGoals !== awayGoals && Math.abs(homeGoals - awayGoals) <= 1;
+  const lateTimeWastingSec = isCloseLeadLate
+    ? 60 + (((homeGoals * 31 + awayGoals * 17 + events.length * 13) % 61))
+    : 0;
+  const shDetails = {
+    goalsSec: goals.filter((g) => g.minute > 45).length * 45,
+    subsSec: secondHalfSubWindows * 30,
+    injuriesSec: events.filter((e) => e.type === 'INJURY' && e.minute > 45).length * 75,
+    yellowsSec: events.filter((e) => e.type === 'YELLOW_CARD' && e.minute > 45).length * 30,
+    redsSec: events.filter((e) => e.type === 'RED_CARD' && e.minute > 45).length * 60,
+    varSaotSec: varIncidentMinutes.filter((m) => m > 45).length * 75,
+    timeWastingSec: lateTimeWastingSec,
+    coolingBreakSec: coolingBreaks.filter((c) => c.minute === 75).length * 60,
+  };
+  const shTotalSec =
+    shDetails.goalsSec +
+    shDetails.subsSec +
+    shDetails.injuriesSec +
+    shDetails.yellowsSec +
+    shDetails.redsSec +
+    shDetails.varSaotSec +
+    shDetails.timeWastingSec +
+    shDetails.coolingBreakSec;
+  const stoppageTimeSecondHalf = Math.max(2, Math.min(12, Math.ceil(shTotalSec / 60) || 2));
+  const stoppageTimeBreakdown: StoppageTimeBreakdown = {
+    firstHalfSeconds: fhTotalSec,
+    secondHalfSeconds: shTotalSec,
+    firstHalfMinutes: stoppageTimeFirstHalf,
+    secondHalfMinutes: stoppageTimeSecondHalf,
+    firstHalfDetails: fhDetails,
+    secondHalfDetails: shDetails,
+  };
+
+  // Urgensi & peluang masa tambahan waktu Babak 2 (90+1'..90+Y')
+  const trailingSideFT: 'HOME' | 'AWAY' | null =
+    homeGoals < awayGoals ? 'HOME' : awayGoals < homeGoals ? 'AWAY' : null;
+  const urgencyTeam =
+    trailingSideFT === 'AWAY' ? away : trailingSideFT === 'HOME' ? home : home;
+  const addedBoardLabel = `90+1'`;
+  liveEntries.push({
+    id: `stoppage_sh_board_${liveEntries.length}`,
+    minute: 90,
+    stoppageExtraMinute: 1,
+    displayMinuteLabel: addedBoardLabel,
+    periodLabel: 'MASA INJURY TIME',
+    eventType: 'TACTICAL_NOTE',
+    badge: `TAMBAHAN +${stoppageTimeSecondHalf}'`,
+    headline: `Papan Waktu Tambahan: +${stoppageTimeSecondHalf}' Menit Babak Kedua!`,
+    commentary: `Kalkulasi resmi FIFA memberikan +${stoppageTimeSecondHalf} menit (${shTotalSec} detik insiden${lateTimeWastingSec > 0 ? ', termasuk +'+lateTimeWastingSec+'d kompensasi ulur waktu' : ''}). ${trailingSideFT ? `${urgencyTeam.name} mengerahkan seluruh lini depan mencari gol penyeimbang dramatis!` : 'Kedua tim memburu gol penentu di penghujung laga.'}`,
+    runningHomeGoals: runningHome,
+    runningAwayGoals: runningAway,
+    isHighlight: stoppageTimeSecondHalf >= 5,
+    isAddedTimeChance: true,
+    teamSide: trailingSideFT ?? 'NEUTRAL',
+  });
+  if (stoppageTimeSecondHalf >= 3 && trailingSideFT) {
+    const chanceExtra = Math.max(2, stoppageTimeSecondHalf - 1);
+    liveEntries.push({
+      id: `stoppage_sh_chance_${liveEntries.length}`,
+      minute: 90 + chanceExtra,
+      stoppageExtraMinute: chanceExtra,
+      displayMinuteLabel: `90+${chanceExtra}'`,
+      periodLabel: 'MASA INJURY TIME',
+      eventType: 'BIG_CHANCE_MISSED',
+      badge: 'TEKANAN AKHIR',
+      headline: `90+${chanceExtra}' Serbuan Terakhir ${urgencyTeam.name}!`,
+      commentary: `Menit 90+${chanceExtra}' — ${urgencyTeam.name} melancarkan umpan silang berbahaya di masa injury time! Pertahanan lawan bertahan mati-matian mengamankan keunggulan.`,
+      runningHomeGoals: runningHome,
+      runningAwayGoals: runningAway,
+      isHighlight: true,
+      isAddedTimeChance: true,
+      teamSide: trailingSideFT,
+    });
+  }
+
+  // Peluit panjang (Fulltime) — selalu cocok dengan skor akhir simulasi atau Walkover 3-0
+  const walkoverResult = params.walkoverResult ?? null;
   const lastEventMin = rawItems.length > 0 ? rawItems[rawItems.length - 1].minute : 90;
-  const fullTimeMinute = Math.max(94, lastEventMin);
-  const fullTimeHeadline =
-    outcome === 'DRAW'
+  const fullTimeMinute = walkoverResult?.triggered
+    ? walkoverResult.minute
+    : Math.max(90 + stoppageTimeSecondHalf, lastEventMin);
+  const fullTimeHeadline = walkoverResult?.triggered
+    ? `WALKOVER 3-0! ${walkoverResult.beneficiaryClubName} Menang Otomatis (${walkoverResult.awardedScore})`
+    : outcome === 'DRAW'
       ? `Peluit Panjang! Skor Akhir Imbang ${home.name} ${homeGoals}-${awayGoals} ${away.name}`
       : `Peluit Panjang! ${winner?.name} Menang ${homeGoals}-${awayGoals} Atas ${loser?.name}`;
 
@@ -16285,9 +16617,12 @@ export function buildThreePhaseMatchBroadcast(params: {
   liveEntries.push({
     id: `evt_${fullTimeMinute}_${liveEntries.length}_FULLTIME`,
     minute: fullTimeMinute,
+    displayMinuteLabel: walkoverResult?.triggered
+      ? `${fullTimeMinute}' WO`
+      : `90+${stoppageTimeSecondHalf}'`,
     periodLabel: 'MASA INJURY TIME',
     eventType: 'FULLTIME',
-    badge: 'PELUIT PANJANG',
+    badge: walkoverResult?.triggered ? 'WALKOVER 3-0' : 'PELUIT PANJANG',
     headline: auditAndVerifyDisplayCopy({
       text: fullTimeHeadline,
       userGoals: homeGoals,
@@ -16508,6 +16843,11 @@ export function buildThreePhaseMatchBroadcast(params: {
       matchDisciplineState,
       forceInjurySubMinutes,
       hadVarControversyInMatch,
+      stoppageTimeFirstHalf,
+      stoppageTimeSecondHalf,
+      stoppageTimeBreakdown,
+      coolingBreaks,
+      walkoverResult,
     },
     phase3PostMatch: {
       newspaperKicker,
@@ -17535,28 +17875,40 @@ export function simulateQuantumMatch(
 
     return {
       ...base,
-      xgAttackDelta:
-        (base.xgAttackDelta ?? 0) + unlimited.attackRatingDelta * 0.015,
-      xgDefenseDelta:
-        (base.xgDefenseDelta ?? 0) - unlimited.defenseRatingDelta * 0.012,
-      passAccuracyDelta:
+      xgAttackDelta: clamp(
+        (base.xgAttackDelta ?? 0) + unlimited.attackRatingDelta * 0.008,
+        -0.04,
+        0.045
+      ),
+      xgDefenseDelta: clamp(
+        (base.xgDefenseDelta ?? 0) - unlimited.defenseRatingDelta * 0.008,
+        -0.045,
+        0.04
+      ),
+      passAccuracyDelta: clamp(
         (base.passAccuracyDelta ?? 0) + unlimited.midfieldControlDelta * 0.004,
-      setPieceBonus:
-        (base.setPieceBonus ?? 0) + unlimited.setPieceDelta * 0.01,
+        -4,
+        4.5
+      ),
+      setPieceBonus: clamp(
+        (base.setPieceBonus ?? 0) + unlimited.setPieceDelta * 0.008,
+        -3,
+        4.5
+      ),
       staminaDrainMultiplier: clamp(
         (base.staminaDrainMultiplier ?? 1) * unlimited.staminaDrainMultiplier,
-        0.72,
-        1.45
+        0.84,
+        1.22
       ),
       injuryRiskMultiplier: clamp(
         (base.injuryRiskMultiplier ?? 1) * unlimited.injuryRiskMultiplier,
-        0.7,
-        1.85
+        0.75,
+        1.35
       ),
       cardRiskMultiplier: clamp(
         (base.cardRiskMultiplier ?? 1) * unlimited.cardRiskMultiplier,
-        0.7,
-        1.85
+        0.75,
+        1.38
       ),
     };
   };
@@ -18238,19 +18590,27 @@ export function simulateQuantumMatch(
     defenseLeakFactor: 1.0,
   };
 
+  const homeTraitFactor = clamp(
+    (1 + homeInfraEffects.xgAttackDelta * 0.5) *
+      (1 + awayInfraEffects.xgDefenseDelta * 0.5) +
+      homeCatalogEffects.setPieceBonus * 0.001,
+    0.96,
+    1.045
+  );
+  const awayTraitFactor = clamp(
+    (1 + awayInfraEffects.xgAttackDelta * 0.5) *
+      (1 + homeInfraEffects.xgDefenseDelta * 0.5) +
+      awayCatalogEffects.setPieceBonus * 0.001,
+    0.96,
+    1.045
+  );
   const homeTraitShotEdge = clamp(
-    ((1 + homeInfraEffects.xgAttackDelta * 0.55) *
-      (1 + awayInfraEffects.xgDefenseDelta * 0.55) +
-      homeCatalogEffects.setPieceBonus * 0.001) *
-      dynamicRivalryXgMult,
+    homeTraitFactor * dynamicRivalryXgMult,
     0.88,
     1.18
   );
   const awayTraitShotEdge = clamp(
-    ((1 + awayInfraEffects.xgAttackDelta * 0.55) *
-      (1 + homeInfraEffects.xgDefenseDelta * 0.55) +
-      awayCatalogEffects.setPieceBonus * 0.001) *
-      dynamicRivalryXgMult,
+    awayTraitFactor * dynamicRivalryXgMult,
     0.88,
     1.18
   );
@@ -19306,7 +19666,11 @@ export function simulateQuantumMatch(
                 isDerbyOrRivalry: rivalry.isRivalry,
                 scoreDiffAbs: Math.abs(homeGoals - awayGoals),
               }),
-              suspendedNextWeek: (chosen.player.yellowCards + 1) % 5 === 0,
+              suspendedNextWeek:
+                chosen.player.yellowCards + 1 === 5 ||
+                chosen.player.yellowCards + 1 === 10 ||
+                (chosen.player.yellowCards + 1 > 10 &&
+                  (chosen.player.yellowCards + 1) % 5 === 0),
             };
             events.push(yellowEv);
             applyCardOnTeamContext({
@@ -19637,7 +20001,11 @@ export function simulateQuantumMatch(
             isDerbyOrRivalry: true,
             scoreDiffAbs: Math.abs(homeGoals - awayGoals),
           }),
-          suspendedNextWeek: (victim.player.yellowCards + 1) % 5 === 0,
+          suspendedNextWeek:
+            victim.player.yellowCards + 1 === 5 ||
+            victim.player.yellowCards + 1 === 10 ||
+            (victim.player.yellowCards + 1 > 10 &&
+              (victim.player.yellowCards + 1) % 5 === 0),
         };
         events.push(vicYelEv);
         applyCardOnTeamContext({
@@ -19674,7 +20042,11 @@ export function simulateQuantumMatch(
               isDerbyOrRivalry: true,
               scoreDiffAbs: Math.abs(homeGoals - awayGoals),
             }),
-            suspendedNextWeek: (b.s.player.yellowCards + 1) % 5 === 0,
+            suspendedNextWeek:
+              b.s.player.yellowCards + 1 === 5 ||
+              b.s.player.yellowCards + 1 === 10 ||
+              (b.s.player.yellowCards + 1 > 10 &&
+                (b.s.player.yellowCards + 1) % 5 === 0),
           };
           events.push(byYelEv);
           applyCardOnTeamContext({
@@ -20840,12 +21212,51 @@ export function simulateQuantumMatch(
     awayPhilosophy,
   });
 
+  // Pemeriksaan aturan FIFA/IFAB: Tim dengan < 7 pemain aktif langsung dinyatakan kalah Walkover 3-0
+  const homeSentOffCount = events.filter(
+    (e) => e.teamId === home.id && e.type === 'RED_CARD'
+  ).length;
+  const awaySentOffCount = events.filter(
+    (e) => e.teamId === away.id && e.type === 'RED_CARD'
+  ).length;
+  const homeActiveCount = Math.max(0, 11 - homeSentOffCount);
+  const awayActiveCount = Math.max(0, 11 - awaySentOffCount);
+
+  let walkoverResult: WalkoverForfeitResult | null = null;
+  let effectiveHomeGoals = homeGoals;
+  let effectiveAwayGoals = awayGoals;
+  let effectiveOutcome = outcome;
+
+  if (homeActiveCount < 7 || awayActiveCount < 7) {
+    const homeForfeits = homeActiveCount < 7;
+    const forfeitClub = homeForfeits ? home : away;
+    const winClub = homeForfeits ? away : home;
+    const redTriggerEv = [...events]
+      .filter((e) => e.teamId === forfeitClub.id && e.type === 'RED_CARD')
+      .sort((a, b) => b.minute - a.minute)[0];
+    const woMinute = Math.max(15, redTriggerEv?.minute ?? 78);
+    effectiveHomeGoals = homeForfeits ? 0 : 3;
+    effectiveAwayGoals = homeForfeits ? 3 : 0;
+    effectiveOutcome = homeForfeits ? 'AWAY_WIN' : 'HOME_WIN';
+    walkoverResult = {
+      triggered: true,
+      forfeitingClubId: forfeitClub.id,
+      forfeitingClubName: forfeitClub.name,
+      beneficiaryClubId: winClub.id,
+      beneficiaryClubName: winClub.name,
+      activePlayersRemaining: homeForfeits ? homeActiveCount : awayActiveCount,
+      minute: woMinute,
+      awardedScore: homeForfeits ? '0-3' : '3-0',
+      reason: `${forfeitClub.name} menyisakan kurang dari 7 pemain aktif (${homeForfeits ? homeActiveCount : awayActiveCount} pemain) akibat kartu merah. Sesuai hukum IFAB, laga dihentikan & kemenangan Walkover 3-0 diberikan kepada ${winClub.name}.`,
+    };
+  }
+
   const threePhaseBroadcast = buildThreePhaseMatchBroadcast({
     home,
     away,
-    homeGoals,
-    awayGoals,
-    outcome,
+    homeGoals: effectiveHomeGoals,
+    awayGoals: effectiveAwayGoals,
+    outcome: effectiveOutcome,
     goals,
     events,
     matchEvents,
@@ -20873,7 +21284,20 @@ export function simulateQuantumMatch(
     pitchAndWeather,
     playerSeasonContexts: resolvedPlayerSeasonContexts,
     tacticalShifts,
+    walkoverResult,
   });
+
+  // Terapkan pemulihan stamina +4% dari Cooling Break resmi FIFA (menit 30' & 75')
+  const coolingRecoveryBonus =
+    (threePhaseBroadcast.phase2LiveMatch.coolingBreaks?.length ?? 0) * 4;
+  if (coolingRecoveryBonus > 0) {
+    for (const pid of Object.keys(playerStaminaLoss)) {
+      playerStaminaLoss[pid] = Math.max(
+        4,
+        Math.round(playerStaminaLoss[pid] - coolingRecoveryBonus)
+      );
+    }
+  }
 
   const homeAvgStamina =
     homeEvaluatedXI.length > 0
@@ -21055,9 +21479,9 @@ export function simulateQuantumMatch(
     {
       homeClubId: home.id,
       awayClubId: away.id,
-      homeGoals,
-      awayGoals,
-      outcome,
+      homeGoals: effectiveHomeGoals,
+      awayGoals: effectiveAwayGoals,
+      outcome: effectiveOutcome,
       bornProbabilities: preMatchQuantum.probabilities,
       interferenceCosine: preMatchQuantum.interferenceCosine,
       effectivePhaseRad,
@@ -21115,6 +21539,15 @@ export function simulateQuantumMatch(
       forceInjurySubMinutes:
         threePhaseBroadcast.phase2LiveMatch.forceInjurySubMinutes,
       hadVarControversyInMatch,
+      stoppageTimeFirstHalf:
+        threePhaseBroadcast.phase2LiveMatch.stoppageTimeFirstHalf,
+      stoppageTimeSecondHalf:
+        threePhaseBroadcast.phase2LiveMatch.stoppageTimeSecondHalf,
+      stoppageTimeBreakdown:
+        threePhaseBroadcast.phase2LiveMatch.stoppageTimeBreakdown,
+      coolingBreaks: threePhaseBroadcast.phase2LiveMatch.coolingBreaks,
+      walkoverResult:
+        threePhaseBroadcast.phase2LiveMatch.walkoverResult ?? walkoverResult,
       coachDirectives,
       refereeScrutiny,
       quantumPrinciplesSummary: {
@@ -21324,9 +21757,13 @@ export function validateMatchIntegrity(
   const koEntry = entries.shift();
   entries.sort((a, b) => {
     if (a.minute !== b.minute) return a.minute - b.minute;
+    const aIsFhExtra = a.minute === 45 && (a.stoppageExtraMinute ?? 0) > 0;
+    const bIsFhExtra = b.minute === 45 && (b.stoppageExtraMinute ?? 0) > 0;
+    if (aIsFhExtra && b.eventType === 'HALFTIME') return -1;
+    if (bIsFhExtra && a.eventType === 'HALFTIME') return 1;
     if (a.eventType === 'HALFTIME') return -1;
     if (b.eventType === 'HALFTIME') return 1;
-    return 0;
+    return (a.stoppageExtraMinute ?? 0) - (b.stoppageExtraMinute ?? 0);
   });
   if (koEntry) entries.unshift(koEntry);
 
@@ -21385,7 +21822,10 @@ export function validateMatchIntegrity(
       ? result.goals.filter((g) => g.teamId === awayClub.id).length
       : finalAwayGoals;
 
-  if (syncedHomeGoals !== result.homeGoals || syncedAwayGoals !== result.awayGoals) {
+  if (
+    !result.walkoverResult?.triggered &&
+    (syncedHomeGoals !== result.homeGoals || syncedAwayGoals !== result.awayGoals)
+  ) {
     result.homeGoals = syncedHomeGoals;
     result.awayGoals = syncedAwayGoals;
     result.outcome =

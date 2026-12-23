@@ -81,7 +81,11 @@ import {
   isInterimCoach,
   runWeeklyAiCoachMarket,
 } from './engine/coachMarketEngine';
-import { calculateAdjustedPlayerValuation } from './engine/balancingAndAntiExploitEngine';
+import {
+  calculateAdjustedPlayerValuation,
+  evaluateFinancialSoftLockStatus,
+} from './engine/balancingAndAntiExploitEngine';
+import { partitionReserveAndYouthRoster } from './engine/squadAndStatsCoreEngine';
 import {
   clearMatchSessionLockAfterCompletion,
   generateUniqueCareerSeed,
@@ -218,6 +222,40 @@ import { CbaFinanceTab, type FrontOfficeSubTab } from './components/CbaFinanceTa
 import { ScheduleSimulationTab } from './components/ScheduleSimulationTab';
 import { StandingsStatsTab } from './components/StandingsStatsTab';
 import { HallOfFameTab } from './components/HallOfFameTab';
+import {
+  computeCalibratedSeasonAwards,
+  computePreMatchReadiness,
+  loadClubHonours,
+  saveClubHonourRecord,
+} from './engine/awardsAndReadinessEngine';
+import {
+  computeAutoFixStartingXI,
+  computeEndOfSeasonCashProjection,
+  getPlayerSeasonOvrDelta,
+  runWeeklyReserveAndYouthProgression,
+} from './engine/systemsAuditAndBridgeEngine';
+import {
+  generateDirectorBriefings,
+  generateQuantumPitchPressArticles,
+  getContextualTacticsTip,
+} from './engine/footballBriefingEngine';
+import {
+  ContextualTacticsTipBar,
+  DirectorBriefingPanel,
+} from './components/FootballBriefingPanels';
+import { PlayerProfileModal } from './components/PlayerProfileModal';
+import {
+  archiveRetiredLegendsToDynastyLedger,
+  autoSealSeasonIntoDynastyLedger,
+  autoSealSeasonIntoDynastyLedgerAsync,
+  computeAwardsSnapshotFromCalibrated,
+  loadDynastyLedger,
+  loadDynastyLedgerAsync,
+  loadPlayerCareerStatsMap,
+  recordLiveMatchdayRecordsToDynastyLedger,
+  saveDynastyLedgerAsync,
+  toAwardSnapshot,
+} from './engine/dynastyLedgerEngine';
 import { HomeDashboardTab } from './components/HomeDashboardTab';
 import { MatchPrepTab } from './components/MatchPrepTab';
 import { AllPlayersSubTab } from './components/AllPlayersSubTab';
@@ -265,12 +303,16 @@ import type {
 import { OffseasonDynastyWizard } from './components/OffseasonDynastyWizard';
 import {
   advanceDraftUntilUserPick,
+  buildReserveContractFromMain,
+  createDraftRookieReserveContract,
   evaluateContractExpirationsStep,
   finalizePreseasonAuditForNewSeason,
   initializeRookieDraftNightStep,
   openFreeAgencyOffseasonStep,
+  resolveSingleReserveOrYouthRollover,
   runLeagueAgingAndDevelopmentStep,
   startOffseasonSettlement,
+  type ContractRolloverDecision,
   type OffseasonWizardState,
 } from './engine/offseasonDynastyEngine';
 import { InauguralDraftRoom } from './components/InauguralDraftRoom';
@@ -1173,13 +1215,13 @@ export function App() {
     'LINEUP' | 'TACTICS' | 'MAIN_TEAM' | 'RESERVE_ACADEMY'
   >('LINEUP');
   const [standingsSubTab, setStandingsSubTab] = useState<
-    'LEAGUE' | 'RESERVE' | 'STATS'
+    'LEAGUE' | 'RESERVE' | 'STATS' | 'WORLD_HOF'
   >('LEAGUE');
   const [leagueSubSubTab, setLeagueSubSubTab] = useState<'TABLE' | 'SCHEDULE'>(
     'TABLE'
   );
   const [officeSubTab, setOfficeSubTab] = useState<
-    'CONTRACTS' | 'TRANSFER' | 'FINANCE_DATA'
+    'CONTRACTS' | 'TRANSFER' | 'FINANCE_DATA' | 'CLUB_HOF'
   >('CONTRACTS');
   const [lastFinancialLedger, setLastFinancialLedger] =
     useState<WeeklyFinancialLedger | null>(null);
@@ -1189,7 +1231,7 @@ export function App() {
   const [standingsRivalryOpen, setStandingsRivalryOpen] =
     useState<boolean>(false);
   const [officeContractSubTab, setOfficeContractSubTab] = useState<
-    'MAIN' | 'RESERVE' | 'COACH'
+    'MAIN' | 'RESERVE' | 'YOUTH' | 'COACH'
   >('MAIN');
   const [officeTransferSubTab, setOfficeTransferSubTab] = useState<
     'CASH_MARKET' | 'FREE_AGENT' | 'TRADE'
@@ -1197,6 +1239,9 @@ export function App() {
   const [officeFinanceSubTab, setOfficeFinanceSubTab] = useState<
     'CAP' | 'BACKUP'
   >('CAP');
+  const [officeReservePreviewId, setOfficeReservePreviewId] = useState<
+    string | null
+  >(null);
   const [fyiModalOpen, setFyiModalOpen] = useState(false);
   const [tutorialSession, setTutorialSession] =
     useState<InteractiveTutorialSessionState>(() =>
@@ -1282,6 +1327,9 @@ export function App() {
   );
   const [offseasonAuditIssues, setOffseasonAuditIssues] = useState<string[]>(
     []
+  );
+  const [dynastyLedgerState, setDynastyLedgerState] = useState(() =>
+    loadDynastyLedger()
   );
 
   const broadcastBackHandlerRef = useRef<(() => boolean) | null>(null);
@@ -1934,19 +1982,22 @@ export function App() {
         ]);
       }
 
-      const [hydratedAtm, hydratedCba, hydratedH2h] = await Promise.all([
-        offlineSaveStorage.loadAsync<Partial<ClubAtmosphereState> | null>(
-          CLUB_ATMOSPHERE_STORAGE_KEY,
-          null
-        ),
-        offlineSaveStorage.loadAsync<Record<string, ClubCbaState>>(
-          CBA_STATE_STORAGE_KEY,
-          {}
-        ),
-        readAllTimeHeadToHeadStorage(),
-      ]);
+      const [hydratedAtm, hydratedCba, hydratedH2h, hydratedLedger] =
+        await Promise.all([
+          offlineSaveStorage.loadAsync<Partial<ClubAtmosphereState> | null>(
+            CLUB_ATMOSPHERE_STORAGE_KEY,
+            null
+          ),
+          offlineSaveStorage.loadAsync<Record<string, ClubCbaState>>(
+            CBA_STATE_STORAGE_KEY,
+            {}
+          ),
+          readAllTimeHeadToHeadStorage(),
+          loadDynastyLedgerAsync(),
+        ]);
 
       if (cancelled) return;
+      setDynastyLedgerState(hydratedLedger);
       if (hydratedAtm) {
         setClubAtmosphere(ensureClubAtmosphereState(hydratedAtm));
       }
@@ -4926,7 +4977,7 @@ export function App() {
       baseState: GameState,
       matchweek: number
     ): GameState => {
-      if (matchweek <= 0 || matchweek >= 38 || matchweek % 10 !== 0) {
+      if (matchweek <= 0 || matchweek >= 38 || matchweek % 9 !== 0) {
         return baseState;
       }
       const nextClubs: Record<string, ClubState> = { ...baseState.clubs };
@@ -5278,6 +5329,30 @@ export function App() {
         }));
       }
 
+      const liveRecBundle = recordLiveMatchdayRecordsToDynastyLedger({
+        seasonNumber: bundle.season,
+        matchweek: bundle.matchweek,
+        weekResults: bundle.weekResults,
+        clubs: nextState.clubs,
+        players: nextState.players,
+      });
+      if (liveRecBundle.updated) {
+        setDynastyLedgerState(liveRecBundle.ledger);
+      }
+
+      const ryProgBundle = runWeeklyReserveAndYouthProgression({
+        season: bundle.season,
+        matchweek: bundle.matchweek,
+        clubs: nextState.clubs,
+        coaches: nextState.coaches,
+        players: nextState.players,
+      });
+      nextState = {
+        ...nextState,
+        clubs: ryProgBundle.clubs,
+        players: ryProgBundle.players,
+      };
+
       void persistOfflineCareerSnapshot(nextState);
       return nextState;
     };
@@ -5473,9 +5548,9 @@ export function App() {
       reserveLeagueState: atomicReserveSync.updatedReserveLeague,
     };
 
-    // Evaluasi evolusi trait periodik di akhir blok 10 pekan (pekan 10, 20, 30)
+    // Evaluasi evolusi trait periodik setiap 9 pekan (pekan 9, 18, 27, 36)
     let nextState = rawNextState;
-    if (bundle.matchweek > 0 && bundle.matchweek < 38 && bundle.matchweek % 10 === 0) {
+    if (bundle.matchweek > 0 && bundle.matchweek < 38 && bundle.matchweek % 9 === 0) {
       const evoClubs: Record<string, ClubState> = { ...rawNextState.clubs };
       const evoCoaches: Record<string, Coach> = { ...rawNextState.coaches };
       const evoPlayers: Record<string, Player> = { ...rawNextState.players };
@@ -5691,6 +5766,30 @@ export function App() {
         }),
       }));
     }
+
+    const liveRecAtomic = recordLiveMatchdayRecordsToDynastyLedger({
+      seasonNumber: bundle.season,
+      matchweek: bundle.matchweek,
+      weekResults: bundle.weekResults,
+      clubs: nextState.clubs,
+      players: nextState.players,
+    });
+    if (liveRecAtomic.updated) {
+      setDynastyLedgerState(liveRecAtomic.ledger);
+    }
+
+    const ryProgAtomic = runWeeklyReserveAndYouthProgression({
+      season: bundle.season,
+      matchweek: bundle.matchweek,
+      clubs: nextState.clubs,
+      coaches: nextState.coaches,
+      players: nextState.players,
+    });
+    nextState = {
+      ...nextState,
+      clubs: ryProgAtomic.clubs,
+      players: ryProgAtomic.players,
+    };
 
     setState(nextState);
     void persistOfflineCareerSnapshot(nextState);
@@ -5950,14 +6049,185 @@ export function App() {
       baseState.coaches
     );
 
+    const calibratedAwards = computeCalibratedSeasonAwards({
+      season: baseState.season,
+      players: baseState.players,
+      clubs: baseState.clubs,
+      coaches: baseState.coaches,
+      standings,
+      totalLeagueMatches: 38,
+    });
+    const recordedAtIso = new Date().toISOString();
+    const championRow = standings[0];
+    if (championRow) {
+      saveClubHonourRecord({
+        id: `s${baseState.season}_title_${championRow.clubId}`,
+        clubId: championRow.clubId,
+        clubName: championRow.clubName,
+        season: baseState.season,
+        category: 'TITLE',
+        label: 'Juara Liga Quantum',
+        detail: `${championRow.pts} Poin · ${championRow.won}M ${championRow.drawn}S ${championRow.lost}K · SG ${championRow.gd >= 0 ? '+' : ''}${championRow.gd}`,
+        recordedAtIso,
+      });
+    }
+    const runnerUpRow = standings[1];
+    if (runnerUpRow) {
+      saveClubHonourRecord({
+        id: `s${baseState.season}_runnerup_${runnerUpRow.clubId}`,
+        clubId: runnerUpRow.clubId,
+        clubName: runnerUpRow.clubName,
+        season: baseState.season,
+        category: 'SEASON_RECORD',
+        label: 'Runner-Up Liga Quantum',
+        detail: `Peringkat #2 · ${runnerUpRow.pts} Poin · SG ${runnerUpRow.gd >= 0 ? '+' : ''}${runnerUpRow.gd}`,
+        recordedAtIso,
+      });
+    }
+    const bestAttack = [...standings].sort((a, b) => b.gf - a.gf || b.pts - a.pts)[0];
+    if (bestAttack) {
+      saveClubHonourRecord({
+        id: `s${baseState.season}_best_attack_${bestAttack.clubId}`,
+        clubId: bestAttack.clubId,
+        clubName: bestAttack.clubName,
+        season: baseState.season,
+        category: 'SEASON_RECORD',
+        label: 'Rekor Serangan Terbaik',
+        detail: `${bestAttack.gf} Gol dalam ${bestAttack.played} laga liga`,
+        recordedAtIso,
+      });
+    }
+    const bestDefense = [...standings].sort((a, b) => a.ga - b.ga || b.pts - a.pts)[0];
+    if (bestDefense) {
+      saveClubHonourRecord({
+        id: `s${baseState.season}_best_defense_${bestDefense.clubId}`,
+        clubId: bestDefense.clubId,
+        clubName: bestDefense.clubName,
+        season: baseState.season,
+        category: 'SEASON_RECORD',
+        label: 'Rekor Pertahanan Terbaik',
+        detail: `${bestDefense.ga} Kebobolan dalam ${bestDefense.played} laga liga`,
+        recordedAtIso,
+      });
+    }
+    const awardRecords: Array<[string, string, typeof calibratedAwards.mvp]> = [
+      ['mvp', 'MVP Musim Ini', calibratedAwards.mvp],
+      ['golden_boot', 'Golden Boot', calibratedAwards.goldenBoot],
+      ['playmaker', 'Playmaker Award', calibratedAwards.playmaker],
+      ['golden_glove', 'Golden Glove', calibratedAwards.goldenGlove],
+      ['young_player', 'Young Player of the Season', calibratedAwards.youngPlayer],
+      ['manager', 'Manager of the Season', calibratedAwards.managerOfTheSeason],
+    ];
+    for (const [key, label, winner] of awardRecords) {
+      if (!winner) continue;
+      saveClubHonourRecord({
+        id: `s${baseState.season}_award_${key}_${winner.clubId}`,
+        clubId: winner.clubId,
+        clubName: winner.clubName,
+        season: baseState.season,
+        category: 'INDIVIDUAL_AWARD',
+        label,
+        detail: `${winner.name} — ${winner.statSummary}`,
+        recordedAtIso,
+      });
+    }
+
+    const sealedWizard = autoSealSeasonIntoDynastyLedger({
+      seasonNumber: baseState.season,
+      userClubId: targetClubId,
+      clubs: baseState.clubs,
+      players: baseState.players,
+      standings,
+      fixtures: baseState.fixtures,
+      computedAwards: {
+        mvp: toAwardSnapshot(calibratedAwards.mvp),
+        goldenBoot: toAwardSnapshot(calibratedAwards.goldenBoot),
+        playmaker: toAwardSnapshot(calibratedAwards.playmaker),
+        goldenGlove: toAwardSnapshot(calibratedAwards.goldenGlove),
+        youngPlayer: toAwardSnapshot(calibratedAwards.youngPlayer),
+        managerOfSeason: calibratedAwards.managerOfTheSeason
+          ? {
+              managerName: calibratedAwards.managerOfTheSeason.name,
+              clubName: calibratedAwards.managerOfTheSeason.clubName,
+              points:
+                standings.find(
+                  (r) => r.clubId === calibratedAwards.managerOfTheSeason?.clubId
+                )?.pts ?? 0,
+            }
+          : null,
+      },
+    });
+    const effectiveClubsForWizard = sealedWizard.didSeal
+      ? sealedWizard.updatedClubs
+      : baseState.clubs;
+    const effectivePlayersForWizard = sealedWizard.didSeal
+      ? sealedWizard.updatedPlayers
+      : baseState.players;
+    if (sealedWizard.didSeal) {
+      setDynastyLedgerState(sealedWizard.ledger);
+    }
+
+    const syncedOrderedEntities: ClubEntity[] = standings
+      .map((row) => effectiveClubsForWizard[row.clubId])
+      .filter((c): c is ClubState => Boolean(c))
+      .map((club) => {
+        const coach =
+          baseState.coaches[club.coachId] ??
+          Object.values(baseState.coaches)[0];
+        const entity = toClubEntity({
+          club,
+          coach,
+          players: effectivePlayersForWizard,
+          seasonYear: baseState.season,
+        });
+        if (club.id === targetClubId) {
+          const userImpact = sealedWizard.standingsImpacts.find(
+            (i) => i.clubId === targetClubId
+          );
+          const baseFin = activeCbaState?.finances ?? entity.finances;
+          const boostedFinances =
+            sealedWizard.didSeal && userImpact
+              ? {
+                  ...baseFin,
+                  treasuryCash:
+                    Math.round(
+                      (baseFin.treasuryCash + userImpact.prizeBonusMillions) *
+                        100
+                    ) / 100,
+                }
+              : baseFin;
+          return {
+            ...entity,
+            finances: boostedFinances,
+            atmosphere: ensureClubAtmosphereState(
+              club.atmosphere ?? latestAtmosphere ?? clubAtmosphere
+            ),
+          };
+        }
+        return entity;
+      });
+
+    const standingsBonusByClubId: Record<string, number> = Object.fromEntries(
+      sealedWizard.standingsImpacts.map((imp) => [imp.clubId, imp.prizeBonusMillions])
+    );
+    const standingsBonusAlreadyCredited =
+      sealedWizard.didSeal || sealedWizard.standingsImpacts.length > 0;
     const { updatedClubs, wizardState } = startOffseasonSettlement({
       completedSeasonYear: baseState.season,
-      clubsOrderedByFinalStandings: orderedClubEntities,
+      clubsOrderedByFinalStandings:
+        syncedOrderedEntities.length > 0
+          ? syncedOrderedEntities
+          : orderedClubEntities,
       userClubId: targetClubId,
       canonicalAwards,
+      standingsBonusAlreadyCredited,
+      weeklyPayrollAlreadyPaidClubIds: [targetClubId],
+      standingsBonusByClubId,
     });
     const nextState: GameState = {
       ...baseState,
+      clubs: effectiveClubsForWizard,
+      players: effectivePlayersForWizard,
       screen: 'OFFSEASON_DYNASTY_WIZARD',
       offseasonDynastyWizard: wizardState,
       offseasonDynastyClubs: updatedClubs,
@@ -6034,7 +6304,74 @@ export function App() {
     }));
 
     if (isFinalWeek) {
-      if (launchOffseasonDynastyWizard(cleanedBaseState, gId, pressCommit?.atmosphere)) {
+      // AUTO-SEAL SEBELUM MASUK OFFSEASON & SIMPAN PERMANEN KE INDEXEDDB
+      const finalStandings = computeLeagueStandings(
+        cleanedBaseState.clubs,
+        cleanedBaseState.fixtures
+      );
+      const finalAwardsSnapshot = computeAwardsSnapshotFromCalibrated({
+        seasonNumber: cleanedBaseState.season,
+        players: cleanedBaseState.players,
+        clubs: cleanedBaseState.clubs,
+        coaches: cleanedBaseState.coaches,
+        standings: finalStandings,
+      });
+      const sealedFinal = await autoSealSeasonIntoDynastyLedgerAsync({
+        seasonNumber: cleanedBaseState.season,
+        userClubId: gId,
+        clubs: cleanedBaseState.clubs,
+        players: cleanedBaseState.players,
+        standings: finalStandings,
+        fixtures: cleanedBaseState.fixtures,
+        computedAwards: finalAwardsSnapshot,
+      });
+      let stateForOffseason = cleanedBaseState;
+      if (sealedFinal.didSeal) {
+        setDynastyLedgerState(sealedFinal.ledger);
+        stateForOffseason = {
+          ...cleanedBaseState,
+          clubs: sealedFinal.updatedClubs,
+          players: sealedFinal.updatedPlayers,
+        };
+        const sealedGamerClub = sealedFinal.updatedClubs[gId];
+        if (sealedGamerClub?.atmosphere) {
+          const nextAtm = ensureClubAtmosphereState(sealedGamerClub.atmosphere);
+          setClubAtmosphere(nextAtm);
+          offlineSaveStorage.save(CLUB_ATMOSPHERE_STORAGE_KEY, nextAtm);
+        }
+        const userImpact = sealedFinal.standingsImpacts.find(
+          (i) => i.clubId === gId
+        );
+        if (userImpact) {
+          updateGamerCba((prev) => ({
+            ...prev,
+            finances: {
+              ...prev.finances,
+              treasuryCash:
+                Math.round(
+                  (prev.finances.treasuryCash + userImpact.prizeBonusMillions) *
+                    100
+                ) / 100,
+            },
+            draftOrderSlots: sealedFinal.lockedDraftOrder.map((s) => ({
+              pickNumber: s.pickNumber,
+              round: s.round,
+              clubId: s.clubId,
+              clubName: s.clubName,
+              originalClubName: s.originalClubName,
+            })),
+          }));
+        }
+      }
+      await persistOfflineCareerSnapshot(stateForOffseason);
+
+      if (
+        launchOffseasonDynastyWizard(
+          stateForOffseason,
+          gId,
+          sealedFinal.updatedClubs[gId]?.atmosphere ?? pressCommit?.atmosphere
+        )
+      ) {
         return;
       }
     }
@@ -7046,8 +7383,24 @@ export function App() {
       const aiRoster = aiClub
         ? buildAiClubDynastyPlayers(aiClub, nextPlayers)
         : [];
+      const aiReserveLegacy: DynastyPlayer[] = (
+        aiClub?.reserveAcademyRoster ?? []
+      ).map((rp) => ({
+        id: rp.id,
+        name: rp.name,
+        age: rp.age,
+        position: rp.primaryPosition,
+        overall: rp.overall,
+        potential: rp.potential,
+        stamina: rp.stamina,
+        contract: rp.contract,
+        traits: rp.traits,
+      }));
       const available = pool.filter((p) => !draftedSet.has(p.id));
-      const chosen = selectBestProspectForAIClub(aiRoster, available);
+      const chosen = selectBestProspectForAIClub(
+        [...aiRoster, ...aiReserveLegacy],
+        available
+      );
       if (chosen) {
         draftedSet.add(chosen.id);
         const applied = applyAiDraftPickToClub({
@@ -7107,15 +7460,9 @@ export function App() {
       notify('error', `${prospect.name} sudah direkrut.`);
       return;
     }
-    const status = evaluateClubCapStatus(
-      activeCbaState.roster,
-      activeCbaState.finances
-    );
-    if (status.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX) {
-      notify(
-        'error',
-        `Skuad utama penuh (${CBA_CONSTANTS.ROSTER_MAX}/${CBA_CONSTANTS.ROSTER_MAX}).`
-      );
+    const currentReserves = gamerClub.reserveAcademyRoster ?? [];
+    if (currentReserves.length >= 25) {
+      notify('error', 'Tim Cadangan sudah penuh (25/25 pemain).');
       return;
     }
     const slots = ensureDraftOrderSlots(activeCbaState);
@@ -7135,10 +7482,67 @@ export function App() {
       return;
     }
 
-    const { updatedRoster, draftedPlayer } = draftProspectToRoster({
+    const { draftedPlayer } = draftProspectToRoster({
       prospect,
-      roster: activeCbaState.roster,
+      roster: [],
     });
+    const rookieReserveContract = createDraftRookieReserveContract(
+      prospect.overall,
+      draftedPlayer.contract.annualSalary
+    );
+    const newReserveEntity: DynastyPlayerEntity = {
+      id: draftedPlayer.id,
+      name: draftedPlayer.name,
+      age: draftedPlayer.age,
+      clubId: gamerClub.id,
+      squadTier: 'RESERVE',
+      shirtNumber: 30 + currentReserves.length + 1,
+      primaryPosition: prospect.position as TacticalPosition,
+      secondaryPositions: [],
+      attributes: {
+        pace: prospect.position === 'GK' ? 56 : prospect.overall,
+        shooting: prospect.position === 'GK' ? 40 : prospect.overall,
+        passing: prospect.overall,
+        dribbling: prospect.position === 'GK' ? 45 : prospect.overall,
+        defending: prospect.position === 'GK' ? 48 : prospect.overall,
+        physical: prospect.overall,
+        vision: prospect.overall,
+        heading: prospect.overall,
+        goalkeeping: prospect.position === 'GK' ? prospect.overall : 18,
+      },
+      overall: prospect.overall,
+      potential: prospect.potential,
+      stamina: 96,
+      injuryMatchesRemaining: 0,
+      yellowCardsAccumulated: 0,
+      suspendedMatchesRemaining: 0,
+      seasonStats: {
+        appearances: 0,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        averageRating: 6.5,
+      },
+      reserveStats: {
+        appearances: 0,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        averageRating: 6.5,
+      },
+      contract: rookieReserveContract,
+      traits:
+        draftedPlayer.traits ??
+        deriveInitialPlayerTraits({
+          id: draftedPlayer.id,
+          name: draftedPlayer.name,
+          age: draftedPlayer.age,
+          overall: prospect.overall,
+          potential: prospect.potential,
+          primaryPosition: prospect.position,
+          yearsWithClub: 0,
+        }),
+    };
 
     const userPickLog: DraftPickLogEntry | null =
       currentSlot && currentSlot.clubId === gamerClub.id
@@ -7157,7 +7561,6 @@ export function App() {
 
     updateGamerCba((prev) => ({
       ...prev,
-      roster: updatedRoster,
       draftedIds: [...prev.draftedIds, prospect.id],
       draftOrderSlots: slots,
       draftCursorIndex:
@@ -7176,17 +7579,24 @@ export function App() {
     setState((prev) => {
       const club = prev.clubs[gamerClub.id];
       if (!club) return prev;
+      const simDrafted: Player = toSimPlayer(
+        { ...draftedPlayer, contract: rookieReserveContract },
+        gamerClub.id
+      );
       return {
         ...prev,
         players: {
           ...prev.players,
-          [draftedPlayer.id]: toSimPlayer(draftedPlayer, gamerClub.id),
+          [draftedPlayer.id]: simDrafted,
         },
         clubs: {
           ...prev.clubs,
           [gamerClub.id]: {
             ...club,
-            bench: [...club.bench, draftedPlayer.id],
+            reserveAcademyRoster: [
+              ...(club.reserveAcademyRoster ?? []),
+              newReserveEntity,
+            ],
           },
         },
       };
@@ -7194,7 +7604,7 @@ export function App() {
 
     notify(
       'success',
-      `${draftedPlayer.name} (${draftedPlayer.position}, OVR ${draftedPlayer.overall}) resmi didraft dengan kontrak Rookie Scale!`
+      `${draftedPlayer.name} (${draftedPlayer.position}, OVR ${draftedPlayer.overall}) masuk Tim Cadangan dengan kontrak rookie 2 tahun (€${rookieReserveContract.annualSalary.toFixed(2)}M/thn, Cap-Exempt)!`
     );
   };
 
@@ -7248,11 +7658,28 @@ export function App() {
       calWeek,
       state.season
     );
+    const nextCoachEntity = res.updatedCoaches[res.updatedClub.coachId]
+      ? toDynastyCoachEntity(res.updatedCoaches[res.updatedClub.coachId])
+      : null;
+    const nextOffseasonClubs = state.offseasonDynastyClubs
+      ? state.offseasonDynastyClubs.map((ent) =>
+          ent.id === gamerClub.id
+            ? {
+                ...ent,
+                coach: nextCoachEntity,
+                finances: res.updatedClub.finances
+                  ? ensureExtendedClubFinances(res.updatedClub.finances)
+                  : ent.finances,
+              }
+            : ent
+        )
+      : state.offseasonDynastyClubs;
     const nextState: GameState = {
       ...state,
       clubs: { ...state.clubs, [gamerClub.id]: res.updatedClub },
       coaches: res.updatedCoaches,
       players: res.updatedPlayers,
+      offseasonDynastyClubs: nextOffseasonClubs,
       coachMarketHistory: [
         ...res.events,
         ...(state.coachMarketHistory ?? []),
@@ -7287,7 +7714,11 @@ export function App() {
     );
   };
 
-  const handleHireUserCoach = (coachId: string, contractYears: number) => {
+  const handleHireUserCoach = (
+    coachId: string,
+    contractYears: number,
+    allowPoachBuyout = false
+  ) => {
     if (!gamerClub) return;
     const candidate = state.coaches[coachId];
     if (!candidate) {
@@ -7295,6 +7726,12 @@ export function App() {
       return;
     }
     const calWeek = state.calendarState?.currentWeekOfYear ?? state.currentWeek;
+    const gamerLeagueRank = Math.max(
+      1,
+      computeLeagueStandings(state.clubs).findIndex(
+        (r) => r.clubId === gamerClub.id
+      ) + 1
+    );
     const clubWithLiveFinances: ClubState = activeCbaState
       ? {
           ...gamerClub,
@@ -7312,6 +7749,8 @@ export function App() {
       calendarWeek: calWeek,
       season: state.season,
       isUserClub: true,
+      allowPoachBuyout,
+      clubLeagueRank: gamerLeagueRank,
     });
     if (!res.ok) {
       notify('error', res.error ?? 'Gagal merekrut pelatih.');
@@ -7322,11 +7761,30 @@ export function App() {
       calWeek,
       state.season
     );
+    const updatedClubsMap = res.updatedClubsMap ?? {
+      ...state.clubs,
+      [gamerClub.id]: res.updatedClub,
+    };
+    const nextOffseasonClubs = state.offseasonDynastyClubs
+      ? state.offseasonDynastyClubs.map((ent) => {
+          const updatedC = updatedClubsMap[ent.id];
+          if (!updatedC) return ent;
+          const cObj = res.updatedCoaches[updatedC.coachId];
+          return {
+            ...ent,
+            coach: cObj ? toDynastyCoachEntity(cObj) : ent.coach,
+            finances: updatedC.finances
+              ? ensureExtendedClubFinances(updatedC.finances)
+              : ent.finances,
+          };
+        })
+      : state.offseasonDynastyClubs;
     const nextState: GameState = {
       ...state,
-      clubs: { ...state.clubs, [gamerClub.id]: res.updatedClub },
+      clubs: updatedClubsMap,
       coaches: res.updatedCoaches,
       players: res.updatedPlayers,
+      offseasonDynastyClubs: nextOffseasonClubs,
       coachMarketHistory: [
         ...res.events,
         ...(state.coachMarketHistory ?? []),
@@ -7353,7 +7811,9 @@ export function App() {
     void persistOfflineCareerSnapshot(nextState);
     notify(
       'success',
-      `${candidate.name} resmi dikontrak selama ${contractYears} tahun (€${res.totalCost.toFixed(1)}M).`
+      res.buyoutFee > 0
+        ? `${candidate.name} resmi ditebus (buyout €${res.buyoutFee.toFixed(1)}M) selama ${contractYears} tahun (total €${res.totalCost.toFixed(1)}M).`
+        : `${candidate.name} resmi dikontrak selama ${contractYears} tahun (€${res.totalCost.toFixed(1)}M).`
     );
   };
 
@@ -7371,6 +7831,7 @@ export function App() {
   const handleBuyPlayerCash = (params: {
     listing: CashMarketListing;
     offeredFeeMillions: number;
+    offeredSalaryMillions?: number;
   }): { accepted: boolean; counterOfferMillions?: number; message: string } => {
     if (!activeCbaState || !gamerClub) {
       return { accepted: false, message: 'Data klub belum siap.' };
@@ -7379,17 +7840,76 @@ export function App() {
     if (!sellerClub) {
       return { accepted: false, message: 'Klub penjual tidak ditemukan.' };
     }
-    const sellerRoster = buildAiClubDynastyPlayers(sellerClub, state.players);
+    const isOffseasonStage5 =
+      state.screen === 'OFFSEASON_DYNASTY_WIZARD' &&
+      Boolean(state.offseasonDynastyClubs);
+    const offseasonBuyerEntity = isOffseasonStage5
+      ? state.offseasonDynastyClubs?.find((c) => c.id === gamerClub.id)
+      : undefined;
+    const offseasonSellerEntity = isOffseasonStage5
+      ? state.offseasonDynastyClubs?.find((c) => c.id === sellerClub.id)
+      : undefined;
+    const buyerRosterForEval: DynastyPlayer[] = offseasonBuyerEntity
+      ? offseasonBuyerEntity.roster.map((rp) => ({
+          id: rp.id,
+          name: rp.name,
+          age: rp.age,
+          position: rp.primaryPosition,
+          overall: rp.overall,
+          potential: rp.potential,
+          stamina: rp.stamina,
+          contract: rp.contract,
+          traits: rp.traits,
+        }))
+      : activeCbaState.roster;
+    const buyerTreasuryForEval =
+      offseasonBuyerEntity?.finances?.treasuryCash ??
+      activeCbaState.finances.treasuryCash;
+    const sellerRosterForEval: DynastyPlayer[] = offseasonSellerEntity
+      ? offseasonSellerEntity.roster.map((rp) => ({
+          id: rp.id,
+          name: rp.name,
+          age: rp.age,
+          position: rp.primaryPosition,
+          overall: rp.overall,
+          potential: rp.potential,
+          stamina: rp.stamina,
+          contract: rp.contract,
+          traits: rp.traits,
+        }))
+      : buildAiClubDynastyPlayers(sellerClub, state.players);
+
+    const buyerLeagueRank = Math.max(
+      1,
+      computeLeagueStandings(state.clubs).findIndex(
+        (r) => r.clubId === gamerClub.id
+      ) + 1
+    );
     const negotiation = evaluateCashBuyOffer({
       listing: params.listing,
       offeredFeeMillions: params.offeredFeeMillions,
-      buyerTreasuryCash: activeCbaState.finances.treasuryCash,
-      buyerRosterCount: activeCbaState.roster.length,
-      buyerGkCount: activeCbaState.roster.filter((p) => p.position === 'GK').length,
-      sellerRosterCount: sellerRoster.length,
-      sellerGkCount: sellerRoster.filter((p) => p.position === 'GK').length,
-      isTransferWindowOpen: activeCalendarInfo.isTransferWindowOpen,
-      seedKey: `${state.season}_${state.currentWeek}_${params.listing.id}_${params.offeredFeeMillions}`,
+      offeredSalaryMillions: params.offeredSalaryMillions,
+      buyerTreasuryCash: buyerTreasuryForEval,
+      buyerRosterCount: buyerRosterForEval.length,
+      buyerGkCount: buyerRosterForEval.filter((p) => p.position === 'GK').length,
+      buyerLeagueRank,
+      buyerPopularity: clubAtmosphere.supporterMood,
+      sellerPopularity: sellerClub.atmosphere?.supporterMood ?? 65,
+      buyerRoster: buyerRosterForEval,
+      sellerRosterCount: sellerRosterForEval.length,
+      sellerGkCount: sellerRosterForEval.filter((p) => p.position === 'GK').length,
+      isTransferWindowOpen:
+        activeCalendarInfo.isTransferWindowOpen || isOffseasonStage5,
+      activeFfpSanction:
+        offseasonBuyerEntity?.finances?.activeFfpSanction ??
+        activeCbaState.finances.activeFfpSanction,
+      seasonTransferSpendMillions:
+        offseasonBuyerEntity?.finances?.seasonTransferSpendMillions ??
+        activeCbaState.finances.seasonTransferSpendMillions,
+      seasonTransferSalesMillions:
+        offseasonBuyerEntity?.finances?.seasonTransferSalesMillions ??
+        activeCbaState.finances.seasonTransferSalesMillions,
+      seedKey: `${state.season}_${state.currentWeek}_${params.listing.id}_${params.offeredFeeMillions}_${params.offeredSalaryMillions ?? ''}`,
     });
 
     if (negotiation.decision !== 'ACCEPTED') {
@@ -7417,8 +7937,8 @@ export function App() {
     };
 
     const nextTreasury = Math.max(
-      0,
-      Math.round((activeCbaState.finances.treasuryCash - fee) * 100) / 100
+      -150,
+      Math.round((buyerTreasuryForEval - fee) * 100) / 100
     );
 
     const txRecord: CashTransferTransactionRecord = {
@@ -7453,6 +7973,9 @@ export function App() {
           treasuryCash: Math.round(
             ((prevSeller.finances?.treasuryCash ?? 25) + fee) * 100
           ) / 100,
+          seasonTransferSalesMillions: Math.round(
+            ((prevSeller.finances?.seasonTransferSalesMillions ?? 0) + fee) * 100
+          ) / 100,
         }),
       };
       const updatedBuyer: ClubState = {
@@ -7461,9 +7984,104 @@ export function App() {
         finances: ensureExtendedClubFinances({
           ...ensureExtendedClubFinances(prevBuyer.finances),
           treasuryCash: nextTreasury,
+          seasonTransferSpendMillions: Math.round(
+            ((prevBuyer.finances?.seasonTransferSpendMillions ?? 0) + fee) * 100
+          ) / 100,
         }),
       };
       const prevP = prev.players[boughtPlayer.id];
+      const nextOffseasonClubs = prev.offseasonDynastyClubs
+        ? (() => {
+            const sellerEnt = prev.offseasonDynastyClubs.find(
+              (c) => c.id === sellerClub.id
+            );
+            const movedFromSeller =
+              sellerEnt?.roster.find((r) => r.id === boughtPlayer.id) ??
+              sellerEnt?.reserveAcademyRoster?.find(
+                (r) => r.id === boughtPlayer.id
+              );
+            const newEntityForBuyer: DynastyPlayerEntity = movedFromSeller
+              ? {
+                  ...movedFromSeller,
+                  clubId: gamerClub.id,
+                  squadTier: 'MAIN',
+                  contract: newDynPlayer.contract,
+                }
+              : {
+                  id: boughtPlayer.id,
+                  name: boughtPlayer.name,
+                  age: boughtPlayer.age,
+                  clubId: gamerClub.id,
+                  squadTier: 'MAIN',
+                  shirtNumber: prevP?.shirtNumber ?? 29,
+                  primaryPosition: boughtPlayer.position as TacticalPosition,
+                  secondaryPositions: [],
+                  attributes: {
+                    pace: prevP?.pace ?? boughtPlayer.overall,
+                    shooting: prevP?.shooting ?? boughtPlayer.overall,
+                    passing: prevP?.passing ?? boughtPlayer.overall,
+                    dribbling: prevP?.dribbling ?? boughtPlayer.overall,
+                    defending: prevP?.defending ?? boughtPlayer.overall,
+                    physical: prevP?.physical ?? boughtPlayer.overall,
+                    vision: prevP?.vision ?? boughtPlayer.overall,
+                    heading: prevP?.heading ?? boughtPlayer.overall,
+                    goalkeeping:
+                      prevP?.goalkeeping ??
+                      (boughtPlayer.position === 'GK' ? boughtPlayer.overall : 18),
+                  },
+                  overall: boughtPlayer.overall,
+                  potential: boughtPlayer.potential,
+                  stamina: boughtPlayer.stamina,
+                  injuryMatchesRemaining: 0,
+                  yellowCardsAccumulated: 0,
+                  suspendedMatchesRemaining: 0,
+                  seasonStats: {
+                    appearances: 0,
+                    goals: 0,
+                    assists: 0,
+                    cleanSheets: 0,
+                    averageRating: 6.5,
+                  },
+                  contract: newDynPlayer.contract,
+                  traits: boughtPlayer.traits,
+                };
+
+            return prev.offseasonDynastyClubs.map((ent) => {
+              if (ent.id === sellerClub.id) {
+                return {
+                  ...ent,
+                  roster: ent.roster.filter((r) => r.id !== boughtPlayer.id),
+                  reserveAcademyRoster: (ent.reserveAcademyRoster ?? []).filter(
+                    (r) => r.id !== boughtPlayer.id
+                  ),
+                  finances: ensureExtendedClubFinances({
+                    ...ent.finances,
+                    treasuryCash: Math.round(
+                      ((ent.finances?.treasuryCash ?? 25) + fee) * 100
+                    ) / 100,
+                    seasonTransferSalesMillions: Math.round(
+                      ((ent.finances?.seasonTransferSalesMillions ?? 0) + fee) * 100
+                    ) / 100,
+                  }),
+                };
+              }
+              if (ent.id === gamerClub.id) {
+                return {
+                  ...ent,
+                  roster: [...ent.roster, newEntityForBuyer],
+                  finances: ensureExtendedClubFinances({
+                    ...ent.finances,
+                    treasuryCash: nextTreasury,
+                    seasonTransferSpendMillions: Math.round(
+                      ((ent.finances?.seasonTransferSpendMillions ?? 0) + fee) * 100
+                    ) / 100,
+                  }),
+                };
+              }
+              return ent;
+            });
+          })()
+        : prev.offseasonDynastyClubs;
       return {
         ...prev,
         clubs: {
@@ -7482,11 +8100,12 @@ export function App() {
               ...prev.players,
               [boughtPlayer.id]: {
                 ...prevP,
-                clubId: gamerClub.id,
+                currentClubId: gamerClub.id,
                 contract: newDynPlayer.contract,
               },
             }
           : prev.players,
+        offseasonDynastyClubs: nextOffseasonClubs,
         cashTransferHistory: [txRecord, ...(prev.cashTransferHistory ?? [])].slice(0, 40),
       };
     });
@@ -7497,6 +8116,9 @@ export function App() {
       finances: {
         ...prev.finances,
         treasuryCash: nextTreasury,
+        seasonTransferSpendMillions: Math.round(
+          ((prev.finances.seasonTransferSpendMillions ?? 0) + fee) * 100
+        ) / 100,
       },
     }));
 
@@ -7514,21 +8136,32 @@ export function App() {
     if (!activeCbaState || !gamerClub) {
       return { success: false, message: 'Data klub belum siap.' };
     }
-    if (!activeCalendarInfo.isTransferWindowOpen) {
+    const isOffseasonStage5 =
+      state.screen === 'OFFSEASON_DYNASTY_WIZARD' &&
+      Boolean(state.offseasonDynastyClubs);
+    if (!activeCalendarInfo.isTransferWindowOpen && !isOffseasonStage5) {
       return {
         success: false,
         message: 'Jendela transfer sedang tertutup. Penjualan hanya dapat dilakukan saat bursa terbuka.',
       };
     }
-    if (activeCbaState.roster.length <= 18) {
+    const offseasonSellerEntity = isOffseasonStage5
+      ? state.offseasonDynastyClubs?.find((c) => c.id === gamerClub.id)
+      : undefined;
+    const sellerRosterCount = offseasonSellerEntity
+      ? offseasonSellerEntity.roster.length
+      : activeCbaState.roster.length;
+    if (sellerRosterCount <= 18) {
       return {
         success: false,
         message: 'Skuad utama berada pada batas minimum (18 pemain).',
       };
     }
     const fee = Math.round(params.feeMillions * 100) / 100;
-    const nextTreasury =
-      Math.round((activeCbaState.finances.treasuryCash + fee) * 100) / 100;
+    const baseTreasury =
+      offseasonSellerEntity?.finances?.treasuryCash ??
+      activeCbaState.finances.treasuryCash;
+    const nextTreasury = Math.round((baseTreasury + fee) * 100) / 100;
     const sold = params.player;
 
     const txRecord: CashTransferTransactionRecord = {
@@ -7561,6 +8194,9 @@ export function App() {
         finances: ensureExtendedClubFinances({
           ...ensureExtendedClubFinances(prevSeller.finances),
           treasuryCash: nextTreasury,
+          seasonTransferSalesMillions: Math.round(
+            ((prevSeller.finances?.seasonTransferSalesMillions ?? 0) + fee) * 100
+          ) / 100,
         }),
       };
       const nextClubs: Record<string, ClubState> = {
@@ -7579,6 +8215,9 @@ export function App() {
             finances: ensureExtendedClubFinances({
               ...ensureExtendedClubFinances(prevBuyer.finances),
               treasuryCash: buyerTreasury,
+              seasonTransferSpendMillions: Math.round(
+                ((prevBuyer.finances?.seasonTransferSpendMillions ?? 0) + fee) * 100
+              ) / 100,
             }),
           },
           players: prev.players,
@@ -7588,6 +8227,50 @@ export function App() {
         }).club;
       }
       const prevP = prev.players[sold.id];
+      const nextOffseasonClubs = prev.offseasonDynastyClubs
+        ? (() => {
+            const sellerEnt = prev.offseasonDynastyClubs.find(
+              (c) => c.id === gamerClub.id
+            );
+            const movedEntity = sellerEnt?.roster.find((r) => r.id === sold.id);
+            return prev.offseasonDynastyClubs.map((ent) => {
+              if (ent.id === gamerClub.id) {
+                return {
+                  ...ent,
+                  roster: ent.roster.filter((r) => r.id !== sold.id),
+                  finances: ensureExtendedClubFinances({
+                    ...ent.finances,
+                    treasuryCash: nextTreasury,
+                    seasonTransferSalesMillions: Math.round(
+                      ((ent.finances?.seasonTransferSalesMillions ?? 0) + fee) * 100
+                    ) / 100,
+                  }),
+                };
+              }
+              if (ent.id === params.buyerClubId && movedEntity) {
+                return {
+                  ...ent,
+                  roster: [
+                    ...ent.roster,
+                    { ...movedEntity, clubId: params.buyerClubId },
+                  ],
+                  finances: ensureExtendedClubFinances({
+                    ...ent.finances,
+                    treasuryCash: Math.max(
+                      0,
+                      Math.round(((ent.finances?.treasuryCash ?? 25) - fee) * 100) /
+                        100
+                    ),
+                    seasonTransferSpendMillions: Math.round(
+                      ((ent.finances?.seasonTransferSpendMillions ?? 0) + fee) * 100
+                    ) / 100,
+                  }),
+                };
+              }
+              return ent;
+            });
+          })()
+        : prev.offseasonDynastyClubs;
       return {
         ...prev,
         clubs: nextClubs,
@@ -7597,6 +8280,7 @@ export function App() {
               [sold.id]: { ...prevP, clubId: params.buyerClubId },
             }
           : prev.players,
+        offseasonDynastyClubs: nextOffseasonClubs,
         listedForSalePlayerIds: (prev.listedForSalePlayerIds ?? []).filter(
           (id) => id !== sold.id
         ),
@@ -7615,6 +8299,9 @@ export function App() {
       finances: {
         ...prev.finances,
         treasuryCash: nextTreasury,
+        seasonTransferSalesMillions: Math.round(
+          ((prev.finances.seasonTransferSalesMillions ?? 0) + fee) * 100
+        ) / 100,
       },
     }));
 
@@ -7680,6 +8367,21 @@ export function App() {
     asTwoWay = false
   ) => {
     if (!activeCbaState || !gamerClub) return;
+    const softLockStatus = evaluateFinancialSoftLockStatus(
+      activeCbaState.finances.treasuryCash
+    );
+    if (
+      softLockStatus.isTransferEmbargoActive &&
+      !asTwoWay &&
+      offeredSalary > softLockStatus.maxAllowedFaSalaryMillions
+    ) {
+      notify(
+        'error',
+        softLockStatus.embargoReason ||
+          'Embargo Kas Aktif: hanya Free Agent ≤ €1,00M/thn yang diizinkan saat kas negatif.'
+      );
+      return;
+    }
     const validation = validateContractSigning({
       roster: activeCbaState.roster,
       finances: activeCbaState.finances,
@@ -7959,6 +8661,12 @@ export function App() {
       !activeCalendarInfo.isTransferWindowOpen
     ) {
       const msg = `Bursa transfer sedang tutup. ${getNextTransferWindowDescription(activeCalendarState.currentWeekOfYear)}`;
+      notify('error', msg);
+      return { accepted: false, reason: msg };
+    }
+    if (activeCbaState.finances.activeFfpSanction === 'TRANSFER_EMBARGO') {
+      const msg =
+        'Embargo Transfer FFP Aktif (1 Musim): Pertukaran pemain antar-klub dibekukan. Hanya Free Agent, Rookie Draft, & promosi Reserve/Youth yang diperbolehkan.';
       notify('error', msg);
       return { accepted: false, reason: msg };
     }
@@ -8767,22 +9475,215 @@ export function App() {
     );
   };
 
+  const handleOffseasonResolveReserveContract = (
+    playerId: string,
+    decision: ContractRolloverDecision
+  ) => {
+    const wizard = state.offseasonDynastyWizard;
+    const clubs = state.offseasonDynastyClubs;
+    if (!wizard || !clubs || !gamerClub) return;
+    const pendingList = wizard.pendingReserveRolloverPlayers ?? [];
+    const target = pendingList.find((p) => p.id === playerId);
+    if (!target) return;
+
+    const userClubEntity = clubs.find((c) => c.id === gamerClub.id);
+    if (!userClubEntity) return;
+
+    const resolved = resolveSingleReserveOrYouthRollover(
+      target,
+      gamerClub.id,
+      decision
+    );
+    if (resolved.destination === 'MAIN') {
+      const mainRosterLegacy: DynastyPlayer[] = userClubEntity.roster.map((rp) => ({
+        id: rp.id,
+        name: rp.name,
+        age: rp.age,
+        position: rp.primaryPosition,
+        overall: rp.overall,
+        potential: rp.potential,
+        stamina: rp.stamina,
+        contract: rp.contract,
+        traits: rp.traits,
+      }));
+      const capCheck = validateContractSigning({
+        roster: mainRosterLegacy,
+        finances: userClubEntity.finances,
+        offeredSalary: resolved.player.contract.annualSalary,
+        isBirdRightsExtension: false,
+        isTwoWaySigning: false,
+        candidateAge: resolved.player.age,
+      });
+      if (!capCheck.allowed) {
+        notify(
+          'error',
+          capCheck.reason ??
+            'Slot Tim Utama penuh (25/25) atau ruang CBA Salary Cap tidak mencukupi.'
+        );
+        return;
+      }
+    }
+    const nextClubs = clubs.map((c) => {
+      if (c.id !== gamerClub.id) return c;
+      if (resolved.destination === 'MAIN') {
+        return { ...c, roster: [...c.roster, resolved.player] };
+      }
+      if (resolved.destination === 'RESERVE') {
+        return {
+          ...c,
+          reserveAcademyRoster: [
+            ...(c.reserveAcademyRoster ?? []),
+            resolved.player,
+          ],
+        };
+      }
+      return c;
+    });
+    const nextWizard: OffseasonWizardState = {
+      ...wizard,
+      pendingReserveRolloverPlayers: pendingList.filter(
+        (p) => p.id !== playerId
+      ),
+    };
+    persistDynastyWizardStep(
+      nextClubs,
+      nextWizard,
+      resolved.destination === 'FREE_AGENT' ? [resolved.player] : undefined
+    );
+    if (resolved.destination === 'MAIN') {
+      notify(
+        'success',
+        `${target.name} dipromosikan ke Tim Utama (${resolved.player.contract.yearsRemaining} thn • €${resolved.player.contract.annualSalary.toFixed(2)}M).`
+      );
+    } else if (resolved.destination === 'RESERVE') {
+      notify(
+        'success',
+        `Kontrak cadangan ${target.name} diperpanjang (${resolved.player.contract.yearsRemaining} thn • €${resolved.player.contract.annualSalary.toFixed(2)}M).`
+      );
+    } else {
+      notify(
+        'success',
+        `${target.name} dilepas dan otomatis berstatus Free Agent.`
+      );
+    }
+  };
+
+  const handleOffseasonSwapMainForPromotion = (
+    promotePlayerId: string,
+    outgoingMainPlayerId: string,
+    outgoingAction: 'DEMOTE_RESERVE' | 'RELEASE'
+  ) => {
+    const wizard = state.offseasonDynastyWizard;
+    const clubs = state.offseasonDynastyClubs;
+    if (!wizard || !clubs || !gamerClub) return;
+    const pendingList = wizard.pendingReserveRolloverPlayers ?? [];
+    const promoteTarget = pendingList.find((p) => p.id === promotePlayerId);
+    if (!promoteTarget) return;
+
+    const userClubEntity = clubs.find((c) => c.id === gamerClub.id);
+    if (!userClubEntity) return;
+    const outgoingMain = userClubEntity.roster.find(
+      (p) => p.id === outgoingMainPlayerId
+    );
+    if (!outgoingMain) return;
+
+    const promoted = resolveSingleReserveOrYouthRollover(
+      promoteTarget,
+      gamerClub.id,
+      'PROMOTE_MAIN'
+    );
+    if (promoted.destination !== 'MAIN') return;
+
+    const postSwapLegacy: DynastyPlayer[] = userClubEntity.roster
+      .filter((p) => p.id !== outgoingMainPlayerId)
+      .map((rp) => ({
+        id: rp.id,
+        name: rp.name,
+        age: rp.age,
+        position: rp.primaryPosition,
+        overall: rp.overall,
+        potential: rp.potential,
+        stamina: rp.stamina,
+        contract: rp.contract,
+        traits: rp.traits,
+      }));
+    const capCheck = validateContractSigning({
+      roster: postSwapLegacy,
+      finances: userClubEntity.finances,
+      offeredSalary: promoted.player.contract.annualSalary,
+      isBirdRightsExtension: false,
+      isTwoWaySigning: false,
+      candidateAge: promoted.player.age,
+    });
+    if (!capCheck.allowed) {
+      notify(
+        'error',
+        capCheck.reason ??
+          'Ruang CBA Salary Cap setelah pertukaran belum mencukupi untuk promosi ini.'
+      );
+      return;
+    }
+
+    const releasedOutgoing: DynastyPlayerEntity | undefined =
+      outgoingAction === 'RELEASE'
+        ? {
+            ...outgoingMain,
+            clubId: null,
+            squadTier: 'FREE_AGENT',
+            contract: {
+              ...outgoingMain.contract,
+              yearsRemaining: 0,
+              isTwoWay: false,
+            },
+          }
+        : undefined;
+
+    const nextClubs = clubs.map((c) => {
+      if (c.id !== gamerClub.id) return c;
+      const filteredMain = c.roster.filter((p) => p.id !== outgoingMainPlayerId);
+      const nextReserve =
+        outgoingAction === 'DEMOTE_RESERVE'
+          ? [
+              ...(c.reserveAcademyRoster ?? []),
+              buildReserveContractFromMain(outgoingMain, c.id),
+            ]
+          : c.reserveAcademyRoster ?? [];
+      return {
+        ...c,
+        roster: [...filteredMain, promoted.player],
+        reserveAcademyRoster: nextReserve,
+      };
+    });
+
+    const nextWizard: OffseasonWizardState = {
+      ...wizard,
+      pendingReserveRolloverPlayers: pendingList.filter(
+        (p) => p.id !== promotePlayerId
+      ),
+    };
+    persistDynastyWizardStep(
+      nextClubs,
+      nextWizard,
+      releasedOutgoing ? [releasedOutgoing] : undefined
+    );
+    notify(
+      'success',
+      `${promoteTarget.name} dipromosikan ke Tim Utama (${outgoingMain.name} ${
+        outgoingAction === 'DEMOTE_RESERVE'
+          ? 'didemosi ke Tim Cadangan'
+          : 'dilepas ke Free Agent'
+      }).`
+    );
+  };
+
   const handleOffseasonAdvanceToDraft = () => {
     const wizard = state.offseasonDynastyWizard;
     const clubs = state.offseasonDynastyClubs;
     if (!wizard || !clubs) return;
-    // Any unresolved team options move to Bird Rights pool automatically
-    const nextWizardBase: OffseasonWizardState = {
-      ...wizard,
-      userExpiringBirdPlayers: [
-        ...wizard.userExpiringBirdPlayers,
-        ...wizard.pendingTeamOptionPlayers,
-      ],
-      pendingTeamOptionPlayers: [],
-    };
+    // Pertahankan pendingReserveRolloverPlayers & pendingTeamOptionPlayers untuk End-of-Season Contract Review Gate di Tahap 6
     const draftWizard = initializeRookieDraftNightStep({
       clubsOrderedByFinalStandings: clubs,
-      wizardState: nextWizardBase,
+      wizardState: wizard,
     });
     persistDynastyWizardStep(clubs, draftWizard);
   };
@@ -8813,23 +9714,30 @@ export function App() {
     const userClubIdx = clubs.findIndex((c) => c.id === gamerClub.id);
     if (userClubIdx === -1) return;
     const userClubEntity = clubs[userClubIdx];
-    const mainCount = userClubEntity.roster.filter(
-      (p) => !p.contract.isTwoWay
-    ).length;
-    if (mainCount >= CBA_CONSTANTS.ROSTER_MAX) {
-      notify(
-        'error',
-        `Skuad utama sudah penuh (${CBA_CONSTANTS.ROSTER_MAX}/${CBA_CONSTANTS.ROSTER_MAX} pemain).`
-      );
+    const currentReserves = userClubEntity.reserveAcademyRoster ?? [];
+    const { reserve: currentReserveOnly } = partitionReserveAndYouthRoster(
+      currentReserves
+    );
+    if (currentReserveOnly.length >= 20) {
+      notify('error', 'Tim Reserve sudah penuh (20/20 pemain).');
       return;
     }
 
     const { draftedPlayer } = draftProspectToRoster({ prospect, roster: [] });
+    const rookieReserveContract = createDraftRookieReserveContract(
+      prospect.overall,
+      draftedPlayer.contract.annualSalary
+    );
     const newEntity: DynastyPlayerEntity = {
       id: draftedPlayer.id,
       name: draftedPlayer.name,
       age: draftedPlayer.age,
-      shirtNumber: pickDynastyShirtNumber(userClubEntity.roster, 30),
+      clubId: userClubEntity.id,
+      squadTier: 'RESERVE',
+      shirtNumber: pickDynastyShirtNumber(
+        [...userClubEntity.roster, ...currentReserves],
+        30
+      ),
       primaryPosition: prospect.position as TacticalPosition,
       secondaryPositions: [],
       attributes: {
@@ -8856,7 +9764,14 @@ export function App() {
         cleanSheets: 0,
         averageRating: 6.5,
       },
-      contract: draftedPlayer.contract,
+      reserveStats: {
+        appearances: 0,
+        goals: 0,
+        assists: 0,
+        cleanSheets: 0,
+        averageRating: 6.5,
+      },
+      contract: rookieReserveContract,
       traits:
         draftedPlayer.traits ??
         deriveInitialPlayerTraits({
@@ -8873,7 +9788,7 @@ export function App() {
     const nextClubs = [...clubs];
     nextClubs[userClubIdx] = {
       ...userClubEntity,
-      roster: [...userClubEntity.roster, newEntity],
+      reserveAcademyRoster: [...currentReserves, newEntity],
     };
 
     const nextWizard: OffseasonWizardState = {
@@ -8898,7 +9813,7 @@ export function App() {
     persistDynastyWizardStep(nextClubs, nextWizard);
     notify(
       'success',
-      `${prospect.name} (${prospect.position}, OVR ${prospect.overall}) resmi direkrut via Draft!`
+      `${prospect.name} (${prospect.position}, OVR ${prospect.overall}) masuk Tim Cadangan dengan kontrak rookie 2 tahun (€${rookieReserveContract.annualSalary.toFixed(2)}M/thn)!`
     );
   };
 
@@ -8906,9 +9821,24 @@ export function App() {
     const wizard = state.offseasonDynastyWizard;
     const clubs = state.offseasonDynastyClubs;
     if (!wizard || !clubs) return;
+    const prevPoolListings: FreeAgentListing[] = (
+      activeCbaState?.freeAgentPool ?? []
+    ).map((fa) => ({
+      ...fa,
+      askingSalary: estimateFairMarketSalary({
+        overall: fa.overall,
+        age: fa.age,
+        yearsWithClub: 0,
+        traits: fa.traits,
+      }),
+      preferredYears: fa.age <= 27 ? 3 : fa.age <= 31 ? 2 : 1,
+      waveTier: (fa.overall >= 78 ? 1 : fa.overall >= 70 ? 2 : 3) as 1 | 2 | 3,
+      unattachedSeasons: (fa as FreeAgentListing).unattachedSeasons ?? 0,
+    }));
     const faWizard = openFreeAgencyOffseasonStep({
       wizardState: wizard,
       unclaimedExpiringPlayers: state.offseasonLeagueExpiredFA ?? [],
+      previousFreeAgentPool: prevPoolListings,
     });
     persistDynastyWizardStep(clubs, faWizard);
   };
@@ -9004,13 +9934,44 @@ export function App() {
     const userClubIdx = clubs.findIndex((c) => c.id === gamerClub.id);
     if (userClubIdx === -1) return;
     const userClubEntity = clubs[userClubIdx];
-    const mainCount = userClubEntity.roster.filter(
-      (p) => !p.contract.isTwoWay
-    ).length;
-    if (mainCount >= CBA_CONSTANTS.ROSTER_MAX) {
+    const softLockStatus = evaluateFinancialSoftLockStatus(
+      userClubEntity.finances.treasuryCash
+    );
+    if (
+      softLockStatus.isTransferEmbargoActive &&
+      listing.askingSalary > softLockStatus.maxAllowedFaSalaryMillions
+    ) {
       notify(
         'error',
-        `Skuad utama sudah penuh (${CBA_CONSTANTS.ROSTER_MAX}/${CBA_CONSTANTS.ROSTER_MAX} pemain).`
+        softLockStatus.embargoReason ||
+          'Embargo Kas Aktif: saat kas negatif hanya Free Agent ≤ €1,00M/thn yang diizinkan.'
+      );
+      return;
+    }
+    const mainRosterLegacy: DynastyPlayer[] = userClubEntity.roster.map((rp) => ({
+      id: rp.id,
+      name: rp.name,
+      age: rp.age,
+      position: rp.primaryPosition,
+      overall: rp.overall,
+      potential: rp.potential,
+      stamina: rp.stamina,
+      contract: rp.contract,
+      traits: rp.traits,
+    }));
+    const faValidation = validateContractSigning({
+      roster: mainRosterLegacy,
+      finances: userClubEntity.finances,
+      offeredSalary: listing.askingSalary,
+      isBirdRightsExtension: false,
+      isTwoWaySigning: false,
+      candidateAge: listing.age,
+    });
+    if (!faValidation.allowed) {
+      notify(
+        'error',
+        faValidation.reason ??
+          `Perekrutan Free Agent ditolak aturan CBA Salary Cap.`
       );
       return;
     }
@@ -9230,6 +10191,47 @@ export function App() {
       )
     );
 
+    // Pengaman cadangan: pastikan musim telah tersegel ke DynastyLedger sebelum reset musiman
+    const rolloverAwardsSnap = computeAwardsSnapshotFromCalibrated({
+      seasonNumber: wizard.completedSeasonYear,
+      players: state.players,
+      clubs: state.clubs,
+      coaches: state.coaches,
+      standings: completedStandings,
+    });
+    const backupSeal = autoSealSeasonIntoDynastyLedger({
+      seasonNumber: wizard.completedSeasonYear,
+      userClubId: gamerClub.id,
+      clubs: state.clubs,
+      players: state.players,
+      standings: completedStandings,
+      fixtures: state.fixtures,
+      computedAwards: rolloverAwardsSnap,
+    });
+    const persistedCareerMap =
+      backupSeal.careerStatsByPlayerId ?? loadPlayerCareerStatsMap();
+
+    // League Aging: arsipkan pemain pensiun yang memenuhi syarat legenda SEBELUM dihapus
+    const activeAfterRolloverIds = new Set<string>();
+    for (const ent of audit.updatedClubs) {
+      for (const rp of ent.roster) activeAfterRolloverIds.add(rp.id);
+      for (const rp of ent.reserveAcademyRoster ?? []) activeAfterRolloverIds.add(rp.id);
+    }
+    for (const fa of wizard.openFreeAgentPool) activeAfterRolloverIds.add(fa.id);
+    const retiredCandidates = Object.values(state.players).filter(
+      (p) => !activeAfterRolloverIds.has(p.id) && p.age >= 31
+    );
+    const archivedRet = archiveRetiredLegendsToDynastyLedger({
+      retiredPlayers: retiredCandidates,
+      clubs: state.clubs,
+      seasonNumber: wizard.completedSeasonYear,
+      championClubId: completedStandings[0]?.clubId ?? null,
+    });
+    setDynastyLedgerState(archivedRet.ledger);
+    if (archivedRet.addedCount > 0) {
+      void saveDynastyLedgerAsync(archivedRet.ledger);
+    }
+
     const nextPlayers: Record<string, Player> = { ...state.players };
     const nextCoaches: Record<string, Coach> = { ...state.coaches };
     const nextClubs: Record<string, ClubState> = {};
@@ -9350,6 +10352,7 @@ export function App() {
           careerCleanSheets:
             prevOld?.careerCleanSheets ?? sim.careerCleanSheets ?? 0,
           careerMotm: prevOld?.careerMotm ?? sim.careerMotm ?? 0,
+          careerStats: persistedCareerMap[dp.id] ?? prevOld?.careerStats,
           careerAwards: prevAwarded?.careerAwards ?? sim.careerAwards,
           contract: { ...dp.contract },
           traits: dp.traits ?? sim.traits ?? [],
@@ -9936,6 +10939,14 @@ export function App() {
                 activeTutorialHighlightId ? 'pb-48' : 'pb-6'
               }`}
             >
+              <ContextualTacticsTipBar
+                tip={getContextualTacticsTip({
+                  screen: 'DASHBOARD',
+                  activeTab,
+                  squadSubTab,
+                  officeSubTab,
+                })}
+              />
               {/* TAB 1: BERANDA (Tanpa Sub-Tab — 3 Elemen Utama) */}
               {activeTab === 'HOME' && (
                 <HomeDashboardTab
@@ -9952,7 +10963,12 @@ export function App() {
                   conditionalEventState={state.conditionalEventState}
                   avgStamina={dashboardHudMetrics.avgStamina}
                   treasuryCash={activeCbaState?.finances.treasuryCash}
-                  rosterQuotaLabel={`${gamerCapReport?.activeRosterCount ?? 25}/25 (+${(gamerClub.reserveAcademyRoster ?? []).length}/25)`}
+                  rosterQuotaLabel={(() => {
+                    const { reserve, youth } = partitionReserveAndYouthRoster(
+                      gamerClub.reserveAcademyRoster ?? []
+                    );
+                    return `${gamerCapReport?.activeRosterCount ?? 25}/25 · R${reserve.length}/20 · Y${youth.length}/18`;
+                  })()}
                   activeHighlightId={activeTutorialHighlightId}
                   onConfigureCamp={handleConfigurePreseasonCamp}
                   onAdvanceCalendarWeek={handleAdvanceCalendarWeek}
@@ -9969,6 +10985,49 @@ export function App() {
                   onEnterOffseason={handleEnterOffseason}
                   onOpenBeginnerGuide={() => setFyiModalOpen(true)}
                   onStartInteractiveTutorial={handleRestartInteractiveTutorial}
+                  readinessSummary={computePreMatchReadiness({
+                    startingXI: gamerClub.startingXI,
+                    players: state.players,
+                  })}
+                  onAutoFixXI={() => {
+                    const fix = computeAutoFixStartingXI({
+                      club: gamerClub,
+                      players: state.players,
+                    });
+                    if (fix.swaps.length === 0) {
+                      notify('error', 'Tidak ada pengganti bugar yang tersedia di bangku cadangan.');
+                      return;
+                    }
+                    const nextClubs = {
+                      ...state.clubs,
+                      [gamerClub.id]: {
+                        ...gamerClub,
+                        startingXI: fix.nextStartingXI,
+                        bench: fix.nextBench,
+                      },
+                    };
+                    const nextState = { ...state, clubs: nextClubs };
+                    setState(nextState);
+                    void persistOfflineCareerSnapshot(nextState);
+                    notify(
+                      'success',
+                      `Auto-Fix XI: ${fix.swaps.map((s) => `${s.outName} (${s.reason}) → ${s.inName}`).join(', ')}`
+                    );
+                  }}
+                  pressArticles={generateQuantumPitchPressArticles({
+                    season: state.season,
+                    currentWeek: state.currentWeek,
+                    matchweek: Math.max(1, Math.min(38, state.currentWeek)),
+                    isTransferWindowOpen: Boolean(activeCalendarInfo.isTransferWindowOpen),
+                    transferWindowLabel: activeCalendarInfo.transferWindowLabel,
+                    isOffseason: false,
+                    standings: computeLeagueStandings(state.clubs),
+                    clubs: state.clubs,
+                    gamerClubId: gamerClub.id,
+                    lastWeekResults: state.lastWeekResults,
+                    dynastyLedger: dynastyLedgerState,
+                    gamerFfpSanction: activeCbaState?.finances.activeFfpSanction,
+                  })}
                 />
               )}
 
@@ -10185,12 +11244,13 @@ export function App() {
               {/* TAB 4: KOMPETISI (3 Sub-Tab -> Sub-Sub-Tab) */}
               {activeTab === 'STANDINGS' && (
                 <div className="space-y-3">
-                  <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5 sm:grid-cols-4">
                     {(
                       [
                         { id: 'LEAGUE', label: 'Liga Utama' },
                         { id: 'RESERVE', label: 'Liga Cadangan' },
-                        { id: 'STATS', label: 'Statistik Pemain' },
+                        { id: 'STATS', label: 'Statistik' },
+                        { id: 'WORLD_HOF', label: 'World Hall of Fame' },
                       ] as const
                     ).map((st) => {
                       const active = standingsSubTab === st.id;
@@ -10367,6 +11427,20 @@ export function App() {
                         }
                         gamerClubId={gamerClub.id}
                         clubEntities={reserveClubEntities}
+                        canPromoteToMain={Boolean(
+                          activeCbaState &&
+                            activeCbaState.roster.filter(
+                              (p) => !p.contract.isTwoWay
+                            ).length < CBA_CONSTANTS.ROSTER_MAX &&
+                            validateContractSigning({
+                              roster: activeCbaState.roster,
+                              finances: activeCbaState.finances,
+                              offeredSalary:
+                                RATIONALIZED_CAP_RULES.LEAGUE_MINIMUM_SALARY,
+                              isBirdRightsExtension: false,
+                              isTwoWaySigning: false,
+                            }).allowed
+                        )}
                         onChangeDirective={handleChangeReserveDirective}
                         onPromoteReserveToMain={handlePromoteReserveToMain}
                       />
@@ -10381,19 +11455,146 @@ export function App() {
                         gamerClubId={gamerClub.id}
                       />
                       <HallOfFameTab
+                        mode="STATS_ARCHIVE_ONLY"
                         currentSeason={state.season}
                         gamerClubId={gamerClub.id}
                         clubs={state.clubs}
                         leagueHistory={state.leagueHistory}
+                        dynastyLedger={dynastyLedgerState}
                       />
                     </div>
                   )}
+
+                  {standingsSubTab === 'WORLD_HOF' && (() => {
+                    const liveAwards = computeCalibratedSeasonAwards({
+                      season: state.season,
+                      players: state.players,
+                      clubs: state.clubs,
+                      coaches: state.coaches,
+                      standings: computeLeagueStandings(state.clubs),
+                    });
+                    const awardCards = [
+                      { title: 'MVP (Player of the Season)', entry: liveAwards.mvp },
+                      { title: 'Golden Boot', entry: liveAwards.goldenBoot },
+                      { title: 'Playmaker Award', entry: liveAwards.playmaker },
+                      { title: 'Golden Glove', entry: liveAwards.goldenGlove },
+                      { title: 'Young Player (≤21)', entry: liveAwards.youngPlayer },
+                      { title: 'Manager of the Season', entry: liveAwards.managerOfTheSeason },
+                    ];
+                    return (
+                      <div className="space-y-4">
+                        <section className="rounded-2xl border border-amber-500/35 bg-slate-900/95 p-4 space-y-3">
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div>
+                              <h2 className="text-sm font-extrabold text-amber-300">
+                                Kandidat Penghargaan Musim #{state.season} (Terkalibrasi)
+                              </h2>
+                              <p className="text-[11px] text-slate-400">
+                                Syarat reguler ≥60% laga ({liveAwards.regularMinApps}/{liveAwards.totalLeagueMatches}) · Young Player usia ≤21 &amp; ≥50% laga ({liveAwards.youngMinApps}/{liveAwards.totalLeagueMatches}).
+                              </p>
+                            </div>
+                          </div>
+                          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+                            {awardCards.map(({ title, entry }) => (
+                              <div
+                                key={title}
+                                className="rounded-xl border border-slate-800 bg-slate-950/80 p-3 text-xs"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="text-[10px] font-bold uppercase tracking-wide text-amber-300">
+                                    {title}
+                                  </span>
+                                  {entry && (
+                                    <span
+                                      className={`rounded px-1.5 py-0.5 text-[9px] font-bold ${
+                                        entry.eligible
+                                          ? 'bg-emerald-500/15 text-emerald-300'
+                                          : 'bg-slate-800 text-slate-400'
+                                      }`}
+                                    >
+                                      {entry.eligible ? 'Memenuhi Syarat' : 'Sementara'}
+                                    </span>
+                                  )}
+                                </div>
+                                {entry ? (
+                                  <>
+                                    <div className="mt-1 truncate text-sm font-extrabold text-white">
+                                      {entry.name}
+                                    </div>
+                                    <div className="text-[11px] text-slate-400">
+                                      {entry.clubName}
+                                      {entry.position ? ` · ${entry.position}` : ''}
+                                    </div>
+                                    <div className="mt-1 font-mono text-[10px] text-emerald-300">
+                                      {entry.statSummary}
+                                    </div>
+                                  </>
+                                ) : (
+                                  <div className="mt-1 text-[11px] text-slate-500">
+                                    Belum ada kandidat memenuhi syarat.
+                                  </div>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        </section>
+
+                        <HallOfFameTab
+                          mode="WORLD_HOF"
+                          currentSeason={state.season}
+                          gamerClubId={gamerClub.id}
+                          clubs={state.clubs}
+                          leagueHistory={state.leagueHistory}
+                          dynastyLedger={dynastyLedgerState}
+                        />
+                      </div>
+                    );
+                  })()}
                 </div>
               )}
 
               {/* TAB 5: KANTOR KLUB (3 Sub-Tab -> Sub-Sub-Tab) */}
               {activeTab === 'OFFICE' && activeCbaState && (
                 <div className="space-y-3">
+                  {(() => {
+                    const coachObj =
+                      state.coaches[gamerClub.coachId] ?? Object.values(state.coaches)[0];
+                    const sortedTable = computeLeagueStandings(state.clubs);
+                    const gamerRankIdx = sortedTable.findIndex(
+                      (r) => r.clubId === gamerClub.id
+                    );
+                    const clubEntityForBrief = coachObj
+                      ? toClubEntity({
+                          club: gamerClub,
+                          coach: coachObj,
+                          players: state.players,
+                          seasonYear: state.season,
+                        })
+                      : null;
+                    if (!clubEntityForBrief) return null;
+                    const clubPlayerIds = new Set([
+                      ...gamerClub.startingXI,
+                      ...gamerClub.bench,
+                      ...(gamerClub.reserveIds ?? []),
+                    ]);
+                    const clubPlayers = Array.from(clubPlayerIds)
+                      .map((id) => state.players[id])
+                      .filter((p): p is Player => Boolean(p));
+                    return (
+                      <DirectorBriefingPanel
+                        items={generateDirectorBriefings({
+                          club: {
+                            ...clubEntityForBrief,
+                            finances: activeCbaState.finances,
+                          },
+                          currentMatchweek: Math.max(1, Math.min(38, state.currentWeek)),
+                          currentLeagueRank: gamerRankIdx >= 0 ? gamerRankIdx + 1 : 10,
+                          isOffseason: false,
+                          seasonPlayers: clubPlayers,
+                        })}
+                      />
+                    );
+                  })()}
                   {state.activeDispute && (
                     <section className="rounded-2xl border border-amber-500/45 bg-amber-950/25 p-3.5 text-xs">
                       <button
@@ -10585,10 +11786,36 @@ export function App() {
                           )}
                         </div>
                       )}
+                      {(() => {
+                        const proj = computeEndOfSeasonCashProjection({
+                          treasuryCash: activeCbaState.finances.treasuryCash,
+                          currentWeek: state.currentWeek,
+                          annualMainWagePayroll: gamerCapReport?.totalCapPayroll ?? 0,
+                        });
+                        return (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/80 px-3 py-2 text-[11px]">
+                            <div>
+                              <span className="text-slate-400">
+                                Proyeksi Saldo Kas Akhir Musim ({proj.remainingWeeks} pekan):{' '}
+                              </span>
+                              <span
+                                className={`font-mono font-extrabold ${
+                                  proj.isHealthy ? 'text-emerald-300' : 'text-rose-300'
+                                }`}
+                              >
+                                €{proj.projectedEndCash.toFixed(2)}M
+                              </span>
+                            </div>
+                            <span className="rounded border border-sky-500/35 bg-sky-500/10 px-2 py-0.5 text-[9px] font-bold text-sky-200">
+                              CBA Cap: Khusus MAIN · Reserve &amp; Youth Cap-Exempt
+                            </span>
+                          </div>
+                        );
+                      })()}
                     </div>
                     );
                   })()}
-                  <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
+                  <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5 sm:grid-cols-4">
                     {(
                       [
                         { id: 'CONTRACTS', label: 'Kontrak', locked: false, hint: '' },
@@ -10600,7 +11827,13 @@ export function App() {
                         },
                         {
                           id: 'FINANCE_DATA',
-                          label: 'Keuangan & Data',
+                          label: 'Keuangan & Cap',
+                          locked: false,
+                          hint: '',
+                        },
+                        {
+                          id: 'CLUB_HOF',
+                          label: 'Club Hall of Fame',
                           locked: false,
                           hint: '',
                         },
@@ -10639,7 +11872,7 @@ export function App() {
                   </div>
 
                   {officeSubTab === 'CONTRACTS' && (
-                    <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5">
+                    <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/90 p-1.5 sm:grid-cols-4">
                       <button
                         type="button"
                         onClick={() => setOfficeContractSubTab('MAIN')}
@@ -10649,7 +11882,7 @@ export function App() {
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
                         }`}
                       >
-                        Skuad Utama
+                        Tim Utama
                       </button>
                       <button
                         type="button"
@@ -10660,7 +11893,18 @@ export function App() {
                             : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
                         }`}
                       >
-                        Tim Cadangan
+                        Reserve Team
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setOfficeContractSubTab('YOUTH')}
+                        className={`min-h-[48px] rounded-xl border px-2 text-xs transition-all ${
+                          officeContractSubTab === 'YOUTH'
+                            ? 'border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
+                            : 'border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
+                        }`}
+                      >
+                        Evaluasi Youth
                       </button>
                       <button
                         type="button"
@@ -10791,6 +12035,13 @@ export function App() {
                       gamerClub={gamerClub}
                       clubs={state.clubs}
                       coaches={state.coaches}
+                      players={state.players}
+                      gamerLeagueRank={Math.max(
+                        1,
+                        computeLeagueStandings(state.clubs).findIndex(
+                          (r) => r.clubId === gamerClub.id
+                        ) + 1
+                      )}
                       treasuryCash={
                         activeCbaState?.finances?.treasuryCash ??
                         gamerClub.finances?.treasuryCash ??
@@ -10803,9 +12054,18 @@ export function App() {
                   ) : officeSubTab === 'CONTRACTS' &&
                   officeContractSubTab === 'RESERVE' ? (
                     <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3">
-                      <div className="text-xs font-bold text-amber-300">
-                        Kontrak Tim Cadangan (
-                        {(gamerClub.reserveAcademyRoster ?? []).length}/25)
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-amber-300">
+                          {(() => {
+                            const { reserve, youth } = partitionReserveAndYouthRoster(
+                              gamerClub.reserveAcademyRoster ?? []
+                            );
+                            return `Kontrak Reserve & Youth (R ${reserve.length}/20 · Y ${youth.length}/18)`;
+                          })()}
+                        </div>
+                        <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
+                          Cap-Exempt (Di luar batas CBA)
+                        </span>
                       </div>
                       {(gamerClub.reserveAcademyRoster ?? []).length === 0 ? (
                         <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
@@ -10813,32 +12073,300 @@ export function App() {
                         </div>
                       ) : (
                         <div className="space-y-1.5">
-                          {(gamerClub.reserveAcademyRoster ?? []).map((rp) => (
-                            <div
-                              key={rp.id}
-                              className="flex min-h-[52px] items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2"
-                            >
-                              <div className="min-w-0">
-                                <div className="truncate text-xs font-bold text-slate-100">
-                                  {rp.name}
+                          {(gamerClub.reserveAcademyRoster ?? []).map((rp) => {
+                            const ovrDelta = getPlayerSeasonOvrDelta(
+                              rp.id,
+                              rp.overall
+                            );
+                            return (
+                              <button
+                                key={rp.id}
+                                type="button"
+                                onClick={() => setOfficeReservePreviewId(rp.id)}
+                                className="flex min-h-[52px] w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-left transition-colors hover:border-amber-500/40"
+                              >
+                                <div className="min-w-0">
+                                  <div className="flex flex-wrap items-center gap-1.5">
+                                    <span className="truncate text-xs font-bold text-slate-100">
+                                      {rp.name}
+                                    </span>
+                                    {ovrDelta !== 0 && (
+                                      <span
+                                        className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
+                                          ovrDelta > 0
+                                            ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                            : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                        }`}
+                                      >
+                                        {ovrDelta > 0
+                                          ? `+${ovrDelta}`
+                                          : ovrDelta}{' '}
+                                        musim ini
+                                      </span>
+                                    )}
+                                  </div>
+                                  <div className="text-[11px] text-slate-400">
+                                    {rp.primaryPosition} · Usia {rp.age} · OVR{' '}
+                                    {rp.overall}
+                                  </div>
                                 </div>
-                                <div className="text-[11px] text-slate-400">
-                                  {rp.primaryPosition} · Usia {rp.age} · OVR{' '}
-                                  {rp.overall}
+                                <div className="shrink-0 text-right font-mono tabular-nums">
+                                  <div className="text-xs font-extrabold text-amber-300">
+                                    €{rp.contract.annualSalary.toFixed(2)}M
+                                  </div>
+                                  <div className="text-[10px] text-slate-400">
+                                    {rp.contract.yearsRemaining} thn · Tap profil
+                                  </div>
                                 </div>
-                              </div>
-                              <div className="shrink-0 text-right font-mono tabular-nums">
-                                <div className="text-xs font-extrabold text-amber-300">
-                                  €{rp.contract.annualSalary.toFixed(2)}M
-                                </div>
-                                <div className="text-[10px] text-slate-400">
-                                  {rp.contract.yearsRemaining} thn
-                                </div>
-                              </div>
-                            </div>
-                          ))}
+                              </button>
+                            );
+                          })}
                         </div>
                       )}
+                      {(() => {
+                        const rpPreview = officeReservePreviewId
+                          ? (gamerClub.reserveAcademyRoster ?? []).find(
+                              (r) => r.id === officeReservePreviewId
+                            ) ?? null
+                          : null;
+                        if (!rpPreview) return null;
+                        const simPreview: Player =
+                          state.players[rpPreview.id] ??
+                          ({
+                            id: rpPreview.id,
+                            name: rpPreview.name,
+                            age: rpPreview.age,
+                            nationality: rpPreview.nationality ?? 'Eropa',
+                            originClubId: gamerClub.id,
+                            currentClubId: gamerClub.id,
+                            primaryPos: rpPreview.primaryPosition as PositionCode,
+                            secondaryPos: null,
+                            baseOvr: rpPreview.overall,
+                            overall: rpPreview.overall,
+                            potential: rpPreview.potential,
+                            shirtNumber: rpPreview.shirtNumber,
+                            pace: rpPreview.attributes.pace,
+                            shooting: rpPreview.attributes.shooting,
+                            passing: rpPreview.attributes.passing,
+                            dribbling: rpPreview.attributes.dribbling,
+                            defending: rpPreview.attributes.defending,
+                            physical: rpPreview.attributes.physical,
+                            vision: rpPreview.attributes.vision,
+                            heading: rpPreview.attributes.heading,
+                            goalkeeping: rpPreview.attributes.goalkeeping,
+                            form: 75,
+                            stamina: rpPreview.stamina,
+                            yellowCards: rpPreview.yellowCardsAccumulated,
+                            suspendedWeeks: rpPreview.suspendedMatchesRemaining,
+                            injuryWeeks: rpPreview.injuryMatchesRemaining,
+                            seasonApps: rpPreview.reserveStats?.appearances ?? 0,
+                            seasonGoals: rpPreview.reserveStats?.goals ?? 0,
+                            seasonAssists: rpPreview.reserveStats?.assists ?? 0,
+                            seasonCleanSheets:
+                              rpPreview.reserveStats?.cleanSheets ?? 0,
+                            seasonConceded: 0,
+                            seasonSaves: 0,
+                            seasonKeyDuelsWon: 0,
+                            seasonMotmCount: 0,
+                            seasonRedCards: 0,
+                            seasonH2hDeltaSum: 0,
+                            seasonRatingSum: 0,
+                            careerAwards: {
+                              goldenBoot: 0,
+                              playmaker: 0,
+                              goldenGlove: 0,
+                              ballonDor: 0,
+                            },
+                            weeksAtClub:
+                              (rpPreview.contract.yearsWithClub ?? 0) * 38,
+                            traits: rpPreview.traits,
+                          } as Player);
+                        return (
+                          <PlayerProfileModal
+                            player={simPreview}
+                            roleLabel="Tim Cadangan (Cap-Exempt)"
+                            contractInfo={rpPreview.contract}
+                            onClose={() => setOfficeReservePreviewId(null)}
+                          />
+                        );
+                      })()}
+                    </div>
+                  ) : officeSubTab === 'CLUB_HOF' ? (
+                    <HallOfFameTab
+                      mode="CLUB_HOF"
+                      currentSeason={state.season}
+                      gamerClubId={gamerClub.id}
+                      clubs={state.clubs}
+                      leagueHistory={state.leagueHistory}
+                      clubHonours={loadClubHonours(gamerClub.id)}
+                      dynastyLedger={dynastyLedgerState}
+                    />
+                  ) : officeSubTab === 'CONTRACTS' &&
+                    officeContractSubTab === 'YOUTH' ? (
+                    <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="text-xs font-bold text-sky-300">
+                          Evaluasi Pemain Akademi (Youth) · Cap-Exempt
+                        </div>
+                        <span className="text-[10px] text-slate-400">
+                          Kontrak Youth tidak bisa diperpanjang sebagai Youth (promosi ke Utama atau lepas)
+                        </span>
+                      </div>
+                      {(() => {
+                        const youthCandidates = [
+                          ...activeCbaState.roster.filter((p) => p.contract.isTwoWay),
+                          ...(gamerClub.reserveAcademyRoster ?? [])
+                            .filter((rp) => rp.contract.isTwoWay || rp.age <= 20)
+                            .map((rp) => ({
+                              id: rp.id,
+                              name: rp.name,
+                              position: rp.primaryPosition,
+                              age: rp.age,
+                              overall: rp.overall,
+                              potential: rp.potential,
+                              contract: rp.contract,
+                              reserveRef: rp,
+                            })),
+                        ];
+                        if (youthCandidates.length === 0) {
+                          return (
+                            <div className="rounded-xl border border-slate-800 bg-slate-950/60 p-4 text-center text-xs text-slate-400">
+                              Belum ada pemain berstatus Youth untuk dievaluasi musim ini.
+                            </div>
+                          );
+                        }
+                        const previewYouth = officeReservePreviewId
+                          ? youthCandidates.find(
+                              (c) => c.id === officeReservePreviewId
+                            ) ?? null
+                          : null;
+                        const previewYouthSim: Player | null = previewYouth
+                          ? state.players[previewYouth.id] ??
+                            ('reserveRef' in previewYouth && previewYouth.reserveRef
+                              ? ({
+                                  id: previewYouth.reserveRef.id,
+                                  name: previewYouth.reserveRef.name,
+                                  age: previewYouth.reserveRef.age,
+                                  nationality:
+                                    previewYouth.reserveRef.nationality ?? 'Eropa',
+                                  originClubId: gamerClub.id,
+                                  currentClubId: gamerClub.id,
+                                  primaryPos: previewYouth.reserveRef
+                                    .primaryPosition as PositionCode,
+                                  secondaryPos: null,
+                                  baseOvr: previewYouth.reserveRef.overall,
+                                  overall: previewYouth.reserveRef.overall,
+                                  potential: previewYouth.reserveRef.potential,
+                                  shirtNumber: previewYouth.reserveRef.shirtNumber,
+                                  pace: previewYouth.reserveRef.attributes.pace,
+                                  shooting:
+                                    previewYouth.reserveRef.attributes.shooting,
+                                  passing:
+                                    previewYouth.reserveRef.attributes.passing,
+                                  dribbling:
+                                    previewYouth.reserveRef.attributes.dribbling,
+                                  defending:
+                                    previewYouth.reserveRef.attributes.defending,
+                                  physical:
+                                    previewYouth.reserveRef.attributes.physical,
+                                  vision: previewYouth.reserveRef.attributes.vision,
+                                  heading:
+                                    previewYouth.reserveRef.attributes.heading,
+                                  goalkeeping:
+                                    previewYouth.reserveRef.attributes.goalkeeping,
+                                  form: 75,
+                                  stamina: previewYouth.reserveRef.stamina,
+                                  yellowCards: 0,
+                                  suspendedWeeks: 0,
+                                  injuryWeeks: 0,
+                                  seasonApps: 0,
+                                  seasonGoals: 0,
+                                  seasonAssists: 0,
+                                  seasonCleanSheets: 0,
+                                  seasonConceded: 0,
+                                  seasonSaves: 0,
+                                  seasonKeyDuelsWon: 0,
+                                  seasonMotmCount: 0,
+                                  seasonRedCards: 0,
+                                  seasonH2hDeltaSum: 0,
+                                  seasonRatingSum: 0,
+                                  careerAwards: {
+                                    goldenBoot: 0,
+                                    playmaker: 0,
+                                    goldenGlove: 0,
+                                    ballonDor: 0,
+                                  },
+                                  weeksAtClub: 0,
+                                  traits: previewYouth.reserveRef.traits,
+                                } as Player)
+                              : null)
+                          : null;
+                        return (
+                          <>
+                            <div className="space-y-1.5">
+                              {youthCandidates.map((yp) => {
+                                const ovrDelta = getPlayerSeasonOvrDelta(
+                                  yp.id,
+                                  yp.overall
+                                );
+                                return (
+                                  <button
+                                    key={yp.id}
+                                    type="button"
+                                    onClick={() =>
+                                      setOfficeReservePreviewId(yp.id)
+                                    }
+                                    className="flex min-h-[52px] w-full items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-left transition-colors hover:border-sky-500/40"
+                                  >
+                                    <div className="min-w-0">
+                                      <div className="flex flex-wrap items-center gap-1.5 truncate text-xs font-bold text-slate-100">
+                                        <span>{yp.name}</span>
+                                        <span className="rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-bold text-sky-300">
+                                          YOUTH
+                                        </span>
+                                        {ovrDelta !== 0 && (
+                                          <span
+                                            className={`rounded border px-1 py-0.5 font-mono text-[9px] font-extrabold ${
+                                              ovrDelta > 0
+                                                ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                                                : 'border-rose-500/40 bg-rose-500/15 text-rose-300'
+                                            }`}
+                                          >
+                                            {ovrDelta > 0
+                                              ? `+${ovrDelta}`
+                                              : ovrDelta}{' '}
+                                            musim ini
+                                          </span>
+                                        )}
+                                      </div>
+                                      <div className="text-[11px] text-slate-400">
+                                        {yp.position} · Usia {yp.age} · OVR{' '}
+                                        {yp.overall} · Potensi {yp.potential}
+                                      </div>
+                                    </div>
+                                    <div className="shrink-0 text-right font-mono tabular-nums">
+                                      <div className="text-xs font-extrabold text-sky-300">
+                                        €{yp.contract.annualSalary.toFixed(2)}M
+                                      </div>
+                                      <div className="text-[10px] text-slate-400">
+                                        Sisa {yp.contract.yearsRemaining} thn · Tap
+                                      </div>
+                                    </div>
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            {previewYouth && previewYouthSim && (
+                              <PlayerProfileModal
+                                player={previewYouthSim}
+                                roleLabel="Akademi Muda (Youth · Cap-Exempt)"
+                                contractInfo={previewYouth.contract}
+                                onClose={() => setOfficeReservePreviewId(null)}
+                              />
+                            )}
+                          </>
+                        );
+                      })()}
                     </div>
                   ) : officeSubTab === 'FINANCE_DATA' &&
                     officeFinanceSubTab === 'BACKUP' ? (
@@ -10916,15 +12444,93 @@ export function App() {
               (c) => c.id === gamerClub.id
             );
             if (!userEntity) return null;
+            const standingsRows = computeLeagueStandings(state.clubs);
+            const rankMap = new Map(
+              standingsRows.map((r, idx) => [r.clubId, idx + 1])
+            );
+            const gamerLeagueRank = rankMap.get(gamerClub.id) ?? 10;
+            const stage5CbaState = activeCbaState
+              ? {
+                  ...activeCbaState,
+                  roster: userEntity.roster.map((rp) => ({
+                    id: rp.id,
+                    name: rp.name,
+                    age: rp.age,
+                    position: rp.primaryPosition,
+                    overall: rp.overall,
+                    potential: rp.potential,
+                    stamina: rp.stamina,
+                    contract: rp.contract,
+                    traits: rp.traits,
+                  })),
+                  finances: userEntity.finances,
+                }
+              : null;
+            const stage5CashPanel = stage5CbaState ? (
+              <CashTransferMarketTab
+                gamerClubId={gamerClub.id}
+                gamerLeagueRank={gamerLeagueRank}
+                aiClubs={state.offseasonDynastyClubs
+                  .filter((c) => c.id !== gamerClub.id)
+                  .map((c) => ({
+                    id: c.id,
+                    name: c.name,
+                    leagueRank: rankMap.get(c.id) ?? 10,
+                    cashBalance: c.finances?.treasuryCash ?? 25,
+                    roster: c.roster.map((rp) => ({
+                      id: rp.id,
+                      name: rp.name,
+                      age: rp.age,
+                      position: rp.primaryPosition,
+                      overall: rp.overall,
+                      potential: rp.potential,
+                      stamina: rp.stamina,
+                      contract: rp.contract,
+                      traits: rp.traits,
+                    })),
+                  }))}
+                cbaState={stage5CbaState}
+                dynamicRivalries={state.dynamicRivalries ?? []}
+                isTransferWindowOpen
+                listedPlayerIds={state.listedForSalePlayerIds ?? []}
+                incomingOffers={state.activeCashOffers ?? []}
+                transferHistory={state.cashTransferHistory ?? []}
+                onBuyPlayerCash={handleBuyPlayerCash}
+                onToggleListForSale={handleToggleListPlayerForSale}
+                onQuickSellPlayer={handleQuickSellPlayer}
+                onRespondIncomingOffer={handleRespondIncomingCashOffer}
+              />
+            ) : null;
+            const stage5CoachPanel = (
+              <CoachMarketTab
+                gamerClub={{
+                  ...gamerClub,
+                  coachId: userEntity.coach?.id ?? gamerClub.coachId,
+                  finances: userEntity.finances,
+                }}
+                clubs={state.clubs}
+                coaches={state.coaches}
+                players={state.players}
+                gamerLeagueRank={gamerLeagueRank}
+                treasuryCash={userEntity.finances?.treasuryCash ?? 25}
+                history={state.coachMarketHistory ?? []}
+                onFireCoach={handleFireUserCoach}
+                onHireCoach={handleHireUserCoach}
+              />
+            );
             return (
               <OffseasonDynastyWizard
                 wizardState={state.offseasonDynastyWizard}
                 userClub={userEntity}
                 auditIssues={offseasonAuditIssues}
+                cashTransferPanel={stage5CashPanel}
+                coachMarketPanel={stage5CoachPanel}
                 onAdvanceToAging={handleOffseasonAdvanceToAging}
                 onAdvanceToOptions={handleOffseasonAdvanceToOptions}
                 onExerciseTeamOption={handleOffseasonExerciseTeamOption}
                 onDeclineTeamOption={handleOffseasonDeclineTeamOption}
+                onResolveReserveContract={handleOffseasonResolveReserveContract}
+                onSwapMainForPromotion={handleOffseasonSwapMainForPromotion}
                 onAdvanceToDraft={handleOffseasonAdvanceToDraft}
                 onSimDraftUntilUserPick={handleOffseasonSimDraftUntilUserPick}
                 onDraftProspect={handleOffseasonDraftProspect}

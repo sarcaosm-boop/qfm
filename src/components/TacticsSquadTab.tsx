@@ -1970,8 +1970,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
               const outOfPosPenaltyPct = Math.round((1 - fitMultiplier) * 100);
               const isLowStamina = !isUnavailable && player.stamina < 50;
               const yellowAcc =
-                player.yellowCardsAccumulated ?? player.yellowCards ?? 0;
-              const isYellowRisk = !isUnavailable && yellowAcc === 2;
+                player.seasonYellowCards ??
+                player.yellowCardsAccumulated ??
+                player.yellowCards ??
+                0;
+              const isYellowRisk =
+                !isUnavailable &&
+                (yellowAcc === 4 || yellowAcc === 9 || (yellowAcc > 10 && yellowAcc % 5 === 4));
               const injTooltip = player.activeInjuryDiagnosis
                 ? `${player.activeInjuryDiagnosis} (${getInjuryCauseCategoryLabel(player.activeInjuryCause)} • Sisa ${injRem} laga)`
                 : `Cedera • Sisa ${injRem} laga`;
@@ -2035,7 +2040,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                           ? `STAMINA RENDAH (${Math.round(player.stamina)}%)`
                           : isOutOfPos
                             ? `LUAR POSISI (-${outOfPosPenaltyPct}%)`
-                            : 'RAWAN SKORSING (2 KK)'}
+                            : `RAWAN SKORSING (${yellowAcc} KK)`}
                       </span>
                     )}
 
@@ -2209,8 +2214,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                         (1 - fitMultiplier) * 100
                       );
                       const isLowStamina = ip.stamina < 50;
+                      const ipYellows =
+                        ip.seasonYellowCards ??
+                        ip.yellowCardsAccumulated ??
+                        ip.yellowCards ??
+                        0;
                       const isYellowRisk =
-                        (ip.yellowCardsAccumulated ?? ip.yellowCards ?? 0) === 2;
+                        ipYellows === 4 || ipYellows === 9 || (ipYellows > 10 && ipYellows % 5 === 4);
 
                       return (
                         <>
@@ -2248,7 +2258,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                           )}
                           {isYellowRisk && (
                             <span className="inline-flex items-center rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-200">
-                              RAWAN SKORSING (2 KK)
+                              RAWAN SKORSING ({ipYellows} KK)
                             </span>
                           )}
                           {isRhythmRecovering && (
@@ -2403,8 +2413,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                   (1 - fitMultiplier) * 100
                 );
                 const isLowStamina = p.stamina < 50;
+                const pYellowsCap =
+                  p.seasonYellowCards ??
+                  p.yellowCardsAccumulated ??
+                  p.yellowCards ??
+                  0;
                 const isYellowRisk =
-                  (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
+                  pYellowsCap === 4 || pYellowsCap === 9 || (pYellowsCap > 10 && pYellowsCap % 5 === 4);
                 return (
                   <div
                     key={`xi-cap-${p.id}-${idx}`}
@@ -2521,8 +2536,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                 const isRhythmRecovering =
                   !isUnavailable && (p.rhythmRecoveryMatchesRemaining ?? 0) > 0;
                 const isLowStamina = p.stamina < 50;
+                const pYellowsBench =
+                  p.seasonYellowCards ??
+                  p.yellowCardsAccumulated ??
+                  p.yellowCards ??
+                  0;
                 const isYellowRisk =
-                  (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
+                  pYellowsBench === 4 || pYellowsBench === 9 || (pYellowsBench > 10 && pYellowsBench % 5 === 4);
                 const swapBlockedIntoXI =
                   isUnavailable &&
                   (swapSource?.list === 'startingXI' ||
@@ -2746,8 +2766,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     const injRem = getPlayerInjuredRemaining(p);
                     const isUnavailable = suspRem > 0 || injRem > 0;
                     const isLowStamina = p.stamina < 50;
+                    const pYellowsRes =
+                      p.seasonYellowCards ??
+                      p.yellowCardsAccumulated ??
+                      p.yellowCards ??
+                      0;
                     const isYellowRisk =
-                      (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
+                      pYellowsRes === 4 || pYellowsRes === 9 || (pYellowsRes > 10 && pYellowsRes % 5 === 4);
                     const swapBlockedIntoXI =
                       isUnavailable &&
                       (swapSource?.list === 'startingXI' ||
@@ -2812,7 +2837,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               )}
                               {isYellowRisk && (
                                 <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
-                                  RAWAN SKORSING (2 KK)
+                                  RAWAN SKORSING ({pYellowsRes} KK)
                                 </span>
                               )}
                             </div>
@@ -2859,8 +2884,13 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                     const suspRem = getEffectiveSuspendedRemaining(p);
                     const injRem = getPlayerInjuredRemaining(p);
                     const isLowStamina = p.stamina < 50;
+                    const pYellowsUnavail =
+                      p.seasonYellowCards ??
+                      p.yellowCardsAccumulated ??
+                      p.yellowCards ??
+                      0;
                     const isYellowRisk =
-                      (p.yellowCardsAccumulated ?? p.yellowCards ?? 0) === 2;
+                      pYellowsUnavail === 4 || pYellowsUnavail === 9 || (pYellowsUnavail > 10 && pYellowsUnavail % 5 === 4);
                     return (
                       <div
                         key={`res-unavail-${p.id}`}
@@ -2897,7 +2927,7 @@ export const TacticsSquadTab: React.FC<TacticsSquadTabProps> = ({
                               )}
                               {isYellowRisk && (
                                 <span className="rounded-md border border-amber-400/60 bg-amber-400/20 px-1.5 py-0.5 font-mono text-[10px] font-extrabold text-amber-200">
-                                  RAWAN SKORSING (2 KK)
+                                  RAWAN SKORSING ({pYellowsUnavail} KK)
                                 </span>
                               )}
                             </div>

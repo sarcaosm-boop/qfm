@@ -2,6 +2,7 @@
 
 import React, { useEffect, useState } from 'react';
 import {
+  AlertTriangle,
   ArrowRight,
   BookOpen,
   Building2,
@@ -19,6 +20,7 @@ import {
   Wallet,
   Zap,
 } from 'lucide-react';
+import { evaluateFinancialSoftLockStatus } from '../engine/balancingAndAntiExploitEngine';
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
 import type { ClubState, WeeklyLeagueMediaDigest } from '../engine/seasonEngine';
 import type {
@@ -42,7 +44,10 @@ import {
 } from '../data/mediaNews100Catalog';
 import type { WeeklyConditionalEventState } from '../types/game';
 import { ClubBadge } from './ClubBadge';
+import type { PreMatchReadinessSummary } from '../engine/awardsAndReadinessEngine';
 import { TraitBadgeList } from './TraitBadgeList';
+import { QuantumPitchPressFeed } from './FootballBriefingPanels';
+import type { QuantumPitchPressArticle } from '../engine/footballBriefingEngine';
 
 interface HomeDashboardTabProps {
   currentWeek: number;
@@ -79,6 +84,9 @@ interface HomeDashboardTabProps {
   onEnterOffseason: () => void;
   onOpenBeginnerGuide?: () => void;
   onStartInteractiveTutorial?: () => void;
+  readinessSummary?: PreMatchReadinessSummary;
+  onAutoFixXI?: () => void;
+  pressArticles?: QuantumPitchPressArticle[];
 }
 
 type HomeSubTab = 'AGENDA' | 'ATMOSPHERE' | 'MEDIA';
@@ -113,6 +121,9 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
   onEnterOffseason,
   onOpenBeginnerGuide,
   onStartInteractiveTutorial,
+  readinessSummary,
+  onAutoFixXI,
+  pressArticles = [],
 }) => {
   const [homeSubTab, setHomeSubTab] = useState<HomeSubTab>('AGENDA');
   const [selectedCampId, setSelectedCampId] =
@@ -187,6 +198,15 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
       {/* SUB-TAB 1: AGENDA PEKAN */}
       {homeSubTab === 'AGENDA' && (
         <div className="space-y-3">
+          {typeof treasuryCash === 'number' &&
+            evaluateFinancialSoftLockStatus(treasuryCash).isTransferEmbargoActive && (
+              <div className="flex items-start gap-2 rounded-2xl border border-rose-500/50 bg-rose-950/55 px-3.5 py-2.5 text-xs font-semibold text-rose-200">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                <span>
+                  {evaluateFinancialSoftLockStatus(treasuryCash).embargoReason}
+                </span>
+              </div>
+            )}
           {calendarInfo && calendarState && (
             <section className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -442,6 +462,36 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                   {nextMatch.stadiumName}
                 </div>
 
+                {readinessSummary && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-[11px]">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {readinessSummary.badges.map((b, i) => (
+                        <span
+                          key={i}
+                          className={`rounded-md px-1.5 py-0.5 text-[10px] font-bold ${
+                            b.tone === 'rose'
+                              ? 'bg-rose-500/20 text-rose-200 border border-rose-500/40'
+                              : b.tone === 'amber'
+                                ? 'bg-amber-500/20 text-amber-200 border border-amber-500/40'
+                                : 'bg-emerald-500/20 text-emerald-200 border border-emerald-500/40'
+                          }`}
+                        >
+                          {b.text}
+                        </span>
+                      ))}
+                    </div>
+                    {readinessSummary.status !== 'READY' && onAutoFixXI && (
+                      <button
+                        type="button"
+                        onClick={onAutoFixXI}
+                        className="inline-flex min-h-[44px] items-center justify-center rounded-xl border border-amber-400/50 bg-amber-500/20 px-3.5 text-[11px] font-extrabold text-amber-200 hover:bg-amber-500/30"
+                      >
+                        Auto-Fix XI
+                      </button>
+                    )}
+                  </div>
+                )}
+
                 <button
                   type="button"
                   onClick={onGoToMatchPrep}
@@ -660,10 +710,22 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
             </div>
             <div className="rounded-2xl border border-slate-800 bg-slate-900/95 p-3">
               <div className="flex items-center gap-1 text-[10px] font-bold text-slate-400">
-                <Wallet className="h-3.5 w-3.5 text-amber-400" />
+                <Wallet
+                  className={`h-3.5 w-3.5 ${
+                    typeof treasuryCash === 'number' && treasuryCash < 0
+                      ? 'text-rose-400'
+                      : 'text-amber-400'
+                  }`}
+                />
                 <span className="truncate">Kas Tunai</span>
               </div>
-              <div className="mt-1 font-mono text-base font-extrabold text-amber-300 tabular-nums">
+              <div
+                className={`mt-1 font-mono text-base font-extrabold tabular-nums ${
+                  typeof treasuryCash === 'number' && treasuryCash < 0
+                    ? 'text-rose-300'
+                    : 'text-amber-300'
+                }`}
+              >
                 {typeof treasuryCash === 'number'
                   ? `€${treasuryCash.toFixed(1)}M`
                   : '—'}
@@ -794,6 +856,10 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                 {atmosphere.lastMediaHeadline}
               </p>
             </section>
+          )}
+
+          {pressArticles.length > 0 && (
+            <QuantumPitchPressFeed articles={pressArticles} />
           )}
 
           {publishedMediaNews.length > 0 && (

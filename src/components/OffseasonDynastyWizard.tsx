@@ -28,11 +28,24 @@ import {
   type DraftProspect,
   type FreeAgentListing,
 } from '../engine/cbaCapAndDraftEngine';
-import type {
-  OffseasonPhaseStep,
-  OffseasonWizardState,
+import {
+  calculatePromotedYouthWage,
+  calculateRenewalWage,
+  type ContractRolloverDecision,
+  type OffseasonPhaseStep,
+  type OffseasonWizardState,
 } from '../engine/offseasonDynastyEngine';
 import { POSITION_INDONESIAN_LABELS } from '../engine/quantumEngine';
+import { evaluateFinancialSoftLockStatus } from '../engine/balancingAndAntiExploitEngine';
+import { partitionReserveAndYouthRoster } from '../engine/squadAndStatsCoreEngine';
+import {
+  generateDirectorBriefings,
+  getContextualTacticsTip,
+} from '../engine/footballBriefingEngine';
+import {
+  ContextualTacticsTipBar,
+  DirectorBriefingPanel,
+} from './FootballBriefingPanels';
 
 interface OffseasonDynastyWizardProps {
   wizardState: OffseasonWizardState;
@@ -42,6 +55,15 @@ interface OffseasonDynastyWizardProps {
   onAdvanceToOptions: () => void;
   onExerciseTeamOption: (playerId: string) => void;
   onDeclineTeamOption: (playerId: string) => void;
+  onResolveReserveContract?: (
+    playerId: string,
+    decision: ContractRolloverDecision
+  ) => void;
+  onSwapMainForPromotion?: (
+    promotePlayerId: string,
+    outgoingMainPlayerId: string,
+    outgoingAction: 'DEMOTE_RESERVE' | 'RELEASE'
+  ) => void;
   onAdvanceToDraft: () => void;
   onSimDraftUntilUserPick: () => void;
   onDraftProspect: (prospect: DraftProspect) => void;
@@ -52,15 +74,24 @@ interface OffseasonDynastyWizardProps {
   onAdvanceToAudit: () => void;
   onQuickSignVeteranMinimum: () => void;
   onLaunchNewSeason: () => void;
+  cashTransferPanel?: React.ReactNode;
+  coachMarketPanel?: React.ReactNode;
 }
 
-const STEP_ORDER: Array<{ id: OffseasonPhaseStep; shortLabel: string }> = [
-  { id: 'FINANCE_AND_AWARDS', shortLabel: '1. Keuangan' },
-  { id: 'AGING_AND_DEVELOPMENT', shortLabel: '2. Skuad' },
-  { id: 'TEAM_OPTIONS_AND_EXPIRATIONS', shortLabel: '3. Opsi' },
-  { id: 'ROOKIE_DRAFT_NIGHT', shortLabel: '4. Muda' },
-  { id: 'BIRD_RIGHTS_AND_FREE_AGENCY', shortLabel: '5. Bursa' },
-  { id: 'PRESEASON_AUDIT_AND_KICKOFF', shortLabel: '6. Audit' },
+const STEP_ORDER: Array<{
+  id: OffseasonPhaseStep;
+  matchSteps?: OffseasonPhaseStep[];
+  shortLabel: string;
+}> = [
+  { id: 'FINANCE_AND_AWARDS', shortLabel: '1. Segel & Award' },
+  { id: 'AGING_AND_DEVELOPMENT', shortLabel: '2. Pensiun & Usia' },
+  { id: 'TEAM_OPTIONS_AND_EXPIRATIONS', shortLabel: '3. Kontrak Wajib' },
+  { id: 'ROOKIE_DRAFT_NIGHT', shortLabel: '4. Rookie Draft' },
+  {
+    id: 'BIRD_RIGHTS_AND_FREE_AGENCY',
+    matchSteps: ['BIRD_RIGHTS_AND_FREE_AGENCY', 'PRESEASON_AUDIT_AND_KICKOFF'],
+    shortLabel: '5. Bursa & Pramusim',
+  },
 ];
 
 function formatEuro(val: number): string {
@@ -82,6 +113,8 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
   onAdvanceToOptions,
   onExerciseTeamOption,
   onDeclineTeamOption,
+  onResolveReserveContract,
+  onSwapMainForPromotion,
   onAdvanceToDraft,
   onSimDraftUntilUserPick,
   onDraftProspect,
@@ -92,11 +125,18 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
   onAdvanceToAudit,
   onQuickSignVeteranMinimum,
   onLaunchNewSeason,
+  cashTransferPanel,
+  coachMarketPanel,
 }) => {
   const [selectedWave, setSelectedWave] = useState<1 | 2 | 3>(1);
+  const [stage5Tab, setStage5Tab] = useState<'FA' | 'TRANSFER' | 'COACH'>('FA');
+  const [promotionSwapTarget, setPromotionSwapTarget] =
+    useState<DynastyPlayerEntity | null>(null);
 
   const activeStepIdx = STEP_ORDER.findIndex(
-    (s) => s.id === wizardState.currentStep
+    (s) =>
+      s.id === wizardState.currentStep ||
+      (s.matchSteps?.includes(wizardState.currentStep) ?? false)
   );
 
   const legacyRoster = useMemo(
@@ -128,6 +168,35 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
   );
   const canUserDraftMore =
     complianceReport.mainCount < CBA_CONSTANTS.ROSTER_MAX;
+  const { reserve: userReserveOnly, youth: userYouthOnly } =
+    partitionReserveAndYouthRoster(userClub.reserveAcademyRoster ?? []);
+  const reserveCount = userReserveOnly.length;
+  const youthCount = userYouthOnly.length;
+  const canUserDraftToReserve = reserveCount < 20;
+  const softLockStatus = evaluateFinancialSoftLockStatus(
+    userClub.finances.treasuryCash
+  );
+  const isMainSquadFull =
+    complianceReport.mainCount >= CBA_CONSTANTS.ROSTER_MAX;
+  const pendingReserveList = wizardState.pendingReserveRolloverPlayers ?? [];
+  const unresolvedContractCount =
+    pendingReserveList.length + wizardState.pendingTeamOptionPlayers.length;
+  const mainSquadPlayers = useMemo(
+    () =>
+      userClub.roster
+        .filter((p) => !p.contract.isTwoWay)
+        .sort((a, b) => a.overall - b.overall),
+    [userClub.roster]
+  );
+
+  const handleRequestPromotePending = (player: DynastyPlayerEntity) => {
+    if (!onResolveReserveContract) return;
+    if (isMainSquadFull && onSwapMainForPromotion) {
+      setPromotionSwapTarget(player);
+      return;
+    }
+    onResolveReserveContract(player.id, 'PROMOTE_MAIN');
+  };
 
   const filteredFreeAgents = useMemo(
     () =>
@@ -156,7 +225,13 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
           <div className="flex flex-wrap items-center gap-1.5 font-mono text-[11px] tabular-nums">
             <span className="rounded-lg border border-slate-700 bg-slate-950 px-2.5 py-1 text-slate-200">
               Kas{' '}
-              <strong className="text-emerald-300">
+              <strong
+                className={
+                  userClub.finances.treasuryCash < 0
+                    ? 'text-rose-300'
+                    : 'text-emerald-300'
+                }
+              >
                 {formatEuro(userClub.finances.treasuryCash)}
               </strong>
             </span>
@@ -175,8 +250,8 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
           </div>
         </div>
 
-        {/* 6-Step Progress Bar */}
-        <div className="mt-4 grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+        {/* 5-Step Progress Bar */}
+        <div className="mt-4 grid grid-cols-2 gap-1.5 sm:grid-cols-5">
           {STEP_ORDER.map((step, idx) => {
             const isActive = idx === activeStepIdx;
             const isDone = idx < activeStepIdx;
@@ -196,11 +271,45 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             );
           })}
         </div>
+        <p className="mt-2 text-[10px] text-emerald-300/90">
+          CBA Cap-Exempt: hanya Skuad Utama (MAIN) yang memotong Batas Gaji CBA; Reserve &amp; Youth bebas cap.
+        </p>
       </header>
+
+      <ContextualTacticsTipBar
+        tip={getContextualTacticsTip({
+          screen: 'OFFSEASON',
+          offseasonStep: wizardState.currentStep,
+        })}
+      />
+
+      <DirectorBriefingPanel
+        items={generateDirectorBriefings({
+          club: userClub,
+          currentMatchweek: 38,
+          isOffseason: true,
+          pendingReserveCount: pendingReserveList.filter(
+            (p) => (p.squadTier ?? p.contract?.tier) === 'RESERVE'
+          ).length,
+          pendingYouthCount: pendingReserveList.filter(
+            (p) => (p.squadTier ?? p.contract?.tier) === 'YOUTH' || p.contract?.isTwoWay
+          ).length,
+        })}
+        subtitle="Briefing Direktur Teknik khusus Offseason: CBA Cap-Exempt, FFP, kontrak, & syarat award."
+        defaultExpanded={wizardState.currentStep === 'FINANCE_AND_AWARDS' || wizardState.currentStep === 'TEAM_OPTIONS_AND_EXPIRATIONS'}
+      />
 
       {/* LANGKAH 1: PENGHARGAAN & KEUANGAN */}
       {wizardState.currentStep === 'FINANCE_AND_AWARDS' && (
         <section className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/35 bg-emerald-950/25 px-3 py-2 text-[11px]">
+            <span className="font-bold text-emerald-200">
+              ✓ Musim {wizardState.completedSeasonYear} otomatis tersegel ke Dynasty Ledger (IndexedDB)
+            </span>
+            <span className="rounded border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
+              Syarat Award Reguler: ≥60% laga · Young: ≥50% &amp; ≤21 thn
+            </span>
+          </div>
           <div className="grid gap-3 md:grid-cols-2">
             {/* Penghargaan Akhir Musim */}
             <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
@@ -420,6 +529,31 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                   Peringatan Batas Zona Pajak (€125M): Hak pilih putaran pertama klub Anda musim depan digeser ke urutan terakhir.
                 </p>
               )}
+              {wizardState.userFinancialSummary.ffpEvaluation && (() => {
+                const ffp = wizardState.userFinancialSummary.ffpEvaluation;
+                const boxCls =
+                  ffp.status === 'COMPLIANT'
+                    ? 'border-emerald-500/40 bg-emerald-950/30 text-emerald-200'
+                    : ffp.status === 'MINOR_BREACH'
+                      ? 'border-amber-500/45 bg-amber-950/35 text-amber-200'
+                      : 'border-rose-500/50 bg-rose-950/40 text-rose-200';
+                return (
+                  <div className={`mt-3 rounded-xl border px-3 py-2.5 text-[11px] ${boxCls}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-1 font-extrabold">
+                      <span>⚖️ Evaluasi FIFA FFP Musim {wizardState.completedSeasonYear}</span>
+                      <span className="font-mono">SCR {ffp.squadCostRatioPct.toFixed(1)}%</span>
+                    </div>
+                    <p className="mt-1 leading-relaxed">{ffp.verdictSummary}</p>
+                    {ffp.breachReasons.length > 0 && (
+                      <ul className="mt-1 list-disc space-y-0.5 pl-4 text-[10px] opacity-90">
+                        {ffp.breachReasons.map((r, i) => (
+                          <li key={i}>{r}</li>
+                        ))}
+                      </ul>
+                    )}
+                  </div>
+                );
+              })()}
             </div>
           </div>
 
@@ -518,7 +652,7 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             );
           })()}
 
-          <div className="flex justify-end">
+          <div className="sticky bottom-0 z-20 -mx-3 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:px-4">
             <button
               type="button"
               onClick={onAdvanceToAging}
@@ -667,13 +801,13 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             )}
           </div>
 
-          <div className="flex justify-end">
+          <div className="sticky bottom-0 z-20 -mx-3 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:px-4">
             <button
               type="button"
               onClick={onAdvanceToOptions}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Lanjut ke Opsi Klub &amp; Kontrak Habis</span>
+              <span>Lanjut ke Kontrak Wajib</span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
@@ -767,7 +901,97 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             )}
           </div>
 
-          <div className="flex justify-end">
+          {(wizardState.pendingReserveRolloverPlayers?.length ?? 0) > 0 &&
+            onResolveReserveContract && (
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+                <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
+                  <Users className="h-4 w-4 text-amber-400" />
+                  <h2 className="text-sm font-extrabold text-white">
+                    Kontrak Habis Tim Cadangan &amp; Akademi Muda
+                  </h2>
+                </div>
+                <div className="mt-3 space-y-2.5">
+                  {wizardState.pendingReserveRolloverPlayers?.map((p) => {
+                    const isYouth =
+                      p.squadTier === 'YOUTH' || p.contract.isTwoWay;
+                    const promoteWage = isYouth
+                      ? calculatePromotedYouthWage(p.overall)
+                      : calculateRenewalWage(p.overall, 'MAIN');
+                    const extendReserveWage = calculateRenewalWage(
+                      p.overall,
+                      'RESERVE'
+                    );
+                    return (
+                      <div
+                        key={p.id}
+                        className="flex flex-col gap-3 rounded-xl border border-slate-800 bg-slate-950/70 p-3 sm:flex-row sm:items-center sm:justify-between"
+                      >
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <p className="text-sm font-bold text-white">
+                              {p.name}
+                            </p>
+                            <span
+                              className={`rounded px-1.5 py-0.5 text-[10px] font-bold uppercase ${
+                                isYouth
+                                  ? 'bg-sky-500/20 text-sky-300'
+                                  : 'bg-amber-500/20 text-amber-300'
+                              }`}
+                            >
+                              {isYouth ? 'YOUTH' : 'RESERVE'}
+                            </span>
+                          </div>
+                          <p className="text-xs text-slate-400">
+                            {posLabel(p.primaryPosition)} • Usia {p.age} • OVR{' '}
+                            <strong className="text-white">{p.overall}</strong>{' '}
+                            •{' '}
+                            {getQualitativePotentialLabel(
+                              p.overall,
+                              p.potential,
+                              p.age
+                            )}
+                          </p>
+                        </div>
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleRequestPromotePending(p)}
+                            className="min-h-[48px] flex-1 rounded-xl bg-emerald-500 px-3.5 text-xs font-extrabold text-slate-950 hover:bg-emerald-400 sm:flex-none"
+                          >
+                            Promosi Utama ({isYouth ? '3 thn' : '2 thn'} •{' '}
+                            {formatEuro(promoteWage)})
+                            {isMainSquadFull ? ' • Pilih Slot' : ''}
+                          </button>
+                          {!isYouth && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onResolveReserveContract(p.id, 'EXTEND_RESERVE')
+                              }
+                              className="min-h-[48px] flex-1 rounded-xl border border-sky-500/40 bg-sky-500/10 px-3.5 text-xs font-bold text-sky-200 hover:bg-sky-500/20 sm:flex-none"
+                            >
+                              Perpanjang Cadangan (2 thn •{' '}
+                              {formatEuro(extendReserveWage)})
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onResolveReserveContract(p.id, 'RELEASE')
+                            }
+                            className="min-h-[48px] flex-1 rounded-xl border border-rose-500/40 bg-rose-500/10 px-3.5 text-xs font-bold text-rose-200 hover:bg-rose-500/20 sm:flex-none"
+                          >
+                            Lepas (Free Agent)
+                          </button>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+          <div className="sticky bottom-0 z-20 -mx-3 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:px-4">
             <button
               type="button"
               onClick={onAdvanceToDraft}
@@ -901,10 +1125,13 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className="text-xs font-bold uppercase tracking-wider text-slate-300">
                   Prospek Tersedia ({wizardState.availableDraftProspects.length})
+                  <span className="ml-2 font-normal normal-case text-sky-300">
+                    • Masuk Tim Reserve (kontrak rookie 2 thn) · R {reserveCount}/20 · Y {youthCount}/18
+                  </span>
                 </h3>
-                {isUserOnTheClock && !canUserDraftMore && (
+                {isUserOnTheClock && !canUserDraftToReserve && (
                   <span className="text-[11px] font-semibold text-rose-300">
-                    Skuad utama penuh ({CBA_CONSTANTS.ROSTER_MAX}/{CBA_CONSTANTS.ROSTER_MAX}).
+                    Tim Reserve penuh (20/20).
                   </span>
                 )}
               </div>
@@ -932,20 +1159,26 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
                           </strong>
                         </p>
                         <p className="font-mono text-[10px] text-sky-300">
-                          Gaji Rookie: {formatEuro(prospect.rookieScaleSalary)}
+                          Rookie Tim Cadangan (2 thn):{' '}
+                          {formatEuro(
+                            Math.min(
+                              2.2,
+                              Math.max(0.35, prospect.rookieScaleSalary * 0.52)
+                            )
+                          )}
                         </p>
                       </div>
                       <button
                         type="button"
-                        disabled={!isUserOnTheClock || !canUserDraftMore}
+                        disabled={!isUserOnTheClock || !canUserDraftToReserve}
                         onClick={() => onDraftProspect(prospect)}
                         className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold transition-colors ${
-                          isUserOnTheClock && canUserDraftMore
+                          isUserOnTheClock && canUserDraftToReserve
                             ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
                             : 'cursor-not-allowed border border-slate-800 bg-slate-900 text-slate-500'
                         }`}
                       >
-                        Draft Pemain
+                        Draft ke Cadangan
                       </button>
                     </div>
                   ))}
@@ -953,159 +1186,219 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
             </div>
           </div>
 
-          <div className="flex justify-end">
+          <div className="sticky bottom-0 z-20 -mx-3 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:px-4">
             <button
               type="button"
               onClick={onAdvanceToFreeAgency}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Lanjut ke Hak Loyalitas &amp; Bursa Pemain</span>
+              <span>Lanjut ke Bursa Transfer, FA &amp; Pelatih</span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
         </section>
       )}
 
-      {/* LANGKAH 5: HAK LOYALITAS & BURSA PEMAIN */}
+      {/* LANGKAH 5: BURSA TRANSFER, FREE AGENTS, & BURSA PELATIH */}
       {wizardState.currentStep === 'BIRD_RIGHTS_AND_FREE_AGENCY' && (
         <section className="space-y-4">
-          <div className="rounded-2xl border border-sky-500/30 bg-slate-900/90 p-4">
-            <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
-              <Users className="h-4 w-4 text-sky-400" />
-              <h2 className="text-sm font-extrabold text-white">
-                Perpanjangan Kontrak Klub (Hak Loyalitas Klub)
-              </h2>
-            </div>
-            {wizardState.userExpiringBirdPlayers.length === 0 ? (
-              <p className="mt-3 text-xs text-slate-400">
-                Seluruh pemain dengan Hak Loyalitas Klub sudah diputuskan.
-              </p>
-            ) : (
-              <div className="mt-3 space-y-2">
-                {wizardState.userExpiringBirdPlayers.map((p) => {
-                  const askSalary = estimateFairMarketSalary({
-                    overall: p.overall,
-                    age: p.age,
-                    yearsWithClub: p.contract.yearsWithClub,
-                  });
-                  return (
-                    <div
-                      key={p.id}
-                      className="flex flex-col gap-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 sm:flex-row sm:items-center sm:justify-between"
-                    >
-                      <div>
-                        <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-sm font-bold text-white">
-                            {p.name}
-                          </span>
-                          <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-sky-300 ring-1 ring-sky-400/40">
-                            HAK LOYALITAS
-                          </span>
-                        </div>
-                        <p className="text-xs text-slate-400">
-                          {posLabel(p.primaryPosition)} • Usia {p.age} • OVR{' '}
-                          {p.overall} • Permintaan {formatEuro(askSalary)}/musim
-                        </p>
-                      </div>
-                      <div className="flex flex-wrap gap-2">
-                        <button
-                          type="button"
-                          onClick={() => onResignBirdPlayer(p.id, askSalary)}
-                          disabled={!canUserDraftMore}
-                          className={`min-h-[48px] flex-1 rounded-xl px-3.5 text-xs font-extrabold sm:flex-none ${
-                            canUserDraftMore
-                              ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                              : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                          }`}
-                        >
-                          Perpanjang (2 Thn)
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onReleaseBirdPlayer(p.id)}
-                          className="min-h-[48px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-bold text-slate-300 hover:bg-slate-800 sm:flex-none"
-                        >
-                          Lepas ke Pasar
-                        </button>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            )}
+          <div className="grid grid-cols-3 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
+            {(
+              [
+                { id: 'FA', label: 'Loyalitas & FA' },
+                { id: 'TRANSFER', label: 'Bursa Transfer' },
+                { id: 'COACH', label: 'Bursa Pelatih' },
+              ] as const
+            ).map((tab) => (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStage5Tab(tab.id)}
+                className={`min-h-[48px] rounded-xl px-2 text-xs font-bold transition-colors ${
+                  stage5Tab === tab.id
+                    ? 'bg-emerald-600 text-white shadow-sm'
+                    : 'bg-slate-800 text-slate-200 hover:bg-slate-700'
+                }`}
+              >
+                {tab.label}
+              </button>
+            ))}
           </div>
 
-          {/* Pasar Free Agency 3 Gelombang */}
-          <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
-              <h2 className="text-sm font-extrabold text-white">
-                Bursa Pemain Bebas Transfer (3 Gelombang)
-              </h2>
-              <div className="flex gap-1.5">
-                {([1, 2, 3] as const).map((wave) => (
-                  <button
-                    key={wave}
-                    type="button"
-                    onClick={() => setSelectedWave(wave)}
-                    className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold transition-colors ${
-                      selectedWave === wave
-                        ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                        : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
-                    }`}
-                  >
-                    Gelombang {wave}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="mt-3 grid max-h-96 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
-              {filteredFreeAgents.length === 0 ? (
-                <p className="col-span-full py-4 text-center text-xs text-slate-400">
-                  Tidak ada pemain tersisa di Gelombang {selectedWave}.
-                </p>
-              ) : (
-                filteredFreeAgents.map((fa) => (
-                  <div
-                    key={fa.id}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-xs"
-                  >
-                    <div className="min-w-0">
-                      <p className="truncate font-bold text-white">{fa.name}</p>
-                      <p className="text-[11px] text-slate-400">
-                        {posLabel(fa.position)} • {fa.age} thn • OVR{' '}
-                        {fa.overall}
-                      </p>
-                      <p className="font-mono text-[10px] text-emerald-300">
-                        {formatEuro(fa.askingSalary)}/musim ({fa.preferredYears}{' '}
-                        thn)
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      disabled={!canUserDraftMore}
-                      onClick={() => onSignFreeAgent(fa)}
-                      className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
-                        canUserDraftMore
-                          ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                          : 'cursor-not-allowed bg-slate-800 text-slate-500'
-                      }`}
-                    >
-                      Rekrut
-                    </button>
-                  </div>
-                ))
+          {stage5Tab === 'TRANSFER' && (
+            <div>
+              {cashTransferPanel ?? (
+                <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-300">
+                  Bursa Transfer Tunai tersedia melalui Kantor Klub atau saat jendela transfer terbuka.
+                </div>
               )}
             </div>
-          </div>
+          )}
 
-          <div className="flex justify-end">
+          {stage5Tab === 'COACH' && (
+            <div>
+              {coachMarketPanel ?? (
+                <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4 text-xs text-slate-300">
+                  Bursa Pelatih siap digunakan untuk negosiasi &amp; penunjukan pelatih baru.
+                </div>
+              )}
+            </div>
+          )}
+
+          {stage5Tab === 'FA' && (
+            <>
+              <div className="rounded-2xl border border-sky-500/30 bg-slate-900/90 p-4">
+                <div className="flex items-center gap-2 border-b border-slate-800 pb-2.5">
+                  <Users className="h-4 w-4 text-sky-400" />
+                  <h2 className="text-sm font-extrabold text-white">
+                    Perpanjangan Kontrak Klub (Hak Loyalitas Klub)
+                  </h2>
+                </div>
+                {wizardState.userExpiringBirdPlayers.length === 0 ? (
+                  <p className="mt-3 text-xs text-slate-400">
+                    Seluruh pemain dengan Hak Loyalitas Klub sudah diputuskan.
+                  </p>
+                ) : (
+                  <div className="mt-3 space-y-2">
+                    {wizardState.userExpiringBirdPlayers.map((p) => {
+                      const askSalary = estimateFairMarketSalary({
+                        overall: p.overall,
+                        age: p.age,
+                        yearsWithClub: p.contract.yearsWithClub,
+                      });
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex flex-col gap-2.5 rounded-xl border border-slate-800 bg-slate-950/70 p-3 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <span className="text-sm font-bold text-white">
+                                {p.name}
+                              </span>
+                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[10px] font-extrabold tracking-wider text-sky-300 ring-1 ring-sky-400/40">
+                                HAK LOYALITAS
+                              </span>
+                            </div>
+                            <p className="text-xs text-slate-400">
+                              {posLabel(p.primaryPosition)} • Usia {p.age} • OVR{' '}
+                              {p.overall} • Permintaan {formatEuro(askSalary)}/musim
+                            </p>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onResignBirdPlayer(p.id, askSalary)}
+                              disabled={!canUserDraftMore}
+                              className={`min-h-[48px] flex-1 rounded-xl px-3.5 text-xs font-extrabold sm:flex-none ${
+                                canUserDraftMore
+                                  ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                                  : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                              }`}
+                            >
+                              Perpanjang (2 Thn)
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => onReleaseBirdPlayer(p.id)}
+                              className="min-h-[48px] flex-1 rounded-xl border border-slate-700 bg-slate-900 px-3.5 text-xs font-bold text-slate-300 hover:bg-slate-800 sm:flex-none"
+                            >
+                              Lepas ke Pasar
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+
+              {/* Pasar Free Agency 3 Gelombang */}
+              <div className="rounded-2xl border border-slate-800 bg-slate-900/90 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-3">
+                  <h2 className="text-sm font-extrabold text-white">
+                    Bursa Pemain Bebas Transfer (3 Gelombang)
+                  </h2>
+                  <div className="flex gap-1.5">
+                    {([1, 2, 3] as const).map((wave) => (
+                      <button
+                        key={wave}
+                        type="button"
+                        onClick={() => setSelectedWave(wave)}
+                        className={`min-h-[48px] rounded-xl border px-3 text-xs font-bold transition-colors ${
+                          selectedWave === wave
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-700 bg-slate-950 text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        Gelombang {wave}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {softLockStatus.isTransferEmbargoActive && (
+                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-rose-500/50 bg-rose-950/50 px-3 py-2 text-[11px] font-semibold text-rose-200">
+                    <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+                    <span>{softLockStatus.embargoReason}</span>
+                  </div>
+                )}
+
+                <div className="mt-3 grid max-h-96 gap-2 overflow-y-auto pr-1 sm:grid-cols-2">
+                  {filteredFreeAgents.length === 0 ? (
+                    <p className="col-span-full py-4 text-center text-xs text-slate-400">
+                      Tidak ada pemain tersisa di Gelombang {selectedWave}.
+                    </p>
+                  ) : (
+                    filteredFreeAgents.map((fa) => {
+                      const blockedByEmbargo =
+                        softLockStatus.isTransferEmbargoActive &&
+                        fa.askingSalary > softLockStatus.maxAllowedFaSalaryMillions;
+                      const canSignFa = canUserDraftMore && !blockedByEmbargo;
+                      return (
+                        <div
+                          key={fa.id}
+                          className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 p-2.5 text-xs"
+                        >
+                          <div className="min-w-0">
+                            <p className="truncate font-bold text-white">{fa.name}</p>
+                            <p className="text-[11px] text-slate-400">
+                              {posLabel(fa.position)} • {fa.age} thn • OVR{' '}
+                              {fa.overall}
+                            </p>
+                            <p className="font-mono text-[10px] text-emerald-300">
+                              {formatEuro(fa.askingSalary)}/musim ({fa.preferredYears}{' '}
+                              thn)
+                            </p>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={!canSignFa}
+                            onClick={() => onSignFreeAgent(fa)}
+                            className={`min-h-[48px] shrink-0 rounded-xl px-3 text-xs font-extrabold ${
+                              canSignFa
+                                ? 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+                                : 'cursor-not-allowed bg-slate-800 text-slate-500'
+                            }`}
+                          >
+                            {blockedByEmbargo ? 'Embargo >€1M' : 'Rekrut'}
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+
+          <div className="sticky bottom-0 z-20 -mx-3 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-3 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-2xl sm:border sm:px-4">
             <button
               type="button"
               onClick={onAdvanceToAudit}
               className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 text-sm font-extrabold text-slate-950 hover:bg-emerald-400 sm:w-auto"
             >
-              <span>Lanjut ke Audit Pra-Musim</span>
+              <span>Validasi Pra-Musim &amp; Mulai Musim</span>
               <ChevronRight className="h-4 w-4" />
             </button>
           </div>
@@ -1207,25 +1500,231 @@ export const OffseasonDynastyWizard: React.FC<OffseasonDynastyWizardProps> = ({
               </div>
             )}
 
-            <div className="mt-5 flex justify-end">
+            {/* END-OF-SEASON CONTRACT REVIEW GATE */}
+            <div
+              className={`mt-4 space-y-3 rounded-xl border p-3.5 ${
+                unresolvedContractCount > 0
+                  ? 'border-amber-500/50 bg-amber-950/25'
+                  : 'border-emerald-500/35 bg-emerald-950/20'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-extrabold text-white">
+                  End-of-Season Contract Review Gate
+                </span>
+                <span
+                  className={`rounded px-2 py-0.5 text-[10px] font-bold uppercase ${
+                    unresolvedContractCount > 0
+                      ? 'bg-amber-500/20 text-amber-200'
+                      : 'bg-emerald-500/20 text-emerald-200'
+                  }`}
+                >
+                  {unresolvedContractCount > 0
+                    ? `${unresolvedContractCount} Menunggu Keputusan`
+                    : 'Selesai'}
+                </span>
+              </div>
+
+              {unresolvedContractCount === 0 ? (
+                <p className="text-xs text-emerald-200/90">
+                  Seluruh kontrak berakhir (Youth, Reserve, dan Opsi Klub) sudah
+                  ditinjau.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {wizardState.pendingTeamOptionPlayers.map((p) => (
+                    <div
+                      key={p.id}
+                      className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                    >
+                      <div className="text-xs">
+                        <span className="font-bold text-white">{p.name}</span>{' '}
+                        <span className="text-amber-300">(Opsi Klub)</span> •{' '}
+                        {posLabel(p.primaryPosition)} OVR {p.overall}
+                      </div>
+                      <div className="flex flex-wrap gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => onExerciseTeamOption(p.id)}
+                          className="min-h-[40px] rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
+                        >
+                          Aktifkan Opsi
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDeclineTeamOption(p.id)}
+                          className="min-h-[40px] rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-[11px] font-bold text-rose-200"
+                        >
+                          Tolak
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                  {onResolveReserveContract &&
+                    pendingReserveList.map((p) => {
+                      const isYouth =
+                        p.squadTier === 'YOUTH' || p.contract.isTwoWay;
+                      return (
+                        <div
+                          key={p.id}
+                          className="flex flex-col gap-2 rounded-lg border border-slate-800 bg-slate-950/70 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="text-xs">
+                            <span className="font-bold text-white">
+                              {p.name}
+                            </span>{' '}
+                            <span
+                              className={
+                                isYouth ? 'text-sky-300' : 'text-amber-300'
+                              }
+                            >
+                              ({isYouth ? 'YOUTH' : 'RESERVE'})
+                            </span>{' '}
+                            • {posLabel(p.primaryPosition)} OVR {p.overall}
+                          </div>
+                          <div className="flex flex-wrap gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => handleRequestPromotePending(p)}
+                              className="min-h-[40px] rounded-lg bg-emerald-500 px-3 text-[11px] font-extrabold text-slate-950"
+                            >
+                              Promosi Utama
+                              {isMainSquadFull ? ' (25/25)' : ''}
+                            </button>
+                            {!isYouth && (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onResolveReserveContract(
+                                    p.id,
+                                    'EXTEND_RESERVE'
+                                  )
+                                }
+                                className="min-h-[40px] rounded-lg border border-sky-500/40 bg-sky-500/10 px-3 text-[11px] font-bold text-sky-200"
+                              >
+                                Perpanjang Cadangan
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onResolveReserveContract(p.id, 'RELEASE')
+                              }
+                              className="min-h-[40px] rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 text-[11px] font-bold text-rose-200"
+                            >
+                              Lepas
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                </div>
+              )}
+            </div>
+
+            <div className="sticky bottom-0 z-20 -mx-4 mt-5 flex justify-end border-t border-slate-800/90 bg-slate-950/95 px-4 pt-2.5 pb-[max(0.75rem,env(safe-area-inset-bottom))] backdrop-blur-md sm:mx-0 sm:rounded-xl sm:border">
               <button
                 type="button"
-                disabled={!complianceReport.isCompliant}
+                disabled={
+                  !complianceReport.isCompliant || unresolvedContractCount > 0
+                }
                 onClick={onLaunchNewSeason}
                 className={`inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl px-6 text-sm font-extrabold sm:w-auto ${
-                  complianceReport.isCompliant
+                  complianceReport.isCompliant && unresolvedContractCount === 0
                     ? 'bg-emerald-500 text-slate-950 shadow-lg hover:bg-emerald-400'
                     : 'cursor-not-allowed border border-slate-700 bg-slate-800 text-slate-400'
                 }`}
               >
                 <span>
-                  Mulai Musim Baru (Pekan 1) — {wizardState.nextSeasonYear}
+                  {unresolvedContractCount > 0
+                    ? `Selesaikan ${unresolvedContractCount} Kontrak Dahulu`
+                    : `Mulai Musim Baru (Pekan 1) — ${wizardState.nextSeasonYear}`}
                 </span>
                 <ChevronRight className="h-4 w-4" />
               </button>
             </div>
           </div>
         </section>
+      )}
+
+      {/* MODAL PEMILIHAN CEPAT SAAT PROMOSI KETIKA SKUAD UTAMA 25/25 */}
+      {promotionSwapTarget && onSwapMainForPromotion && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-3 backdrop-blur-sm"
+          role="dialog"
+          aria-modal="true"
+        >
+          <div className="flex max-h-[85vh] w-full max-w-lg flex-col rounded-2xl border border-amber-500/40 bg-slate-900 p-4 shadow-2xl">
+            <div className="flex items-start justify-between gap-2 border-b border-slate-800 pb-3">
+              <div>
+                <h3 className="text-sm font-extrabold text-white">
+                  Skuad Utama Penuh (25/25)
+                </h3>
+                <p className="mt-0.5 text-xs text-slate-300">
+                  Pilih 1 pemain Tim Utama untuk didemosi ke Cadangan atau
+                  dilepas sebelum mempromosikan{' '}
+                  <strong className="text-emerald-300">
+                    {promotionSwapTarget.name}
+                  </strong>
+                  .
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPromotionSwapTarget(null)}
+                className="min-h-[36px] rounded-lg border border-slate-700 px-2.5 text-xs font-bold text-slate-300 hover:bg-slate-800"
+              >
+                Tutup
+              </button>
+            </div>
+            <div className="mt-3 flex-1 space-y-2 overflow-y-auto pr-1">
+              {mainSquadPlayers.map((mp) => (
+                <div
+                  key={mp.id}
+                  className="flex flex-col gap-2 rounded-xl border border-slate-800 bg-slate-950/80 p-2.5 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="text-xs">
+                    <div className="font-bold text-white">{mp.name}</div>
+                    <div className="text-[11px] text-slate-400">
+                      {posLabel(mp.primaryPosition)} • Usia {mp.age} • OVR{' '}
+                      {mp.overall} • {formatEuro(mp.contract.annualSalary)}/thn
+                    </div>
+                  </div>
+                  <div className="flex gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSwapMainForPromotion(
+                          promotionSwapTarget.id,
+                          mp.id,
+                          'DEMOTE_RESERVE'
+                        );
+                        setPromotionSwapTarget(null);
+                      }}
+                      className="min-h-[40px] flex-1 rounded-lg border border-sky-500/40 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25 sm:flex-none"
+                    >
+                      Demosi
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        onSwapMainForPromotion(
+                          promotionSwapTarget.id,
+                          mp.id,
+                          'RELEASE'
+                        );
+                        setPromotionSwapTarget(null);
+                      }}
+                      className="min-h-[40px] flex-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-2.5 text-[11px] font-bold text-rose-200 hover:bg-rose-500/25 sm:flex-none"
+                    >
+                      Lepas
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

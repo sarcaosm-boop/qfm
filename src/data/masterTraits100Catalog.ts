@@ -1292,8 +1292,227 @@ export function pickCatalogPlayerTraitId(params: {
   return stIds[h % stIds.length];
 }
 
+export type PlayerTraitSlotKind = 'GAMEPLAY' | 'MENTAL';
+
+export const PLAYER_TRAIT_MAX_GAMEPLAY = 2;
+export const PLAYER_TRAIT_MAX_MENTAL = 1;
+export const PLAYER_TRAIT_MAX_TOTAL = 3;
+
+const MENTAL_PLAYER_TRAIT_ID_SET = new Set<string>([
+  'PLT_34',
+  'PLT_35',
+  'PLT_37',
+  'PLT_38',
+  'PLT_39',
+  'PLT_40',
+  'PLT_41',
+  'PLT_43',
+  'PLT_44',
+  'PLT_45',
+  'NATURAL_LEADER',
+  'BIG_GAME_PLAYER',
+  'MODEL_PRO',
+  'CLUB_LOYALIST',
+  'SENIOR_MENTOR',
+  'INCONSISTENT',
+  'HOT_HEADED',
+  'MERCENARY',
+  'HIGH_EGO',
+  'TR_PL_COM_LEADER',
+  'TR_PL_RAR_CAPTAIN',
+  'TR_PL_COM_HOTHEAD',
+  'TR_PL_COM_STREAKY',
+]);
+
+export function classifyPlayerTraitSlot(traitId: string): PlayerTraitSlotKind {
+  return MENTAL_PLAYER_TRAIT_ID_SET.has(traitId) ? 'MENTAL' : 'GAMEPLAY';
+}
+
+const CANONICAL_EQUIVALENCE_KEY: Record<string, string> = {
+  CLINICAL_FINISHER: 'EQ_CLINICAL',
+  PLT_13: 'EQ_CLINICAL',
+  TR_PL_COM_POACHER: 'EQ_CLINICAL',
+  TR_PL_RAR_CLINICAL: 'EQ_CLINICAL',
+  BIG_GAME_PLAYER: 'EQ_BIG_GAME',
+  PLT_35: 'EQ_BIG_GAME',
+  ENGINE_STAMINA: 'EQ_ENGINE',
+  PLT_36: 'EQ_ENGINE',
+  TR_PL_COM_ENGINE: 'EQ_ENGINE',
+  TR_PL_RAR_METRONOME: 'EQ_ENGINE',
+  NATURAL_LEADER: 'EQ_LEADER',
+  PLT_34: 'EQ_LEADER',
+  TR_PL_COM_LEADER: 'EQ_LEADER',
+  TR_PL_RAR_CAPTAIN: 'EQ_LEADER',
+  MODEL_PRO: 'EQ_MODEL_PRO',
+  SENIOR_MENTOR: 'EQ_MODEL_PRO',
+  PLT_37: 'EQ_MODEL_PRO',
+  CLUB_LOYALIST: 'EQ_LOYALIST',
+  PLT_40: 'EQ_LOYALIST',
+  HOT_HEADED: 'EQ_HOT_HEADED',
+  PLT_41: 'EQ_HOT_HEADED',
+  TR_PL_COM_HOTHEAD: 'EQ_HOT_HEADED',
+  INJURY_PRONE: 'EQ_INJURY_PRONE',
+  PLT_42: 'EQ_INJURY_PRONE',
+  TR_PL_COM_GLASS: 'EQ_INJURY_PRONE',
+  TR_PL_RAR_CHRONIC_INJURY: 'EQ_INJURY_PRONE',
+  HIGH_EGO: 'EQ_HIGH_EGO',
+  PLT_43: 'EQ_HIGH_EGO',
+  MERCENARY: 'EQ_MERCENARY',
+  PLT_45: 'EQ_MERCENARY',
+  INCONSISTENT: 'EQ_INCONSISTENT',
+  TR_PL_COM_STREAKY: 'EQ_INCONSISTENT',
+  TR_PL_COM_INTERCEPTOR: 'EQ_INTERCEPTOR',
+  TR_PL_RAR_IRON_WALL: 'EQ_INTERCEPTOR',
+  TR_PL_COM_SETPIECE: 'EQ_SETPIECE',
+  TR_PL_RAR_DEADBALL: 'EQ_SETPIECE',
+  TR_PL_COM_PRESS_HUNTER: 'EQ_PRESS_HUNTER',
+  TR_PL_RAR_GEGENPRESS_ACE: 'EQ_PRESS_HUNTER',
+};
+
+const MUTUAL_EXCLUSION_PAIRS: Array<[string[], string[]]> = [
+  [
+    ['PLT_36', 'ENGINE_STAMINA', 'TR_PL_COM_ENGINE', 'TR_PL_RAR_METRONOME'],
+    [
+      'PLT_42',
+      'INJURY_PRONE',
+      'TR_PL_COM_GLASS',
+      'TR_PL_RAR_CHRONIC_INJURY',
+      'TR_PL_COM_LOW_STAMINA',
+    ],
+  ],
+  [
+    ['PLT_23', 'PLT_24', 'TR_PL_COM_INTERCEPTOR', 'TR_PL_RAR_IRON_WALL'],
+    ['PLT_22', 'PLT_41', 'HOT_HEADED', 'TR_PL_COM_HOTHEAD', 'TR_PL_COM_HARD_TACKLER'],
+  ],
+  [
+    [
+      'PLT_34',
+      'PLT_37',
+      'NATURAL_LEADER',
+      'MODEL_PRO',
+      'SENIOR_MENTOR',
+      'TR_PL_COM_LEADER',
+      'TR_PL_RAR_CAPTAIN',
+    ],
+    ['PLT_41', 'PLT_43', 'HOT_HEADED', 'HIGH_EGO', 'TR_PL_COM_HOTHEAD'],
+  ],
+  [
+    ['PLT_40', 'CLUB_LOYALIST'],
+    ['PLT_45', 'MERCENARY'],
+  ],
+  [
+    ['PLT_35', 'BIG_GAME_PLAYER', 'PLT_17'],
+    ['PLT_44', 'INCONSISTENT', 'TR_PL_COM_STREAKY'],
+  ],
+  [
+    ['PLT_13', 'CLINICAL_FINISHER', 'TR_PL_COM_POACHER', 'TR_PL_RAR_CLINICAL'],
+    ['PLT_43', 'HIGH_EGO', 'INCONSISTENT', 'TR_PL_COM_STREAKY'],
+  ],
+  [
+    ['PLT_01', 'PLT_24'],
+    ['PLT_26', 'TR_PL_COM_PRESS_HUNTER', 'TR_PL_RAR_GEGENPRESS_ACE'],
+  ],
+];
+
+export function arePlayerTraitsMutuallyExclusive(idA: string, idB: string): boolean {
+  if (idA === idB) return true;
+  const eqA = CANONICAL_EQUIVALENCE_KEY[idA];
+  const eqB = CANONICAL_EQUIVALENCE_KEY[idB];
+  if (eqA && eqB && eqA === eqB) return true;
+
+  for (const [groupA, groupB] of MUTUAL_EXCLUSION_PAIRS) {
+    const aInA = groupA.includes(idA);
+    const aInB = groupB.includes(idA);
+    const bInA = groupA.includes(idB);
+    const bInB = groupB.includes(idB);
+    if ((aInA && bInB) || (aInB && bInA)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export const PHYSICAL_TO_MENTAL_CONVERSION_MAP: Record<
+  string,
+  { targetId: string; reason: string }
+> = {
+  PLT_07: {
+    targetId: 'PLT_05',
+    reason: 'Adaptasi usia 31+: mengubah gaya lari sayap menjadi umpan silang dini akurat.',
+  },
+  PLT_08: {
+    targetId: 'PLT_11',
+    reason: 'Adaptasi usia 31+: mengandalkan penempatan posisi & pantulan bola cerdas.',
+  },
+  PLT_12: {
+    targetId: 'PLT_09',
+    reason: 'Adaptasi usia 31+: beralih dari jelajah fisik ke penghubung sirkulasi lini tengah.',
+  },
+  PLT_22: {
+    targetId: 'PLT_23',
+    reason: 'Adaptasi usia 31+: mengganti tekel agresif dengan pembacaan posisi bertahan disiplin.',
+  },
+  PLT_26: {
+    targetId: 'PLT_01',
+    reason: 'Adaptasi usia 31+: bertransisi dari pressing fisik menuju pengatur tempo permainan.',
+  },
+  PLT_36: {
+    targetId: 'PLT_01',
+    reason: 'Adaptasi usia 31+: menghemat stamina fisik menjadi kontrol ritme pengatur tempo.',
+  },
+  ENGINE_STAMINA: {
+    targetId: 'PLT_01',
+    reason: 'Adaptasi usia 31+: pengalaman menggantikan daya jelajah fisik dengan pengatur tempo.',
+  },
+  TR_PL_COM_ENGINE: {
+    targetId: 'PLT_01',
+    reason: 'Adaptasi usia 31+: bertransformasi dari mesin lari menjadi pengatur tempo taktis.',
+  },
+  TR_PL_RAR_METRONOME: {
+    targetId: 'PLT_34',
+    reason: 'Adaptasi usia 31+: kematangan lapangan berbuah jiwa kepemimpinan karismatik.',
+  },
+  TR_PL_COM_PRESS_HUNTER: {
+    targetId: 'PLT_24',
+    reason: 'Adaptasi usia 31+: beralih dari pemburu pressing menjadi jangkar pertahanan posisi.',
+  },
+  TR_PL_RAR_GEGENPRESS_ACE: {
+    targetId: 'PLT_24',
+    reason: 'Adaptasi usia 31+: pengalaman pressing dialihkan ke pengendalian ruang jangkar.',
+  },
+};
+
+export function enforcePlayerTraitCapAndExclusions<T extends { id: string }>(
+  traits: T[],
+  preferLatest = true
+): T[] {
+  const ordered = preferLatest ? [...traits].reverse() : [...traits];
+  const kept: T[] = [];
+  let gameplayCount = 0;
+  let mentalCount = 0;
+
+  for (const item of ordered) {
+    if (!item || !item.id) continue;
+    const hasConflict = kept.some((k) => arePlayerTraitsMutuallyExclusive(k.id, item.id));
+    if (hasConflict) continue;
+
+    const slot = classifyPlayerTraitSlot(item.id);
+    if (slot === 'MENTAL') {
+      if (mentalCount >= PLAYER_TRAIT_MAX_MENTAL) continue;
+      mentalCount += 1;
+    } else {
+      if (gameplayCount >= PLAYER_TRAIT_MAX_GAMEPLAY) continue;
+      gameplayCount += 1;
+    }
+    kept.push(item);
+    if (kept.length >= PLAYER_TRAIT_MAX_TOTAL) break;
+  }
+
+  return preferLatest ? kept.reverse() : kept;
+}
+
 /**
- * Memilih 1-2 trait katalog PLT_* unik sesuai profil pemain
+ * Memilih 1-3 trait katalog PLT_* unik sesuai profil pemain (maks. 2 Gameplay + 1 Mental, bebas konflik)
  */
 export function pickCatalogPlayerTraitIds(params: {
   id: string;
@@ -1311,7 +1530,10 @@ export function pickCatalogPlayerTraitIds(params: {
   const primaryId = pickCatalogPlayerTraitId(params);
   const picked: string[] = [primaryId];
   const pushUnique = (tid: string) => {
-    if (MASTER_TRAIT_BY_ID[tid] && !picked.includes(tid)) {
+    if (
+      MASTER_TRAIT_BY_ID[tid] &&
+      !picked.some((existingId) => arePlayerTraitsMutuallyExclusive(existingId, tid))
+    ) {
       picked.push(tid);
     }
   };
@@ -1354,7 +1576,10 @@ export function pickCatalogPlayerTraitIds(params: {
     pushUnique(bonusPool[h % bonusPool.length]);
   }
 
-  return picked;
+  return enforcePlayerTraitCapAndExclusions(
+    picked.map((id) => ({ id })),
+    false
+  ).map((x) => x.id);
 }
 
 /**
@@ -1604,20 +1829,20 @@ export function aggregateCatalogEffectsForIds(
     if (m.salaryDemandMultiplier) totals.salaryDemandMultiplier *= m.salaryDemandMultiplier;
   }
 
-  // Batasi akumulasi agar tetap realistis dan seimbang di mesin pertandingan
-  totals.xgAttackDelta = Math.max(-0.25, Math.min(0.35, totals.xgAttackDelta));
-  totals.xgDefenseDelta = Math.max(-0.32, Math.min(0.22, totals.xgDefenseDelta));
-  totals.passAccuracyDelta = Math.max(-8, Math.min(12, totals.passAccuracyDelta));
-  totals.dribbleSuccessDelta = Math.max(-8, Math.min(12, totals.dribbleSuccessDelta));
-  totals.tackleWinDelta = Math.max(-8, Math.min(12, totals.tackleWinDelta));
-  totals.setPieceBonus = Math.max(-10, Math.min(25, totals.setPieceBonus));
-  totals.staminaDrainMultiplier = Math.max(0.75, Math.min(1.30, totals.staminaDrainMultiplier));
-  totals.injuryRiskMultiplier = Math.max(0.65, Math.min(1.45, totals.injuryRiskMultiplier));
-  totals.cardRiskMultiplier = Math.max(0.65, Math.min(1.50, totals.cardRiskMultiplier));
-  totals.youthGrowthMultiplier = Math.max(0.80, Math.min(1.50, totals.youthGrowthMultiplier));
-  totals.salaryDemandMultiplier = Math.max(0.82, Math.min(1.25, totals.salaryDemandMultiplier));
-  totals.commercialIncomeWeekly = Math.max(-0.4, Math.min(1.2, totals.commercialIncomeWeekly));
-  totals.homeCrowdAdvantageBonus = Math.max(-0.08, Math.min(0.12, totals.homeCrowdAdvantageBonus));
+  // Batasi akumulasi agar tetap berupa mikro-modifier situasional (+2% s/d +4.5%)
+  totals.xgAttackDelta = Math.max(-0.04, Math.min(0.045, totals.xgAttackDelta * 0.22));
+  totals.xgDefenseDelta = Math.max(-0.045, Math.min(0.04, totals.xgDefenseDelta * 0.22));
+  totals.passAccuracyDelta = Math.max(-4, Math.min(4.5, totals.passAccuracyDelta * 0.35));
+  totals.dribbleSuccessDelta = Math.max(-4, Math.min(4.5, totals.dribbleSuccessDelta * 0.35));
+  totals.tackleWinDelta = Math.max(-4, Math.min(4.5, totals.tackleWinDelta * 0.35));
+  totals.setPieceBonus = Math.max(-3, Math.min(4.5, totals.setPieceBonus * 0.22));
+  totals.staminaDrainMultiplier = Math.max(0.85, Math.min(1.18, totals.staminaDrainMultiplier));
+  totals.injuryRiskMultiplier = Math.max(0.75, Math.min(1.30, totals.injuryRiskMultiplier));
+  totals.cardRiskMultiplier = Math.max(0.75, Math.min(1.35, totals.cardRiskMultiplier));
+  totals.youthGrowthMultiplier = Math.max(0.85, Math.min(1.35, totals.youthGrowthMultiplier));
+  totals.salaryDemandMultiplier = Math.max(0.85, Math.min(1.22, totals.salaryDemandMultiplier));
+  totals.commercialIncomeWeekly = Math.max(-0.35, Math.min(0.95, totals.commercialIncomeWeekly));
+  totals.homeCrowdAdvantageBonus = Math.max(-0.03, Math.min(0.045, totals.homeCrowdAdvantageBonus * 0.45));
 
   return totals;
 }

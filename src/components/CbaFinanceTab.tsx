@@ -45,7 +45,12 @@ import {
   type CalendarWeekDescriptor,
 } from '../engine/footballCalendarEngine';
 import { TraitBadgeList } from './TraitBadgeList';
-import { calculateAdjustedPlayerValuation } from '../engine/balancingAndAntiExploitEngine';
+import {
+  calculateAdjustedPlayerValuation,
+  evaluateClubLiveFfpStatus,
+  evaluateFinancialSoftLockStatus,
+} from '../engine/balancingAndAntiExploitEngine';
+import { partitionReserveAndYouthRoster } from '../engine/squadAndStatsCoreEngine';
 import type {
   DynastyPlayerEntity,
   TacticalPosition,
@@ -138,7 +143,7 @@ const CAP_TIER_META: Record<
   FIRST_APRON: {
     label: 'Zona Pajak €112M',
     badgeClass: 'border-orange-500/50 bg-orange-500/20 text-orange-300',
-    desc: 'Melewati €112M. Pajak naik ke 2,0x, Slot Pengecualian Gaji dibatasi €4,5M, dan tukar pemain dibatasi 110%.',
+    desc: 'Melewati €112M. Pajak naik ke 2,5x, Slot Pengecualian Gaji dibatasi €4,5M, dan tukar pemain dibatasi 110%.',
   },
   SECOND_APRON: {
     label: 'Zona Pajak €125M',
@@ -875,6 +880,17 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 Batas Zona Pajak (€112M) aktif musim ini karena pemakaian penuh Slot Pengecualian Gaji (&gt; €4,50M).
               </p>
             )}
+            {(() => {
+              const softLock = evaluateFinancialSoftLockStatus(
+                cbaState.finances.treasuryCash
+              );
+              if (!softLock.isTransferEmbargoActive) return null;
+              return (
+                <div className="mt-2 rounded-xl border border-rose-500/50 bg-rose-950/50 px-3 py-2 text-[11px] font-semibold text-rose-200">
+                  {softLock.embargoReason}
+                </div>
+              );
+            })()}
           </div>
 
           <div>
@@ -928,16 +944,22 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 Meteran Batas Gaji Liga
               </h3>
               <span className="font-semibold text-slate-300">
-                Total Beban Gaji:{' '}
+                Total Beban Gaji (Khusus MAIN):{' '}
                 <strong className="text-white">
                   {formatEuroM(capReport.totalCapPayroll)}
                 </strong>{' '}
                 <span className="text-slate-400">
-                  (Skuad Utama {capReport.activeRosterCount}/
-                  {CBA_CONSTANTS.ROSTER_MAX} • Cadangan U-21{' '}
-                  {capReport.twoWayCount}/{CBA_CONSTANTS.TWO_WAY_MAX})
+                  {(() => {
+                    const { reserve, youth } = partitionReserveAndYouthRoster(
+                      gamerClub.reserveAcademyRoster ?? []
+                    );
+                    return `(MAIN ${capReport.activeRosterCount}/${CBA_CONSTANTS.ROSTER_MAX} · Reserve ${reserve.length}/20 · Youth ${youth.length}/18 Cap-Exempt)`;
+                  })()}
                 </span>
               </span>
+              <p className="mt-0.5 text-[10px] font-semibold text-emerald-300/90">
+                Aturan CBA: Hanya pemain berstatus MAIN yang dihitung ke Batas Gaji &amp; Pajak Kemewahan; gaji RESERVE &amp; YOUTH bebas cap (Cap-Exempt) dan dibayar lewat kas operasional mingguan.
+              </p>
             </div>
             <span className="text-[11px] text-slate-400">
               Batas Tukar Pemain:{' '}
@@ -1309,6 +1331,188 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
               </div>
             </div>
 
+            {(() => {
+              const { reserve, youth } = partitionReserveAndYouthRoster(
+                gamerClub.reserveAcademyRoster ?? []
+              );
+              const reserveAnnualWages = round2(
+                reserve.reduce(
+                  (sum, p) => sum + Number(p.contract?.annualSalary ?? 0.35),
+                  0
+                )
+              );
+              const youthAnnualWages = round2(
+                youth.reduce(
+                  (sum, p) => sum + Number(p.contract?.annualSalary ?? 0.35),
+                  0
+                )
+              );
+              const exemptTotal = round2(reserveAnnualWages + youthAnnualWages);
+              return (
+                <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-950/70 px-3 py-2 text-[11px]">
+                  <span className="text-slate-300">
+                    Beban Gaji Operasional Non-Cap:{' '}
+                    <strong className="text-sky-300">
+                      Reserve ({reserve.length}/20): {formatEuroM(reserveAnnualWages)}/thn
+                    </strong>{' '}
+                    ·{' '}
+                    <strong className="text-emerald-300">
+                      Youth ({youth.length}/18): {formatEuroM(youthAnnualWages)}/thn
+                    </strong>
+                  </span>
+                  <span className="font-mono font-bold text-slate-200">
+                    Total Cap-Exempt: {formatEuroM(exemptTotal)}/thn
+                  </span>
+                </div>
+              );
+            })()}
+
+            {/* Kartu Pemantau FIFA Financial Fair Play (FFP) */}
+            {(() => {
+              const ffpClubEntity = {
+                id: gamerClub.id,
+                name: gamerClub.name,
+                marketTier: gamerClub.marketTier ?? 'MID_TABLE',
+                coach: gamerClub.coachId
+                  ? { id: gamerClub.coachId, name: '', tacticalRating: 70, preferredFormation: '4-3-3', preferredPhilosophy: 'Balanced', annualSalary: 2.5 }
+                  : undefined,
+                roster: cbaState.roster.map((p) => ({
+                  id: p.id,
+                  name: p.name,
+                  age: p.age,
+                  shirtNumber: 0,
+                  primaryPosition: p.position as TacticalPosition,
+                  secondaryPositions: [],
+                  attributes: { pace: p.overall, shooting: p.overall, passing: p.overall, dribbling: p.overall, defending: p.overall, physical: p.overall, vision: p.overall, heading: p.overall, goalkeeping: p.position === 'GK' ? p.overall : 20 },
+                  overall: p.overall,
+                  potential: p.potential,
+                  stamina: p.stamina,
+                  injuryMatchesRemaining: 0,
+                  yellowCardsAccumulated: 0,
+                  suspendedMatchesRemaining: 0,
+                  seasonStats: { appearances: 0, goals: 0, assists: 0, cleanSheets: 0, averageRating: 6.5 },
+                  contract: p.contract,
+                })),
+                reserveAcademyRoster: gamerClub.reserveAcademyRoster ?? [],
+                finances: cbaState.finances,
+              };
+              const liveFfp = evaluateClubLiveFfpStatus({
+                club: ffpClubEntity as unknown as import('../types/dynasty').ClubEntity,
+                currentMatchweek: Math.max(1, Math.min(38, currentWeek)),
+                currentLeagueRank: 10,
+              });
+              const scrColor =
+                liveFfp.status === 'COMPLIANT' && !liveFfp.isScrWarning
+                  ? 'text-emerald-300'
+                  : liveFfp.isScrWarning
+                    ? 'text-amber-300'
+                    : 'text-rose-300';
+              const scrBar =
+                liveFfp.status === 'COMPLIANT' && !liveFfp.isScrWarning
+                  ? 'bg-emerald-500'
+                  : liveFfp.isScrWarning
+                    ? 'bg-amber-400'
+                    : 'bg-rose-500';
+              const ffpBadge =
+                liveFfp.status === 'COMPLIANT' && !liveFfp.isScrWarning
+                  ? 'border-emerald-500/40 bg-emerald-950/50 text-emerald-200'
+                  : liveFfp.isScrWarning
+                    ? 'border-amber-500/40 bg-amber-950/50 text-amber-200'
+                    : 'border-rose-500/50 bg-rose-950/55 text-rose-200';
+              const ffpLabel =
+                liveFfp.status === 'COMPLIANT' && !liveFfp.isScrWarning
+                  ? 'PATUH FFP (+2 Popularitas)'
+                  : liveFfp.isScrWarning
+                    ? 'WASPADA SCR (75%–85%)'
+                    : liveFfp.status === 'MINOR_BREACH'
+                      ? 'RISIKO RINGAN (Denda + Sell-to-Buy)'
+                      : 'RISIKO BERAT (Embargo + -5 Draft)';
+              return (
+                <div className="mt-3 rounded-2xl border border-sky-500/30 bg-slate-950/85 p-3.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <h4 className="text-xs font-extrabold uppercase tracking-wider text-sky-300">
+                        ⚖️ Kepatuhan FIFA Financial Fair Play (FFP)
+                      </h4>
+                      <p className="mt-0.5 text-[10px] text-slate-400">
+                        Berjalan berdampingan dengan CBA Salary Cap. Batas sehat SCR ≤ 75%, defisit 3 musim ≥ -15% pendapatan, &amp; kas akhir wajib ≥ €0.
+                      </p>
+                    </div>
+                    <span className={`rounded-lg border px-2 py-1 text-[10px] font-extrabold ${ffpBadge}`}>
+                      {ffpLabel}
+                    </span>
+                  </div>
+
+                  <div className="mt-3 grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5">
+                      <div className="flex items-center justify-between text-[10px] text-slate-400">
+                        <span>Squad Cost Ratio (SCR)</span>
+                        <span className={`font-mono text-xs font-extrabold ${scrColor}`}>
+                          {liveFfp.squadCostRatioPct.toFixed(1)}%
+                        </span>
+                      </div>
+                      <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-800">
+                        <div
+                          className={`h-full transition-all ${scrBar}`}
+                          style={{
+                            width: `${Math.min(100, Math.max(4, liveFfp.squadCostRatioPct))}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="mt-1 text-[10px] text-slate-400">
+                        Gaji Total {formatEuroM(liveFfp.totalSquadAndCoachPayroll)} + Belanja Bersih{' '}
+                        {formatEuroM(liveFfp.netTransferSpendMillions)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5">
+                      <div className="text-[10px] text-slate-400">
+                        Neraca Bergulir 3 Musim
+                      </div>
+                      <div
+                        className={`mt-1 font-mono text-sm font-extrabold ${
+                          liveFfp.isRollingDeficitBreached
+                            ? 'text-rose-300'
+                            : 'text-emerald-300'
+                        }`}
+                      >
+                        {liveFfp.rolling3SeasonBalanceMillions >= 0 ? '+' : ''}
+                        {formatEuroM(liveFfp.rolling3SeasonBalanceMillions)}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-400">
+                        Batas defisit: {formatEuroM(liveFfp.rolling3SeasonDeficitLimitMillions)}
+                      </div>
+                    </div>
+
+                    <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-2.5">
+                      <div className="text-[10px] text-slate-400">
+                        No Overdue Payables &amp; Sanksi
+                      </div>
+                      <div
+                        className={`mt-1 text-xs font-extrabold ${
+                          liveFfp.hasOverduePayables ? 'text-rose-300' : 'text-emerald-300'
+                        }`}
+                      >
+                        {liveFfp.hasOverduePayables
+                          ? 'Kas Negatif (Waspada Denda)'
+                          : 'Kas Aman (Lunas)'}
+                      </div>
+                      <div className="mt-0.5 text-[10px] text-slate-300">
+                        Sanksi aktif:{' '}
+                        <strong>
+                          {liveFfp.activeFfpSanction === 'TRANSFER_EMBARGO'
+                            ? 'Embargo 1 Musim'
+                            : liveFfp.activeFfpSanction === 'SELL_TO_BUY'
+                              ? 'Sell-to-Buy'
+                              : 'Tidak Ada'}
+                        </strong>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              );
+            })()}
+
             <div className="mt-4 space-y-2">
               <div className="text-xs font-bold text-slate-300">
                 Riwayat Mutasi Keuangan Terbaru ({ledgerEntries.length} Entri)
@@ -1365,7 +1569,7 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                   {cbaState.seasonYear})
                 </h3>
                 <p className="mt-0.5 text-[11px] text-slate-400">
-                  Urutan pemilihan ditentukan lewat undian 6 klub terbawah &amp; aturan Batas Zona Pajak (€125M). Kontrak pemain muda tetap €0,65M–€4,50M (3+1 tahun Opsi Klub).
+                  Urutan pemilihan mengikuti klasemen akhir musim (reverse-standings) &amp; penalti Zona Pajak (€125M). Pemain terpilih otomatis masuk Tim Cadangan (RESERVE) dengan kontrak rookie 2 tahun (Cap-Exempt).
                 </p>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1549,12 +1753,12 @@ export const CbaFinanceTab: React.FC<CbaFinanceTabProps> = ({
                 const pickRank = Number(prospect.id.split('_').pop()) || 0;
                 const isDrafted = cbaState.draftedIds.includes(prospect.id);
                 const noPickLeft = cbaState.finances.draftPicks.length === 0;
-                const isFull =
-                  capReport.activeRosterCount >= CBA_CONSTANTS.ROSTER_MAX;
+                const isReserveFull =
+                  (gamerClub.reserveAcademyRoster ?? []).length >= 25;
                 const canDraftNow =
                   !isDrafted &&
                   !noPickLeft &&
-                  !isFull &&
+                  !isReserveFull &&
                   (resolvedDraftOrder.length === 0 || isUserDraftTurn);
                 const canTwoWaySign =
                   Boolean(onSignProspectTwoWay) &&

@@ -8,6 +8,9 @@ import type {
 } from '../engine/cbaCapAndDraftEngine';
 import type { ClubAtmosphereState } from '../engine/narrativeAdapter';
 import type { DynamicTrait } from '../engine/dynamicTraitsAndSalaryEngine';
+import type { SquadTier } from '../engine/contractRolloverEngine';
+
+export type { SquadTier };
 
 export type TacticalPosition =
   | 'GK'
@@ -93,6 +96,8 @@ export interface DynastyPlayerEntity {
   };
 
   // Struktur Kontrak NBA-Style CBA
+  clubId?: string | null;
+  squadTier?: SquadTier;
   contract: PlayerContract;
   marketValue?: number; // € Juta
   traits?: DynamicTrait[];

@@ -9,6 +9,7 @@ import { computeFatigueInjuryRiskFactor } from './fitnessSystem';
 
 export type InjurySeverityTier =
   | 'MINOR_KNOCK'
+  | 'CONCUSSION_HEAD_INJURY'
   | 'MUSCLE_STRAIN'
   | 'LIGAMENT_SPRAIN'
   | 'SEVERE_TEAR';
@@ -20,6 +21,7 @@ export interface ActivePlayerInjuryRecord {
   severity: InjurySeverityTier;
   matchesRemaining: number;
   occurredInMinute?: number;
+  isConcussion?: boolean;
 }
 
 export type SuspensionReason =
@@ -80,6 +82,9 @@ export interface InMatchDisciplineAndMedicalState {
   userSubsUsedCount: number;
   userSubWindowsUsed: number;
   lastSubMinute: number | null;
+  concussionSubAllowed: boolean;
+  concussionSubUsed: boolean;
+  concussionInjuryPlayerIds: string[];
   managerYellowCardsInMatch: number;
   managerSentOffInMatch: boolean;
   newInjuriesInMatch: ActivePlayerInjuryRecord[];
@@ -120,6 +125,9 @@ export function createInitialInMatchDisciplineState(): InMatchDisciplineAndMedic
     userSubsUsedCount: 0,
     userSubWindowsUsed: 0,
     lastSubMinute: null,
+    concussionSubAllowed: false,
+    concussionSubUsed: false,
+    concussionInjuryPlayerIds: [],
     managerYellowCardsInMatch: 0,
     managerSentOffInMatch: false,
     newInjuriesInMatch: [],
@@ -231,6 +239,11 @@ export function evaluateInMatchInjuryIncident(params: {
     injuryLabel = 'Ketegangan Otot Hamstring';
     matchesRemaining = 2 + (minute % 2); // 2 - 3 laga
     forceImmediateSub = true;
+  } else if (isHardTackleContext && severityRoll >= 22) {
+    severity = 'CONCUSSION_HEAD_INJURY';
+    injuryLabel = 'Gegar Otak Ringan (Protokol Medis Wajib)';
+    matchesRemaining = 1;
+    forceImmediateSub = true;
   } else {
     severity = 'MINOR_KNOCK';
     injuryLabel = 'Benturan Ringan';
@@ -238,7 +251,10 @@ export function evaluateInMatchInjuryIncident(params: {
     forceImmediateSub = player.stamina < 58;
   }
 
-  const tickerText = forceImmediateSub
+  const isConcussion = severity === 'CONCUSSION_HEAD_INJURY';
+  const tickerText = isConcussion
+    ? `${minute}' PROTOKOL GEGAR OTAK! ${player.name} mengalami benturan kepala keras dan wajib ditarik keluar (slot pergantian tambahan +1 aktif).`
+    : forceImmediateSub
     ? `${minute}' INJURY BLOW! ${player.name} pulls up sharply and signals to the bench—he cannot continue and must be substituted!`
     : `${minute}' KNOCK SUFFERED! ${player.name} receives treatment on the turf after a heavy collision and gingerly jogs back on.`;
 
@@ -251,6 +267,7 @@ export function evaluateInMatchInjuryIncident(params: {
       severity,
       matchesRemaining,
       occurredInMinute: minute,
+      isConcussion,
     },
     forceImmediateSub,
     tickerText: sanitizeAndVerifyDisplayText(tickerText),
@@ -347,7 +364,11 @@ export function evaluateMatchCardIncident(params: {
 
   const projectedSeasonYellows =
     (player.yellowCardsSeason ?? player.yellowCardsAccumulated ?? 0) + 1;
-  const triggersAccumulationBan = projectedSeasonYellows % 5 === 0;
+  const triggersAccumulationBan =
+    projectedSeasonYellows === 5 ||
+    projectedSeasonYellows === 10 ||
+    (projectedSeasonYellows > 10 && projectedSeasonYellows % 5 === 0);
+  const accumulationBanMatches = projectedSeasonYellows >= 10 ? 2 : 1;
   let suspensionRecord: ActivePlayerSuspensionRecord | undefined;
 
   if (triggersAccumulationBan) {
@@ -355,8 +376,8 @@ export function evaluateMatchCardIncident(params: {
       playerId: player.id,
       playerName: player.name,
       reason: 'YELLOW_ACCUMULATION',
-      reasonLabel: `Akumulasi ${projectedSeasonYellows} Kartu Kuning (Absen 1 laga)`,
-      matchesRemaining: 1,
+      reasonLabel: `Akumulasi ${projectedSeasonYellows} Kartu Kuning (Absen ${accumulationBanMatches} laga)`,
+      matchesRemaining: accumulationBanMatches,
     };
     if (isUserTeam) {
       nextState.newSuspensionsInMatch.push(suspensionRecord);
@@ -364,7 +385,7 @@ export function evaluateMatchCardIncident(params: {
   }
 
   const tickerText = triggersAccumulationBan
-    ? `${minute}' YELLOW CARD! ${player.name} goes into the book—and that milestone caution triggers an automatic one-match suspension!`
+    ? `${minute}' YELLOW CARD! ${player.name} goes into the book—milestone ${projectedSeasonYellows} kartu kuning memicu skorsing otomatis ${accumulationBanMatches} laga!`
     : `${minute}' YELLOW CARD! ${player.name} is cautioned by the referee and must tread carefully for the remainder of the match.`;
 
   return {
@@ -400,10 +421,10 @@ export function evaluateVarReviewIncident(params: {
       return {
         outcome: 'GOAL_DISALLOWED_OFFSIDE',
         checkTickerText: sanitizeAndVerifyDisplayText(
-          `${minute}' VAR CHECK IN PROGRESS... Hold the celebrations! Video officials are drawing offside lines on ${scorerOrPlayerName}'s run!`
+          `${minute}' VAR & SAOT CHECK... Semi-Automated Offside Technology sedang memetakan garis posisi ${scorerOrPlayerName}!`
         ),
         verdictTickerText: sanitizeAndVerifyDisplayText(
-          `${minute}' VAR DECISION: NO GOAL! ${scorerOrPlayerName} was marginally offside in the build-up—the score stays ${currentScoreText}!`
+          `${minute}' KEPUTUSAN VAR/SAOT: GOL DIANULIR! ${scorerOrPlayerName} terdeteksi offside tipis oleh sensor SAOT—skor tetap ${currentScoreText}!`
         ),
         goalCancelled: true,
         penaltyAwarded: false,
@@ -450,10 +471,10 @@ export function evaluateVarReviewIncident(params: {
     return {
       outcome: 'GOAL_CONFIRMED_ONSIDE',
       checkTickerText: sanitizeAndVerifyDisplayText(
-        `${minute}' VAR CHECK! Tight offside call being reviewed by Stockley video officials...`
+        `${minute}' VAR & SAOT CHECK... Memvalidasi posisi onside ${scorerOrPlayerName} melalui Semi-Automated Offside Technology...`
       ),
       verdictTickerText: sanitizeAndVerifyDisplayText(
-        `${minute}' VAR DECISION: GOAL STANDS! Played onside by the defender's trailing boot—${attackingTeamName}'s goal is confirmed!`
+        `${minute}' KEPUTUSAN VAR/SAOT: GOL SAH! Sensor SAOT mengonfirmasi posisi onside—gol ${attackingTeamName} resmi disahkan!`
       ),
       goalCancelled: false,
       penaltyAwarded: false,
@@ -659,11 +680,13 @@ export function evaluateTacticalSubstitutionEffect(params: {
   playerIn: DynastyPlayerEntity;
   isHalfTimeBreak: boolean;
   isPlayerOutInjuredOrBooked: boolean;
+  isConcussionSub?: boolean;
   currentGoalDiff: number;
   state: InMatchDisciplineAndMedicalState;
 }): {
   allowed: boolean;
   blockReason?: string;
+  usedConcussionSlot?: boolean;
   nextState: InMatchDisciplineAndMedicalState;
   tickerText?: string;
   silentMomentumDelta: number;
@@ -675,9 +698,35 @@ export function evaluateTacticalSubstitutionEffect(params: {
     playerIn,
     isHalfTimeBreak,
     isPlayerOutInjuredOrBooked,
+    isConcussionSub = false,
     currentGoalDiff,
     state,
   } = params;
+
+  const canUseConcussionSlot =
+    isConcussionSub &&
+    state.concussionSubAllowed &&
+    !state.concussionSubUsed;
+
+  if (canUseConcussionSlot) {
+    const nextState: InMatchDisciplineAndMedicalState = {
+      ...state,
+      concussionSubUsed: true,
+      concussionInjuryPlayerIds: state.concussionInjuryPlayerIds.includes(playerOut.id)
+        ? state.concussionInjuryPlayerIds
+        : [...state.concussionInjuryPlayerIds, playerOut.id],
+    };
+    return {
+      allowed: true,
+      usedConcussionSlot: true,
+      nextState,
+      tickerText: sanitizeAndVerifyDisplayText(
+        `${minute}' PERGANTIAN GEGAR OTAK (+1): ${playerIn.name} menggantikan ${playerOut.name} melalui slot medis tambahan FIFA (tidak memakan kuota 5 pergantian atau 3 jendela).`
+      ),
+      silentMomentumDelta: 2,
+      silentPlayerOutMoraleDelta: 0,
+    };
+  }
 
   if (state.userSubsUsedCount >= 5) {
     return {
@@ -728,6 +777,7 @@ export function evaluateTacticalSubstitutionEffect(params: {
 
   return {
     allowed: true,
+    usedConcussionSlot: false,
     nextState,
     tickerText: sanitizeAndVerifyDisplayText(tickerText),
     silentMomentumDelta: prematureHook ? -1 : freshLegsMomentum,
@@ -762,11 +812,19 @@ export function advancePostMatchDisciplineAndMedical(params: {
     let nextSuspension = Math.max(0, prevSuspension - 1);
     let nextInjuryLabel = nextInjury > 0 ? p.injuryLabel : undefined;
 
-    // 2. Tambahkan cedera baru dari laga ini
+    // 2. Tambahkan cedera baru dari laga ini (protokol gegar otak wajib absen >= 1 laga)
     const freshInjury = newInjuryMap.get(p.id);
     if (freshInjury) {
-      nextInjury = freshInjury.matchesRemaining;
+      nextInjury = Math.max(
+        freshInjury.matchesRemaining,
+        freshInjury.isConcussion || freshInjury.severity === 'CONCUSSION_HEAD_INJURY'
+          ? 1
+          : 0
+      );
       nextInjuryLabel = freshInjury.injuryLabel;
+    } else if (matchDisciplineState.concussionInjuryPlayerIds.includes(p.id)) {
+      nextInjury = Math.max(nextInjury, 1);
+      nextInjuryLabel = nextInjuryLabel ?? 'Protokol Pemulihan Gegar Otak';
     }
 
     // 3. Perbarui catatan kartu musim & sanksi baru dari laga ini

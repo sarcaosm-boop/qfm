@@ -11,12 +11,56 @@ import {
 } from '../types/dynasty';
 import { getMasterTraitById } from '../data/masterTraits100Catalog';
 
-export const UNIFIED_SQUAD_CAP = {
-  FIRST_TEAM_MAX: 25,
-  FIRST_TEAM_MIN: 18,
-  RESERVE_TEAM_MAX: 25,
-  RESERVE_TEAM_MIN: 15,
+export const SQUAD_QUOTA_RULES = {
+  MAIN: {
+    min: 18,
+    idealMin: 22,
+    idealMax: 25,
+    max: 25,
+    minGk: 2,
+    aiRepairMin: 20,
+  },
+  RESERVE: {
+    min: 10,
+    idealMin: 14,
+    idealMax: 18,
+    max: 20,
+  },
+  YOUTH: {
+    min: 8,
+    idealMin: 12,
+    idealMax: 16,
+    max: 18,
+  },
 } as const;
+
+export const UNIFIED_SQUAD_CAP = {
+  FIRST_TEAM_MAX: SQUAD_QUOTA_RULES.MAIN.max,
+  FIRST_TEAM_MIN: SQUAD_QUOTA_RULES.MAIN.min,
+  RESERVE_TEAM_MAX: SQUAD_QUOTA_RULES.RESERVE.max,
+  RESERVE_TEAM_MIN: SQUAD_QUOTA_RULES.RESERVE.min,
+  YOUTH_TEAM_MAX: SQUAD_QUOTA_RULES.YOUTH.max,
+  YOUTH_TEAM_MIN: SQUAD_QUOTA_RULES.YOUTH.min,
+} as const;
+
+export function partitionReserveAndYouthRoster(
+  list: DynastyPlayerEntity[]
+): {
+  reserve: DynastyPlayerEntity[];
+  youth: DynastyPlayerEntity[];
+} {
+  const reserve: DynastyPlayerEntity[] = [];
+  const youth: DynastyPlayerEntity[] = [];
+  for (const p of list) {
+    const tier = p.squadTier ?? p.contract?.tier;
+    if (tier === 'YOUTH' || p.contract?.isTwoWay) {
+      youth.push(p);
+    } else {
+      reserve.push(p);
+    }
+  }
+  return { reserve, youth };
+}
 
 export interface PlayerMatchTechnicalStats {
   playerId: string;
@@ -284,39 +328,70 @@ export function normalizeUnifiedFirstAndReserveSquads(
   const rawMain = [...(club.roster ?? [])];
   const rawReserve = [...(club.reserveAcademyRoster ?? [])];
 
-  // Pindahkan pemain yang sebelumnya bertanda isTwoWay / akademi dari skuad utama ke reserve
   const cleanMain: DynastyPlayerEntity[] = [];
   const overflowToReserve: DynastyPlayerEntity[] = [];
 
   for (const p of rawMain) {
-    if (p.contract?.isTwoWay && cleanMain.length >= UNIFIED_SQUAD_CAP.FIRST_TEAM_MIN) {
+    const isYouthTagged =
+      p.squadTier === 'YOUTH' ||
+      p.contract?.tier === 'YOUTH' ||
+      Boolean(p.contract?.isTwoWay);
+    if (isYouthTagged && cleanMain.length >= SQUAD_QUOTA_RULES.MAIN.min) {
       overflowToReserve.push({
         ...p,
-        contract: { ...p.contract, isTwoWay: false },
+        clubId: club.id,
+        squadTier: 'YOUTH',
+        contract: { ...p.contract, tier: 'YOUTH', isTwoWay: true },
       });
     } else {
       cleanMain.push({
         ...p,
-        contract: { ...p.contract, isTwoWay: false },
+        clubId: club.id,
+        squadTier: 'MAIN',
+        contract: { ...p.contract, tier: 'MAIN', isTwoWay: false },
       });
     }
   }
 
-  const mergedReserve = [...rawReserve, ...overflowToReserve].map((p) => ({
-    ...p,
-    contract: { ...p.contract, isTwoWay: false },
-  }));
+  const normalizedExtras: DynastyPlayerEntity[] = [
+    ...rawReserve,
+    ...overflowToReserve,
+  ].map((p) => {
+    const isYouth =
+      p.squadTier === 'YOUTH' ||
+      p.contract?.tier === 'YOUTH' ||
+      Boolean(p.contract?.isTwoWay);
+    return {
+      ...p,
+      clubId: club.id,
+      squadTier: isYouth ? ('YOUTH' as const) : ('RESERVE' as const),
+      contract: {
+        ...p.contract,
+        tier: isYouth ? ('YOUTH' as const) : ('RESERVE' as const),
+        isTwoWay: isYouth,
+      },
+    };
+  });
 
-  // Pastikan Skuad Utama maksimal 25 dan Tim Cadangan maksimal 25
-  if (cleanMain.length > UNIFIED_SQUAD_CAP.FIRST_TEAM_MAX) {
-    const excess = cleanMain.splice(UNIFIED_SQUAD_CAP.FIRST_TEAM_MAX);
-    mergedReserve.unshift(...excess);
+  if (cleanMain.length > SQUAD_QUOTA_RULES.MAIN.max) {
+    const excess = cleanMain.splice(SQUAD_QUOTA_RULES.MAIN.max).map((p) => ({
+      ...p,
+      clubId: club.id,
+      squadTier: 'RESERVE' as const,
+      contract: { ...p.contract, tier: 'RESERVE' as const, isTwoWay: false },
+    }));
+    normalizedExtras.unshift(...excess);
   }
+
+  const { reserve, youth } = partitionReserveAndYouthRoster(normalizedExtras);
 
   return {
     ...club,
-    roster: cleanMain.slice(0, UNIFIED_SQUAD_CAP.FIRST_TEAM_MAX),
-    reserveAcademyRoster: mergedReserve.slice(0, UNIFIED_SQUAD_CAP.RESERVE_TEAM_MAX),
+    roster: cleanMain.slice(0, SQUAD_QUOTA_RULES.MAIN.max),
+    reserveAcademyRoster: [
+      ...reserve.slice(0, SQUAD_QUOTA_RULES.RESERVE.max),
+      ...youth.slice(0, SQUAD_QUOTA_RULES.YOUTH.max),
+    ],
   };
 }
 
@@ -382,7 +457,7 @@ export function computePlayerRetirementProbability(params: {
   const { player, totalSeasonLeagueMatches = 38 } = params;
   const age = player.age;
 
-  if (age < 31) {
+  if (age < 32) {
     return {
       retirementProbability: 0,
       shouldRetire: false,
@@ -395,24 +470,25 @@ export function computePlayerRetirementProbability(params: {
     (player.reserveStats?.appearances ?? 0);
   const playtimeRatio = Math.min(1, totalApps / totalSeasonLeagueMatches);
 
-  // Dasar probabilitas berdasarkan usia
-  let baseProb = 0.03;
-  if (age === 32) baseProb = 0.08;
+  // Pensiun alami terkonsentrasi pada rentang usia 33-38 tahun
+  let baseProb = 0.04;
+  if (age === 32) baseProb = 0.04;
   else if (age === 33) baseProb = 0.16;
-  else if (age === 34) baseProb = 0.28;
-  else if (age === 35) baseProb = 0.44;
-  else if (age === 36) baseProb = 0.62;
-  else if (age >= 37) baseProb = 0.80;
+  else if (age === 34) baseProb = 0.30;
+  else if (age === 35) baseProb = 0.48;
+  else if (age === 36) baseProb = 0.66;
+  else if (age === 37) baseProb = 0.84;
+  else if (age >= 38) baseProb = 0.96;
 
   // Pengali minim menit bermain: semakin jarang dimainkan, semakin cepat gantung sepatu
   let inactivityBonus = 0;
-  if (playtimeRatio < 0.15) inactivityBonus = 0.34; // Kurang dari 6 laga semusim
-  else if (playtimeRatio < 0.30) inactivityBonus = 0.22; // Kurang dari 12 laga semusim
-  else if (playtimeRatio < 0.50) inactivityBonus = 0.10;
-  else if (playtimeRatio >= 0.75) inactivityBonus = -0.12; // Masih jadi andalan utama
+  if (playtimeRatio < 0.15) inactivityBonus = 0.24;
+  else if (playtimeRatio < 0.30) inactivityBonus = 0.14;
+  else if (playtimeRatio < 0.50) inactivityBonus = 0.06;
+  else if (playtimeRatio >= 0.75) inactivityBonus = -0.10;
 
   const finalProb = round2(
-    Math.max(0.02, Math.min(0.96, baseProb + inactivityBonus))
+    Math.max(0.02, Math.min(0.98, baseProb + inactivityBonus))
   );
 
   // Evaluasi deterministik namun bervariasi per pemain

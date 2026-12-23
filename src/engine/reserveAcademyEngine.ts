@@ -284,12 +284,30 @@ export function promoteReservePlayerToFirstTeam(params: {
     RATIONALIZED_CAP_RULES.LEAGUE_MINIMUM_SALARY,
     target.contract.annualSalary
   );
+  const currentMainPayroll = club.roster
+    .filter((p) => !p.contract.isTwoWay)
+    .reduce((sum, p) => sum + p.contract.annualSalary, 0);
+  if (
+    currentMainPayroll + promotedSalary > RATIONALIZED_CAP_RULES.SECOND_APRON &&
+    promotedSalary > RATIONALIZED_CAP_RULES.LEAGUE_MINIMUM_SALARY
+  ) {
+    return {
+      ok: false,
+      message: `Ruang CBA Salary Cap tidak mencukupi (melewati batas Second Apron €${RATIONALIZED_CAP_RULES.SECOND_APRON.toFixed(1)}M). Lepas atau tukar pemain bergaji tinggi terlebih dahulu.`,
+      updatedClub: club,
+    };
+  }
+
   const promotedPlayer: DynastyPlayerEntity = {
     ...target,
+    clubId: club.id,
+    squadTier: 'MAIN',
     contract: {
       ...target.contract,
+      tier: 'MAIN',
       annualSalary: promotedSalary,
-      contractType: target.age <= 21 ? 'ROOKIE_SCALE' : 'VETERAN_MIN',
+      annualWage: promotedSalary,
+      contractType: target.age <= 21 ? 'ROOKIE_SCALE' : 'STANDARD',
       isTwoWay: false,
       hasTeamOption: target.age <= 21,
     },
@@ -339,21 +357,37 @@ export function sendFirstTeamPlayerToReserves(params: {
   }
 
   const reserves = club.reserveAcademyRoster ?? [];
-  if (reserves.length >= 25) {
+  const reserveOnlyCount = reserves.filter(
+    (p) =>
+      p.squadTier !== 'YOUTH' &&
+      p.contract.tier !== 'YOUTH' &&
+      !p.contract.isTwoWay
+  ).length;
+  if (reserveOnlyCount >= 20) {
     return {
       ok: false,
-      message: 'Tim Cadangan & Akademi sudah penuh (maksimal 25 pemain).',
+      message: 'Tim Reserve sudah penuh (maksimal 20 pemain Reserve).',
       updatedClub: club,
     };
   }
 
+  const demotedPlayer: DynastyPlayerEntity = {
+    ...target,
+    squadTier: 'RESERVE',
+    contract: {
+      ...target.contract,
+      tier: 'RESERVE',
+      isTwoWay: false,
+    },
+  };
+
   return {
     ok: true,
-    message: `${target.name} dikirim ke Tim Cadangan & Akademi untuk menambah menit bermain.`,
+    message: `${target.name} dikirim ke Tim Reserve untuk menambah menit bermain.`,
     updatedClub: {
       ...club,
       roster: club.roster.filter((p) => p.id !== playerId),
-      reserveAcademyRoster: [target, ...reserves],
+      reserveAcademyRoster: [demotedPlayer, ...reserves],
     },
   };
 }
