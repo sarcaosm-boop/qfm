@@ -47,7 +47,12 @@ import type {
   CashTransferTransactionRecord,
   IncomingCashOffer,
 } from '../engine/cashTransferMarketEngine';
-import type { MatchRefereeScrutinyReport } from '../engine/refereeScrutinyEngine';
+import type {
+  MatchRefereeProfile,
+  MatchRefereeScrutinyReport,
+} from '../engine/refereeScrutinyEngine';
+import type { CoachRotationMatchReport } from '../engine/coachRotationEngine';
+import type { CoachMarketEventRecord } from '../engine/coachMarketEngine';
 
 export type {
   TacticalPosition,
@@ -220,6 +225,11 @@ export interface GameState {
   activeCashOffers?: IncomingCashOffer[];
   listedForSalePlayerIds?: string[];
   recentRefereeScrutinyLog?: MatchRefereeScrutinyReport[];
+  refereePool25?: MatchRefereeProfile[];
+  refereeLastMatchweekById?: Record<string, number>;
+  lastCoachRotationReport?: CoachRotationMatchReport | null;
+  coachMarketHistory?: CoachMarketEventRecord[];
+  coachLastFiredWeekByClubId?: Record<string, number>;
 }
 
 export interface ConditionalEventHistoryItem {

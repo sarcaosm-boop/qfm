@@ -19,6 +19,7 @@ import {
   resolveClubIdentityProfile,
 } from '../engine/cbaCapAndDraftEngine';
 import { deriveInitialPresidentTraits } from '../engine/dynamicTraitsAndSalaryEngine';
+import { ensureFreeAgentCoachesSeeded } from './freeAgentCoaches25';
 
 import clubsPart1Raw from './clubsPart1.json';
 import clubsPart2Raw from './clubsPart2.json';
@@ -543,7 +544,7 @@ export function createInitialGameDatabase(): GameDatabase {
   return {
     clubs: clubsWithTraits,
     players: initializedLeague.players,
-    coaches,
+    coaches: ensureFreeAgentCoachesSeeded(coaches, clubsWithTraits),
     formations,
     strategies,
     quantumMatrix,

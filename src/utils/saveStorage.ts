@@ -33,6 +33,7 @@ import {
   offlineSaveStorage,
   sanitizeLegacySaveObject,
 } from './androidBridge';
+import { ensureFreeAgentCoachesSeeded } from '../data/freeAgentCoaches25';
 import {
   createInitialSeasonCalendar,
   findCalendarWeekForLeagueMatchday,
@@ -168,6 +169,10 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
       ? { ...enriched, traits: normalizeSavedTraitArray(enriched.traits) }
       : enriched;
   }
+  const seededCoaches = ensureFreeAgentCoachesSeeded(
+    normalizedCoaches,
+    parsed.clubs as Record<string, { coachId?: string }>
+  );
 
   const usedNumbersByClub: Record<string, Set<number>> = {};
   const normalizedPlayers: Record<string, Player> = {};
@@ -379,7 +384,7 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
 
   const cleanParsed = sanitizeLegacySaveObject({
     ...(parsed as GameState),
-    coaches: normalizedCoaches,
+    coaches: seededCoaches,
     clubs: normalizedClubs,
     players: normalizedPlayers,
   });
@@ -501,6 +506,29 @@ export function normalizeLoadedGameState(parsed: Partial<GameState>): GameState 
     recentRefereeScrutinyLog: Array.isArray(parsed.recentRefereeScrutinyLog)
       ? parsed.recentRefereeScrutinyLog.slice(0, 15)
       : [],
+    refereePool25: Array.isArray(parsed.refereePool25)
+      ? parsed.refereePool25.slice(0, 25)
+      : undefined,
+    refereeLastMatchweekById:
+      parsed.refereeLastMatchweekById &&
+      typeof parsed.refereeLastMatchweekById === 'object' &&
+      !Array.isArray(parsed.refereeLastMatchweekById)
+        ? { ...parsed.refereeLastMatchweekById }
+        : {},
+    lastCoachRotationReport:
+      parsed.lastCoachRotationReport &&
+      typeof parsed.lastCoachRotationReport === 'object'
+        ? parsed.lastCoachRotationReport
+        : null,
+    coachMarketHistory: Array.isArray(parsed.coachMarketHistory)
+      ? parsed.coachMarketHistory.slice(0, 40)
+      : [],
+    coachLastFiredWeekByClubId:
+      parsed.coachLastFiredWeekByClubId &&
+      typeof parsed.coachLastFiredWeekByClubId === 'object' &&
+      !Array.isArray(parsed.coachLastFiredWeekByClubId)
+        ? { ...parsed.coachLastFiredWeekByClubId }
+        : {},
     calendarState:
       parsed.calendarState ??
       (() => {
@@ -795,6 +823,11 @@ export function compactGameStateForStorage(state: GameState): GameState {
     recentRefereeScrutinyLog: Array.isArray(state.recentRefereeScrutinyLog)
       ? state.recentRefereeScrutinyLog.slice(0, 15)
       : [],
+    refereePool25: Array.isArray(state.refereePool25)
+      ? state.refereePool25.slice(0, 25)
+      : undefined,
+    refereeLastMatchweekById: state.refereeLastMatchweekById ?? {},
+    lastCoachRotationReport: state.lastCoachRotationReport ?? null,
     leagueHistory: {
       ...state.leagueHistory,
       headToHeadHistory: (

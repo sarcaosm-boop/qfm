@@ -336,6 +336,8 @@ export function generateAutonomousCoachDirectives(params: {
   weatherCondition?: string;
   hasVarDrama?: boolean;
   matchSeed?: number;
+  refereeName?: string;
+  refereeCoachToleranceDelta?: number;
 }): CoachDirectivesMatchSummary {
   const {
     home,
@@ -345,6 +347,8 @@ export function generateAutonomousCoachDirectives(params: {
     weatherCondition = '',
     hasVarDrama = false,
     matchSeed,
+    refereeName,
+    refereeCoachToleranceDelta = 0,
   } = params;
 
   const baseSeed =
@@ -411,12 +415,13 @@ export function generateAutonomousCoachDirectives(params: {
       let coachSentOff = false;
       let refereeConflict = false;
       if (cand.orderType === 'TACTICAL_PROTEST') {
-        refereeConflict = outcomeTone !== 'POSITIF' || rivalryHeat >= 0.4 || hasVarDrama;
+        refereeConflict = outcomeTone !== 'POSITIF' || rivalryHeat >= 0.4 || hasVarDrama || refereeCoachToleranceDelta <= -0.1;
         const cardRoll = getSeededUnitFloat(baseSeed, `${sideTag}_COACHCARD_${idx}`);
-        if (!isAssistantFallback && outcomeTone === 'NEGATIF' && cardRoll < 0.72) {
+        const cardThreshold = clamp(0.68 - refereeCoachToleranceDelta, 0.32, 0.92);
+        if (!isAssistantFallback && outcomeTone === 'NEGATIF' && cardRoll < cardThreshold) {
           coachBooked = true;
           bookedCount += 1;
-          if (bookedCount >= 2 || cardRoll < 0.18) {
+          if (bookedCount >= 2 || cardRoll < clamp(0.18 - refereeCoachToleranceDelta * 0.4, 0.08, 0.34)) {
             coachSentOff = true;
             sentOff = true;
           }
@@ -462,9 +467,9 @@ export function generateAutonomousCoachDirectives(params: {
         narrative = `Karena pelatih utama menjalani sanksi tribun, ${actorName} mengambil alih instruksi. ${narrative}`;
       }
       if (coachSentOff) {
-        narrative += ` Wasit mengusir ${side.coachName} ke tribun setelah protes tak terkendali.`;
+        narrative += ` Wasit ${refereeName ? `${refereeName} ` : ''}mengusir ${side.coachName} ke tribun setelah protes tak terkendali.`;
       } else if (coachBooked) {
-        narrative += ` Wasit mengacungkan kartu kuning peringatan kepada ${side.coachName}.`;
+        narrative += ` Wasit ${refereeName ? `${refereeName} ` : ''}mengacungkan kartu kuning peringatan kepada ${side.coachName}.`;
       }
 
       directives.push({

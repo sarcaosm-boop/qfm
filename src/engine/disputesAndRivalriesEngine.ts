@@ -427,6 +427,9 @@ export interface DynamicRivalryRecord {
   tier: RivalryTier;
   tierLabel: string;
   lastUpdatedWeek: number;
+  lastRefereeName?: string;
+  lastRefereeCountry?: string;
+  refereeControversyCount?: number;
 }
 
 export interface PostMatchRivalryInput {

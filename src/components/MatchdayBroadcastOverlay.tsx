@@ -5822,7 +5822,7 @@ export const MatchdayBroadcastOverlay: React.FC<
                             <h4 className="truncate font-display text-sm font-extrabold text-white">
                               {matchResult.refereeScrutiny.referee.name}{' '}
                               <span className="font-sans text-[11px] font-semibold text-slate-300">
-                                · {matchResult.refereeScrutiny.referee.styleLabel}
+                                ({matchResult.refereeScrutiny.referee.nationality}) · {matchResult.refereeScrutiny.referee.styleLabel}
                               </span>
                             </h4>
                           </div>
@@ -5838,6 +5838,26 @@ export const MatchdayBroadcastOverlay: React.FC<
                             {matchResult.refereeScrutiny.levelLabel}
                           </span>
                         </div>
+                        {matchResult.refereeScrutiny.referee.traits &&
+                          matchResult.refereeScrutiny.referee.traits.length > 0 && (
+                            <div className="flex flex-wrap gap-1.5">
+                              {matchResult.refereeScrutiny.referee.traits.map((tr) => (
+                                <span
+                                  key={tr.id}
+                                  title={tr.description}
+                                  className={`rounded-md border px-2 py-0.5 text-[10px] font-semibold ${
+                                    tr.polarity === 'POSITIVE'
+                                      ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200'
+                                      : tr.polarity === 'NEGATIVE'
+                                        ? 'border-rose-500/40 bg-rose-500/15 text-rose-200'
+                                        : 'border-slate-600 bg-slate-800 text-slate-200'
+                                  }`}
+                                >
+                                  {tr.name}
+                                </span>
+                              ))}
+                            </div>
+                          )}
                         <p className="text-xs font-bold text-white">
                           {matchResult.refereeScrutiny.headline}
                         </p>
@@ -5862,6 +5882,57 @@ export const MatchdayBroadcastOverlay: React.FC<
                         )}
                       </div>
                     )}
+
+                    {/* Catatan Rotasi Skuad oleh Pelatih Kepala */}
+                    {matchResult.coachRotationSummary &&
+                      matchResult.coachRotationSummary.swaps.length > 0 && (
+                        <div
+                          className={`space-y-2 rounded-2xl border p-3.5 ${
+                            matchResult.coachRotationSummary.outcomeTone === 'POSITIF'
+                              ? 'border-emerald-500/40 bg-emerald-950/25'
+                              : matchResult.coachRotationSummary.outcomeTone === 'NEGATIF'
+                                ? 'border-rose-500/40 bg-rose-950/25'
+                                : 'border-slate-800 bg-slate-900/90'
+                          }`}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <span className="text-[10px] font-extrabold uppercase tracking-wider text-sky-300">
+                              Rotasi Skuad · {matchResult.coachRotationSummary.coachName}
+                            </span>
+                            <span
+                              className={`rounded-md border px-2 py-0.5 text-[10px] font-extrabold ${
+                                matchResult.coachRotationSummary.outcomeTone === 'POSITIF'
+                                  ? 'border-emerald-400/50 bg-emerald-500/20 text-emerald-200'
+                                  : matchResult.coachRotationSummary.outcomeTone === 'NEGATIF'
+                                    ? 'border-rose-400/50 bg-rose-500/20 text-rose-200'
+                                    : 'border-slate-600 bg-slate-800 text-slate-200'
+                              }`}
+                            >
+                              {matchResult.coachRotationSummary.outcomeTone === 'POSITIF'
+                                ? 'Rotasi Efektif'
+                                : matchResult.coachRotationSummary.outcomeTone === 'NEGATIF'
+                                  ? 'Berisiko'
+                                  : 'Terukur'}
+                            </span>
+                          </div>
+                          <p className="text-xs font-bold text-white">
+                            {matchResult.coachRotationSummary.headline}
+                          </p>
+                          <p className="text-[11px] leading-relaxed text-slate-200">
+                            {matchResult.coachRotationSummary.summary}
+                          </p>
+                          <div className="flex flex-wrap gap-1.5">
+                            {matchResult.coachRotationSummary.swaps.map((sw) => (
+                              <span
+                                key={`${sw.outPlayerId}_${sw.inPlayerId}`}
+                                className="rounded-md border border-slate-700 bg-slate-950/80 px-2 py-0.5 text-[10px] text-slate-200"
+                              >
+                                {sw.inPosition}: {sw.inPlayerName} ↔ {sw.outPlayerName} ({sw.reasonLabel})
+                              </span>
+                            ))}
+                          </div>
+                        </div>
+                      )}
 
                     {/* Evaluasi Instruksi Pelatih Selama Laga */}
                     {matchResult.coachDirectives &&

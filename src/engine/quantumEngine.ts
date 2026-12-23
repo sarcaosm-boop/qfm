@@ -54,9 +54,13 @@ import {
   type CoachDirectivesMatchSummary,
 } from './coachInMatchDirectivesEngine';
 import {
+  aggregateRefereeTraitModifiers,
+  assignRotatedMatchReferee,
   evaluateMatchRefereeScrutiny,
+  type MatchRefereeProfile,
   type MatchRefereeScrutinyReport,
 } from './refereeScrutinyEngine';
+import type { CoachRotationMatchReport } from './coachRotationEngine';
 
 export type PositionCode =
   | 'GK'
@@ -2594,6 +2598,13 @@ export interface Coach {
   tacticUsageCount?: Record<string, number>;
   touchlineBanRemaining?: number;
   traits?: DynamicTrait[];
+  currentClubId?: string | null;
+  isUnemployed?: boolean;
+  isInterim?: boolean;
+  lastClubId?: string | null;
+  lastFiredWeek?: number;
+  inspiredArchetype?: string;
+  careerNote?: string;
 }
 
 export interface FormationSlot {
@@ -3954,6 +3965,7 @@ export interface MatchSimulationResult {
   hadVarControversyInMatch?: boolean;
   coachDirectives?: CoachDirectivesMatchSummary;
   refereeScrutiny?: MatchRefereeScrutinyReport;
+  coachRotationSummary?: CoachRotationMatchReport | null;
 }
 
 export interface PostMatchPlayerConsequence {
@@ -17261,7 +17273,8 @@ export function simulateQuantumMatch(
   quantumMatrix: QuantumMatrix,
   seasonMeetings: SeasonHeadToHeadMeeting[] = [],
   allTimeRecord?: AllTimeHeadToHeadRecord,
-  playerSeasonContexts?: Record<string, PlayerSeasonContext>
+  playerSeasonContexts?: Record<string, PlayerSeasonContext>,
+  assignedReferee?: MatchRefereeProfile
 ): MatchSimulationResult {
   const pitchAndWeather = rollRealisticMatchWeather();
 
@@ -20804,6 +20817,33 @@ export function simulateQuantumMatch(
     threePhaseBroadcast.phase2LiveMatch.hadVarControversyInMatch
   );
 
+  const activeReferee: MatchRefereeProfile =
+    assignedReferee ??
+    assignRotatedMatchReferee({
+      matchweek: seasonMeetings.length + 1,
+      homeClubId: home.id,
+      awayClubId: away.id,
+    });
+  const refTraitMods = aggregateRefereeTraitModifiers(activeReferee.traits);
+
+  // Terapkan pengaruh halus trait wasit pada pelanggaran & kartu (tetap realistis)
+  if (Math.abs(refTraitMods.foulRateMult - 1) > 0.01) {
+    matchStats.home.fouls = Math.max(
+      4,
+      Math.round(matchStats.home.fouls * refTraitMods.foulRateMult)
+    );
+    matchStats.away.fouls = Math.max(
+      4,
+      Math.round(matchStats.away.fouls * refTraitMods.foulRateMult)
+    );
+  }
+  if (refTraitMods.cardRateMult >= 1.12) {
+    const extraTarget = activeReferee.name.length % 2 === 0 ? matchStats.home : matchStats.away;
+    extraTarget.yellowCards = Math.min(7, extraTarget.yellowCards + 1);
+  } else if (refTraitMods.cardRateMult <= 0.88 && matchStats.away.yellowCards >= 2) {
+    matchStats.away.yellowCards = Math.max(0, matchStats.away.yellowCards - 1);
+  }
+
   const coachDirectives = generateAutonomousCoachDirectives({
     home: {
       clubId: home.id,
@@ -20855,6 +20895,8 @@ export function simulateQuantumMatch(
     supporterAtmosphere: supporterImpact.effectiveMatchdayAtmosphere ?? 72,
     weatherCondition: pitchAndWeather?.weatherLabel ?? '',
     hasVarDrama: hadVarControversyInMatch,
+    refereeName: activeReferee.name,
+    refereeCoachToleranceDelta: refTraitMods.coachToleranceDelta,
   });
 
   // Hubungkan dampak moral arahan pelatih (positif/negatif) ke status akhir pemain
@@ -20880,6 +20922,7 @@ export function simulateQuantumMatch(
   ).map((e) => `${e.headline} ${e.commentary}`);
 
   const refereeScrutiny = evaluateMatchRefereeScrutiny({
+    referee: activeReferee,
     homeClubName: home.name,
     awayClubName: away.name,
     homeGoals,

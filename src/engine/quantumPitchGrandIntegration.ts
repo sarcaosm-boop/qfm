@@ -61,6 +61,7 @@ import {
 } from './triggersRivalryEscalationAndMobileUx';
 import { simulateWeeklyReserveSquadMatches } from './seasonResetReservesAndLegacyBridge';
 import type { MatchRefereeScrutinyReport } from './refereeScrutinyEngine';
+import type { CoachRotationMatchReport } from './coachRotationEngine';
 
 export interface CleanUiEventOption {
   id: 'A' | 'B' | 'C';
@@ -120,6 +121,7 @@ export interface GrandWeeklyCycleInput {
   usedPressQuestionIds: string[];
   skipStaminaRecovery?: boolean;
   refereeScrutiny?: MatchRefereeScrutinyReport | null;
+  coachRotationReport?: CoachRotationMatchReport | null;
 }
 
 export interface GrandWeeklyCycleOutput {
@@ -296,22 +298,73 @@ export function executeGrandUnifiedWeeklyCycle(
 
     // Hubungkan sorotan kinerja wasit ke panasnya rivalitas dan atmosfer klub
     const scr = input.refereeScrutiny;
-    if (scr && scr.level !== 'NORMAL') {
-      workingClub = syncClubCashAndBoardState({
-        club: workingClub,
-        moraleDelta: scr.squadMoraleDelta,
-        supporterDelta: scr.supporterMoodDelta,
-      });
-      if (scr.rivalryHeatBonus > 0) {
-        workingRivalries = workingRivalries.map((r) =>
-          r.opponentClubId === opponentClub.id
+    if (scr) {
+      const existingIdx = workingRivalries.findIndex(
+        (r) => r.opponentClubId === opponentClub.id
+      );
+      if (scr.level !== 'NORMAL') {
+        workingClub = syncClubCashAndBoardState({
+          club: workingClub,
+          moraleDelta: scr.squadMoraleDelta,
+          supporterDelta: scr.supporterMoodDelta,
+        });
+        if (existingIdx >= 0) {
+          workingRivalries = workingRivalries.map((r, idx) =>
+            idx === existingIdx
+              ? {
+                  ...r,
+                  heat: Math.min(100, (r.heat ?? 50) + scr.rivalryHeatBonus),
+                  lastRefereeName: scr.referee.name,
+                  lastRefereeCountry: scr.referee.nationality,
+                  refereeControversyCount: (r.refereeControversyCount ?? 0) + 1,
+                  triggerOriginLabel:
+                    scr.level === 'KONTROVERSI_BESAR'
+                      ? `${r.triggerOriginLabel} · Drama wasit ${scr.referee.name}`
+                      : r.triggerOriginLabel,
+                }
+              : r
+          );
+        } else if (scr.level === 'KONTROVERSI_BESAR') {
+          workingRivalries = [
+            {
+              id: `RIV_REF_${opponentClub.id}_W${calendarWeek}`,
+              category: 'CLUB_VS_CLUB' as const,
+              categoryLabel: 'Klub vs Klub',
+              opponentClubId: opponentClub.id,
+              opponentClubName: opponentClub.name,
+              subjectName: `${workingClub.name} vs ${opponentClub.name}`,
+              triggerOriginLabel: `Kontroversi kepemimpinan wasit ${scr.referee.name} (${scr.referee.nationality})`,
+              heat: Math.min(100, 42 + scr.rivalryHeatBonus),
+              tier: 'HEATED' as const,
+              tierLabel: 'Persaingan Panas',
+              lastUpdatedWeek: calendarWeek,
+              lastRefereeName: scr.referee.name,
+              lastRefereeCountry: scr.referee.nationality,
+              refereeControversyCount: 1,
+            },
+            ...workingRivalries,
+          ].slice(0, 12);
+        }
+      } else if (existingIdx >= 0) {
+        workingRivalries = workingRivalries.map((r, idx) =>
+          idx === existingIdx
             ? {
                 ...r,
-                heat: Math.min(100, (r.heat ?? 50) + scr.rivalryHeatBonus),
+                lastRefereeName: scr.referee.name,
+                lastRefereeCountry: scr.referee.nationality,
               }
             : r
         );
       }
+    }
+
+    // Dampak sebab-akibat rotasi pemain oleh pelatih terhadap moral tim
+    const rot = input.coachRotationReport;
+    if (rot && (rot.moraleShiftDelta !== 0 || rot.harmonyDelta !== 0)) {
+      workingClub = syncClubCashAndBoardState({
+        club: workingClub,
+        moraleDelta: rot.moraleShiftDelta,
+      });
     }
   }
 
@@ -603,6 +656,52 @@ export function executeGrandUnifiedWeeklyCycle(
       }),
       body: auditAndVerifyDisplayCopy({
         text: article.body,
+        userGoals,
+        opponentGoals,
+      }),
+    });
+  }
+
+  // Masukkan variabel wasit ke dalam pemberitaan media mingguan
+  if (input.refereeScrutiny) {
+    const scr = input.refereeScrutiny;
+    const isNotable = scr.level !== 'NORMAL';
+    const refTraitStr = scr.traitHighlightLabel
+      ? ` Karakter "${scr.traitHighlightLabel}" turut menjadi bahan analisis media.`
+      : '';
+    cleanNews.unshift({
+      id: `NEWS_REF_W${calendarWeek}_${scr.referee.id}`,
+      templateId: `REF_NEWS_${scr.level}`,
+      week: calendarWeek,
+      outletLabel: isNotable ? 'Sorotan Wasit Eropa' : 'Laporan Perangkat Laga',
+      headline: auditAndVerifyDisplayCopy({
+        text: scr.headline,
+        userGoals,
+        opponentGoals,
+      }),
+      body: auditAndVerifyDisplayCopy({
+        text: `${scr.summary}${refTraitStr} ${scr.mediaAngle}`,
+        userGoals,
+        opponentGoals,
+      }),
+    });
+  }
+
+  // Masukkan laporan rotasi skuad pelatih kepala ke dalam berita media
+  if (input.coachRotationReport) {
+    const rot = input.coachRotationReport;
+    cleanNews.unshift({
+      id: `NEWS_ROT_W${calendarWeek}_${rot.clubId}`,
+      templateId: `COACH_ROT_${rot.outcomeTone}`,
+      week: calendarWeek,
+      outletLabel: 'Analisis Taktik & Skuad',
+      headline: auditAndVerifyDisplayCopy({
+        text: rot.headline,
+        userGoals,
+        opponentGoals,
+      }),
+      body: auditAndVerifyDisplayCopy({
+        text: rot.summary,
         userGoals,
         opponentGoals,
       }),
