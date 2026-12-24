@@ -213,7 +213,8 @@ export interface EnrichedSeasonAwards {
 export interface GameState {
   screen: GameScreen;
   season: number;
-  currentWeek: number; // 1..38
+  currentWeek: number; // 0 = Pra-Musim Friendly, 1..38 = Liga
+  coachRotationDelegated?: boolean;
   clubs: Record<string, ClubState>;
   players: Record<string, Player>;
   coaches: Record<string, Coach>;

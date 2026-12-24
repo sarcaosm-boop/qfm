@@ -10,6 +10,10 @@ import {
 } from '../types/dynasty';
 import { FITNESS_THRESHOLDS } from './fitnessSystem';
 import {
+  evaluateStrictPositionFit,
+  getTacticalLineBucket,
+} from './quantumEngine';
+import {
   CBA_CONSTANTS,
   TWO_WAY_RULES,
   evaluateClubCapStatus,
@@ -418,8 +422,12 @@ export function autoRepairMatchdayLineup(params: {
   const { roster, formationSlots, extraSuspendedIds = [] } = params;
   const extraSuspendedSet = new Set(extraSuspendedIds);
 
-  // Saring seluruh pemain yang sah dimainkan hari ini
+  // Saring seluruh pemain Tim Utama ('MAIN') yang sehat & bebas skorsing
   const eligiblePlayers = roster.filter((p) => {
+    const explicitTier = (p as { squadTier?: string }).squadTier;
+    const contractTier = (p.contract as { tier?: string } | undefined)?.tier;
+    if (explicitTier && explicitTier !== 'MAIN') return false;
+    if (contractTier && contractTier !== 'MAIN') return false;
     if (p.injuryMatchesRemaining > 0) return false;
     if (p.suspendedMatchesRemaining > 0 || extraSuspendedSet.has(p.id)) {
       return false;
@@ -435,18 +443,39 @@ export function autoRepairMatchdayLineup(params: {
   });
 
   const usedIds = new Set<string>();
-  const startingXI: LineupSlotAssignment[] = [];
+  const slotsToFill = formationSlots.slice(0, 11);
+  const slotAssignments: Array<LineupSlotAssignment | null> = new Array(
+    slotsToFill.length
+  ).fill(null);
 
-  // Isi 11 slot Starting XI berdasarkan skor kecocokan posisi × OVR × faktor stamina
-  formationSlots.slice(0, 11).forEach((slotPos, idx) => {
+  const scoreCandidate = (candidate: DynastyPlayerEntity, slotPos: TacticalPosition) => {
+    const strictFit = evaluateStrictPositionFit(
+      {
+        primaryPos: candidate.primaryPosition as never,
+        primaryPosition: candidate.primaryPosition as never,
+        secondaryPos: (candidate.secondaryPositions?.[0] ?? null) as never,
+        secondaryPositions: (candidate.secondaryPositions ?? []) as never,
+      },
+      slotPos
+    );
+    const staminaFactor = 0.65 + (candidate.stamina / 100) * 0.35;
+    const score = candidate.overall * strictFit.fitMultiplier * staminaFactor;
+    return { strictFit, score };
+  };
+
+  // Pass 1: Isi slot dengan pemain yang cocok secara posisi/lini (tanpa penempatan lintas lini terlarang)
+  const orderedIndices = slotsToFill
+    .map((slotPos, idx) => ({ slotPos, idx }))
+    .sort((a, b) => (a.slotPos === 'GK' ? -1 : b.slotPos === 'GK' ? 1 : a.idx - b.idx));
+
+  for (const { slotPos, idx } of orderedIndices) {
     let bestCandidate: DynastyPlayerEntity | null = null;
     let bestScore = -1;
 
     for (const candidate of eligiblePlayers) {
       if (usedIds.has(candidate.id)) continue;
-      const fit = getPositionFitMultiplier(candidate, slotPos);
-      const staminaFactor = 0.65 + (candidate.stamina / 100) * 0.35;
-      const score = candidate.overall * fit * staminaFactor;
+      const { strictFit, score } = scoreCandidate(candidate, slotPos);
+      if (strictFit.isForbiddenCrossLine) continue;
       if (score > bestScore) {
         bestScore = score;
         bestCandidate = candidate;
@@ -455,42 +484,72 @@ export function autoRepairMatchdayLineup(params: {
 
     if (bestCandidate) {
       usedIds.add(bestCandidate.id);
-      startingXI.push({
+      slotAssignments[idx] = {
         slotIndex: idx,
         assignedPosition: slotPos,
         playerId: bestCandidate.id,
-      });
+      };
     }
-  });
+  }
 
-  // Isi 7 slot Matchday Bench secara seimbang: 1 GK + 2 DEF + 2 MID + 2 FWD terbaik tersisa
+  // Pass 2: Fallback darurat ekstrem jika slot masih kosong
+  for (const { slotPos, idx } of orderedIndices) {
+    if (slotAssignments[idx]) continue;
+    let bestCandidate: DynastyPlayerEntity | null = null;
+    let bestScore = -1;
+
+    for (const candidate of eligiblePlayers) {
+      if (usedIds.has(candidate.id)) continue;
+      const { score } = scoreCandidate(candidate, slotPos);
+      if (score > bestScore) {
+        bestScore = score;
+        bestCandidate = candidate;
+      }
+    }
+
+    if (bestCandidate) {
+      usedIds.add(bestCandidate.id);
+      slotAssignments[idx] = {
+        slotIndex: idx,
+        assignedPosition: slotPos,
+        playerId: bestCandidate.id,
+      };
+    }
+  }
+
+  const startingXI = slotAssignments.filter(
+    (s): s is LineupSlotAssignment => s !== null
+  );
+
+  // Isi tepat 7 slot Matchday Bench: 1 GK + 2 DEF + 2 MID + 2 FWD terbaik tersisa
   const remaining = eligiblePlayers
     .filter((p) => !usedIds.has(p.id))
     .sort(
       (a, b) =>
-        b.overall * (b.stamina / 100) - a.overall * (a.stamina / 100)
+        b.overall * (0.7 + (b.stamina / 100) * 0.3) -
+        a.overall * (0.7 + (a.stamina / 100) * 0.3)
     );
 
   const benchPlayerIds: string[] = [];
-  const pickBySector = (positions: TacticalPosition[], count: number) => {
+  const pickByBucket = (bucket: 'GK' | 'DEF' | 'MID' | 'FWD', quota: number) => {
+    let rem = quota;
     for (const p of remaining) {
-      if (benchPlayerIds.length >= 7) break;
+      if (benchPlayerIds.length >= 7 || rem <= 0) break;
       if (usedIds.has(p.id)) continue;
-      if (positions.includes(p.primaryPosition)) {
+      if (getTacticalLineBucket(p.primaryPosition) === bucket) {
         usedIds.add(p.id);
         benchPlayerIds.push(p.id);
-        count -= 1;
-        if (count <= 0) break;
+        rem -= 1;
       }
     }
   };
 
-  pickBySector(['GK'], 1);
-  pickBySector(['CB', 'LB', 'RB', 'LWB', 'RWB'], 2);
-  pickBySector(['CDM', 'CM', 'CAM'], 2);
-  pickBySector(['LW', 'RW', 'CF', 'ST'], 2);
+  pickByBucket('GK', 1);
+  pickByBucket('DEF', 2);
+  pickByBucket('MID', 2);
+  pickByBucket('FWD', 2);
 
-  // Lengkapi sisa slot bangku cadangan hingga 7 pemain jika sektor tertentu kurang
+  // Backfill sisa slot bangku cadangan hingga 7 pemain jika sektor tertentu kurang
   for (const p of remaining) {
     if (benchPlayerIds.length >= 7) break;
     if (!usedIds.has(p.id)) {

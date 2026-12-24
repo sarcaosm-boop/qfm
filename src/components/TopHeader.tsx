@@ -83,7 +83,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
     : null;
 
   const weekShortLabel = isLiveBroadcastActive
-    ? `Siaran Laga ${liveBroadcastWeek}/38`
+    ? liveBroadcastWeek === 0
+      ? 'Siaran Pra-Musim · Uji Coba'
+      : `Siaran Laga ${liveBroadcastWeek}/38`
     : state.screen === 'INITIAL_DRAFT'
       ? 'Persiapan'
       : state.screen === 'INAUGURAL_DRAFT_ROOM'
@@ -92,9 +94,11 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
           ? 'Pergantian Musim'
           : state.screen === 'OFFSEASON'
             ? 'Akhir Musim'
-            : calendarInfo
-              ? calendarInfo.displayLabel
-              : `Pekan ${state.currentWeek}`;
+            : state.currentWeek === 0
+              ? 'Pra-Musim · Uji Coba'
+              : calendarInfo
+                ? calendarInfo.displayLabel
+                : `Pekan ${state.currentWeek}`;
 
   const salaryCapLine =
     typeof payrollUsed === 'number'
@@ -238,7 +242,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                       ? 'Persiapan'
                       : autoSaveSummary.screen === 'OFFSEASON'
                         ? 'Akhir Musim'
-                        : `Pekan ${autoSaveSummary.currentWeek}/38`}
+                        : autoSaveSummary.currentWeek === 0
+                          ? 'Pra-Musim · Uji Coba'
+                          : `Pekan ${autoSaveSummary.currentWeek}/38`}
                     {autoSaveSummary.rank !== null
                       ? ` · Peringkat #${autoSaveSummary.rank}`
                       : ''}
@@ -303,7 +309,9 @@ export const TopHeader: React.FC<TopHeaderProps> = ({
                               ? 'Persiapan Skuad'
                               : slot.screen === 'OFFSEASON'
                                 ? 'Akhir Musim'
-                                : `Pekan ${slot.currentWeek}/38`}
+                                : slot.currentWeek === 0
+                                  ? 'Pra-Musim · Uji Coba'
+                                  : `Pekan ${slot.currentWeek}/38`}
                             {slot.rank !== null ? ` · #${slot.rank}` : ''}
                             {slot.avgOvr > 0 ? ` · OVR ${slot.avgOvr}` : ''} ·{' '}
                             {formatTimestamp(slot.savedAt)}

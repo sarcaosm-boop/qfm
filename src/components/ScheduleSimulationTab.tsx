@@ -941,11 +941,26 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
     ];
   };
 
+  const hasWeek0Fixture = useMemo(
+    () => fixtures.some((f) => f.matchweek === 0 || f.matchType === 'FRIENDLY'),
+    [fixtures]
+  );
+
+  const minInspectWeek = hasWeek0Fixture ? 0 : 1;
+
   const heroHome = gamerFixtureThisWeek
-    ? clubs[gamerFixtureThisWeek.homeClubId]
+    ? clubs[gamerFixtureThisWeek.homeClubId] ??
+      (gamerFixtureThisWeek.externalOpponentClub?.club.id ===
+      gamerFixtureThisWeek.homeClubId
+        ? gamerFixtureThisWeek.externalOpponentClub.club
+        : null)
     : null;
   const heroAway = gamerFixtureThisWeek
-    ? clubs[gamerFixtureThisWeek.awayClubId]
+    ? clubs[gamerFixtureThisWeek.awayClubId] ??
+      (gamerFixtureThisWeek.externalOpponentClub?.club.id ===
+      gamerFixtureThisWeek.awayClubId
+        ? gamerFixtureThisWeek.externalOpponentClub.club
+        : null)
     : null;
 
   const heroPreMatchContext = useMemo(() => {
@@ -1044,7 +1059,7 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               </h2>
               <p className="text-xs text-slate-400">
                 {gamerLastMatchReport
-                  ? `Pekan ${lastSimulatedWeek} · Ringkasan skor, statistik proporsional, linimasa momen, & rating pemain (1.0–10.0)`
+                  ? `${lastSimulatedWeek === 0 || gamerLastMatchReport.isFriendlyMatch ? 'Pra-Musim · Uji Coba' : `Pekan ${lastSimulatedWeek}`} · Ringkasan skor, statistik proporsional, linimasa momen, & rating pemain (1.0–10.0)`
                   : 'Belum ada pertandingan dimainkan musim ini. Klik tombol "Mainkan Laga" di bilah atas untuk memulai siaran 4 fase.'}
               </p>
             </div>
@@ -1495,7 +1510,9 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
             <span className="font-semibold text-emerald-400">
               {isSeasonFinished
                 ? 'Pekan Terakhir · Musim Reguler Selesai'
-                : `Pertandingan Anda · Pekan ${currentWeek} dari 38`}
+                : currentWeek === 0 || gamerFixtureThisWeek.matchType === 'FRIENDLY'
+                  ? 'Pertandingan Anda · Pra-Musim · Uji Coba'
+                  : `Pertandingan Anda · Pekan ${currentWeek} dari 38`}
             </span>
             {gamerLastMatchReport && (
               <button
@@ -1504,7 +1521,9 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                 className="inline-flex min-h-[48px] items-center gap-1.5 rounded-xl border border-slate-700 bg-slate-950 px-3 text-xs font-semibold text-slate-200 hover:border-emerald-500/50 hover:text-emerald-300"
               >
                 <Eye className="h-3.5 w-3.5" />
-                <span>Lihat Laporan Laga (P{lastSimulatedWeek})</span>
+                <span>
+                  Lihat Laporan Laga ({lastSimulatedWeek === 0 ? 'Pra-Musim' : `P${lastSimulatedWeek}`})
+                </span>
               </button>
             )}
           </div>
@@ -1653,7 +1672,9 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
         <div className="flex items-center justify-between gap-2">
           <div>
             <h2 className="font-display text-base font-bold text-slate-100">
-              Laga Liga Lainnya · Pekan {inspectWeek}
+              {inspectWeek === 0
+                ? 'Laga Uji Coba · Pra-Musim'
+                : `Laga Liga Lainnya · Pekan ${inspectWeek}`}
             </h2>
             {inspectWeek === lastSimulatedWeek && lastWeekResults.length > 0 && (
               <p className="text-xs text-slate-400">
@@ -1665,15 +1686,17 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
           <div className="flex items-center gap-1">
             <button
               type="button"
-              disabled={inspectWeek <= 1}
-              onClick={() => setInspectWeek((w) => Math.max(1, w - 1))}
+              disabled={inspectWeek <= minInspectWeek}
+              onClick={() =>
+                setInspectWeek((w) => Math.max(minInspectWeek, w - 1))
+              }
               aria-label="Pekan sebelumnya"
               className="inline-flex h-12 w-12 items-center justify-center rounded-xl border border-slate-700 bg-slate-950 text-slate-300 disabled:opacity-40 hover:bg-slate-800"
             >
               <ChevronLeft className="h-4 w-4" />
             </button>
             <span className="w-16 text-center font-mono text-xs font-semibold text-slate-300 tabular-nums">
-              {inspectWeek} / 38
+              {inspectWeek === 0 ? 'Pra-M' : `${inspectWeek} / 38`}
             </span>
             <button
               type="button"
@@ -1706,12 +1729,20 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                     : 'text-slate-100'
                 }`}
               >
-                {clubs[inspectGamerFixture.homeClubId]?.name}
+                {clubs[inspectGamerFixture.homeClubId]?.name ??
+                  (inspectGamerFixture.externalOpponentClub?.club.id ===
+                  inspectGamerFixture.homeClubId
+                    ? inspectGamerFixture.externalOpponentClub.club.name
+                    : '')}
               </span>
               <ClubBadge
                 clubId={inspectGamerFixture.homeClubId}
                 shortName={
-                  clubs[inspectGamerFixture.homeClubId]?.shortName ?? 'HOM'
+                  clubs[inspectGamerFixture.homeClubId]?.shortName ??
+                  (inspectGamerFixture.externalOpponentClub?.club.id ===
+                  inspectGamerFixture.homeClubId
+                    ? inspectGamerFixture.externalOpponentClub.club.shortName
+                    : 'HOM')
                 }
                 size="sm"
               />
@@ -1727,7 +1758,11 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
               <ClubBadge
                 clubId={inspectGamerFixture.awayClubId}
                 shortName={
-                  clubs[inspectGamerFixture.awayClubId]?.shortName ?? 'AWY'
+                  clubs[inspectGamerFixture.awayClubId]?.shortName ??
+                  (inspectGamerFixture.externalOpponentClub?.club.id ===
+                  inspectGamerFixture.awayClubId
+                    ? inspectGamerFixture.externalOpponentClub.club.shortName
+                    : 'AWY')
                 }
                 size="sm"
               />
@@ -1738,7 +1773,11 @@ export const ScheduleSimulationTab: React.FC<ScheduleSimulationTabProps> = ({
                     : 'text-slate-100'
                 }`}
               >
-                {clubs[inspectGamerFixture.awayClubId]?.name}
+                {clubs[inspectGamerFixture.awayClubId]?.name ??
+                  (inspectGamerFixture.externalOpponentClub?.club.id ===
+                  inspectGamerFixture.awayClubId
+                    ? inspectGamerFixture.externalOpponentClub.club.name
+                    : '')}
               </span>
             </div>
           </button>

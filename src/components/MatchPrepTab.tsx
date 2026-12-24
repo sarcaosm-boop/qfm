@@ -31,6 +31,7 @@ interface MatchPrepTabProps {
     dynamicRivalryTierLabel?: string;
     stadiumName: string;
     effectiveAtmosphere: number;
+    isFriendly?: boolean;
   } | null;
   calendarInfo?: CalendarWeekDescriptor | null;
   onAdvanceCalendarWeek?: () => void;
@@ -80,7 +81,9 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
     );
   }
 
-  if (!isSeasonFinished && calendarInfo && !calendarInfo.hasLeagueMatch) {
+  const isFriendlyMatch = currentWeek === 0 || Boolean(nextMatch?.isFriendly);
+
+  if (!isSeasonFinished && !isFriendlyMatch && calendarInfo && !calendarInfo.hasLeagueMatch) {
     return (
       <div className="space-y-4">
         <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-5 space-y-4">
@@ -148,7 +151,7 @@ export const MatchPrepTab: React.FC<MatchPrepTabProps> = ({
       <section className="rounded-3xl border border-slate-800 bg-slate-900/95 p-4 sm:p-5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-emerald-400">
-            Pekan {currentWeek} / 38
+            {isFriendlyMatch ? 'Pra-Musim · Uji Coba' : `Pekan ${currentWeek} / 38`}
           </span>
           {(nextMatch?.dynamicRivalryTierLabel || nextMatch?.isRivalry) && (
             <div className="flex flex-wrap items-center justify-end gap-1.5">

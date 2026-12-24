@@ -2,6 +2,7 @@
 
 import type { CommentaryVoiceEmotion } from '../utils/androidBridge';
 import type { PlayerContract } from './cbaCapAndDraftEngine';
+import type { SquadTier } from './contractRolloverEngine';
 import {
   getPositionFitMultiplier,
   type DynastyPlayerEntity,
@@ -2500,12 +2501,16 @@ export interface Player {
   nationality: string;
   originClubId: string;
   currentClubId: string;
+  clubId?: string | null;
+  squadTier?: SquadTier;
   primaryPos: PositionCode;
   primaryPosition?: PositionCode;
   secondaryPos: PositionCode | null;
   secondaryPositions?: PositionCode[];
   shirtNumber?: number;
   consecutiveStarterWeeks?: number;
+  matchSharpness?: number; // 40..100 (diperoleh dari laga uji coba & laga resmi)
+  justRecoveredFromInjury?: boolean;
   baseOvr: number;
   overall?: number;
   potential?: number;
@@ -2679,6 +2684,8 @@ export interface ClubSetup {
   captainId?: string;
   viceCaptainId?: string;
   isGamer?: boolean;
+  coachRotationDelegated?: boolean;
+  isFriendlyMatch?: boolean;
   previousStarterIds?: string[];
   lastStrategyId?: string;
   tacticChangedThisWeek?: boolean;
@@ -4048,6 +4055,7 @@ export interface MatchSimulationResult {
   coachDirectives?: CoachDirectivesMatchSummary;
   refereeScrutiny?: MatchRefereeScrutinyReport;
   coachRotationSummary?: CoachRotationMatchReport | null;
+  isFriendlyMatch?: boolean;
 }
 
 export interface PostMatchPlayerConsequence {
@@ -4216,19 +4224,198 @@ const POSITION_DISPLAY_ORDER: PositionCode[] = [
   'ST',
 ];
 
-const POSITION_COMPATIBILITY: Record<PositionCode, PositionCode[]> = {
+const POSITION_COMPATIBILITY: Record<string, PositionCode[]> = {
   GK: ['GK'],
   CB: ['CB', 'CDM', 'LB', 'RB'],
-  LB: ['LB', 'CB', 'LW', 'CDM'],
-  RB: ['RB', 'CB', 'RW', 'CDM'],
+  LB: ['LB', 'CB', 'CDM'],
+  RB: ['RB', 'CB', 'CDM'],
+  LWB: ['LB', 'CDM', 'LW'],
+  RWB: ['RB', 'CDM', 'RW'],
   CDM: ['CDM', 'CM', 'CB'],
   CM: ['CM', 'CDM', 'CAM'],
   CAM: ['CAM', 'CM', 'CF', 'LW', 'RW'],
-  LW: ['LW', 'CF', 'CAM', 'ST', 'RW'],
-  RW: ['RW', 'CF', 'CAM', 'ST', 'LW'],
+  LM: ['LW', 'CM', 'LB', 'CAM'],
+  RM: ['RW', 'CM', 'RB', 'CAM'],
+  LW: ['LW', 'RW', 'CAM', 'CF', 'ST'],
+  RW: ['RW', 'LW', 'CAM', 'CF', 'ST'],
   CF: ['CF', 'ST', 'CAM', 'LW', 'RW'],
   ST: ['ST', 'CF', 'LW', 'RW'],
 };
+
+export type StrictPositionFitTier = 'NATURAL' | 'SECONDARY' | 'OUT_OF_POSITION';
+
+export interface StrictPositionFitResult {
+  fitMultiplier: number;
+  tier: StrictPositionFitTier;
+  color: 'GREEN' | 'YELLOW' | 'RED';
+  label: string;
+  isForbiddenCrossLine: boolean;
+}
+
+export function getTacticalLineBucket(pos: string): 'GK' | 'DEF' | 'MID' | 'FWD' {
+  const code = String(pos || 'CM').toUpperCase();
+  if (code === 'GK') return 'GK';
+  if (['CB', 'LB', 'RB', 'LWB', 'RWB'].includes(code)) return 'DEF';
+  if (['LW', 'RW', 'CF', 'ST'].includes(code)) return 'FWD';
+  return 'MID';
+}
+
+/**
+ * Memastikan pemain berstatus Tim Utama ('MAIN') dan bebas cedera/skorsing untuk Susunan Kilat & Matchday 18.
+ */
+export function isMainSquadTierPlayer(player: Player | undefined | null): player is Player {
+  if (!player) return false;
+  if (player.originClubId === 'academy' || player.currentClubId === 'free_agent') {
+    return false;
+  }
+  const explicitTier = player.squadTier;
+  if (explicitTier && explicitTier !== 'MAIN') {
+    return false;
+  }
+  const contractTier = (player.contract as { tier?: string; isTwoWay?: boolean } | undefined)?.tier;
+  if (contractTier && contractTier !== 'MAIN') {
+    return false;
+  }
+  if (!explicitTier && player.contract?.isTwoWay) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Matriks Kecocokan Posisi Presisi (Strict Positional Compatibility Matrix):
+ * - Hijau (NATURAL, 100% / 1.00): posisi utama pemain sama persis dengan slot formasi.
+ * - Kuning (SECONDARY, 85% / 0.85): posisi sekunder terdaftar atau posisi berdekatan dalam koridor lini yang sah.
+ * - Merah (OUT_OF_POSITION, 0.55): penempatan lintas lini terlarang (GK <-> Outfield, DEF <-> FWD) yang hanya dipakai pada darurat ekstrem.
+ */
+export function evaluateStrictPositionFit(
+  player: Pick<Player, 'primaryPos' | 'primaryPosition' | 'secondaryPos' | 'secondaryPositions'>,
+  targetSlot: string
+): StrictPositionFitResult {
+  const primary = String(player.primaryPosition ?? player.primaryPos ?? 'CM').toUpperCase();
+  const slot = String(targetSlot || 'CM').toUpperCase();
+
+  if (primary === slot) {
+    return {
+      fitMultiplier: 1.0,
+      tier: 'NATURAL',
+      color: 'GREEN',
+      label: 'Natural',
+      isForbiddenCrossLine: false,
+    };
+  }
+
+  // Slot GK wajib diisi GK; kiper tidak boleh dimainkan di slot outfield kecuali darurat ekstrem
+  if (slot === 'GK' || primary === 'GK') {
+    return {
+      fitMultiplier: 0.35,
+      tier: 'OUT_OF_POSITION',
+      color: 'RED',
+      label: slot === 'GK' ? 'Darurat GK' : 'Kiper Outfield',
+      isForbiddenCrossLine: true,
+    };
+  }
+
+  const secondarySet = new Set<string>(
+    (player.secondaryPositions ?? []).map((s) => String(s).toUpperCase())
+  );
+  if (player.secondaryPos) {
+    secondarySet.add(String(player.secondaryPos).toUpperCase());
+  }
+
+  const playerLine = getTacticalLineBucket(primary);
+  const slotLine = getTacticalLineBucket(slot);
+  const adjacentPool = POSITION_COMPATIBILITY[slot] ?? [];
+
+  // Larangan lintas lini ekstrem: DEF <-> FWD tidak boleh kecuali darurat (walaupun tercantum)
+  const isStrictCrossLineDefFwd =
+    (playerLine === 'DEF' && slotLine === 'FWD') ||
+    (playerLine === 'FWD' && slotLine === 'DEF');
+
+  if (secondarySet.has(slot) && !isStrictCrossLineDefFwd) {
+    return {
+      fitMultiplier: 0.85,
+      tier: 'SECONDARY',
+      color: 'YELLOW',
+      label: 'Sekunder',
+      isForbiddenCrossLine: false,
+    };
+  }
+
+  if (
+    !isStrictCrossLineDefFwd &&
+    (adjacentPool.includes(primary as PositionCode) ||
+      Array.from(secondarySet).some((sec) => adjacentPool.includes(sec as PositionCode)))
+  ) {
+    return {
+      fitMultiplier: 0.85,
+      tier: 'SECONDARY',
+      color: 'YELLOW',
+      label: 'Sekunder',
+      isForbiddenCrossLine: false,
+    };
+  }
+
+  return {
+    fitMultiplier: isStrictCrossLineDefFwd ? 0.55 : 0.65,
+    tier: 'OUT_OF_POSITION',
+    color: 'RED',
+    label: 'Luar Posisi',
+    isForbiddenCrossLine: isStrictCrossLineDefFwd || playerLine !== slotLine,
+  };
+}
+
+/**
+ * Menyusun tepat maksimal 7 pemain Bangku Cadangan Matchday dengan komposisi seimbang:
+ * 1 GK + 2 DEF + 2 MID + 2 FWD terbaik tersisa (dengan backfill otomatis jika sektor kurang).
+ */
+export function buildBalancedMatchdayBench7(
+  candidates: Player[],
+  maxBench = 7
+): Player[] {
+  const sortedPool = [...candidates].sort((a, b) => {
+    const scoreA =
+      (a.overall ?? a.baseOvr) +
+      ((a.stamina ?? 80) - 75) * 0.22 +
+      ((a.matchSharpness ?? 84) - 80) * 0.1;
+    const scoreB =
+      (b.overall ?? b.baseOvr) +
+      ((b.stamina ?? 80) - 75) * 0.22 +
+      ((b.matchSharpness ?? 84) - 80) * 0.1;
+    return scoreB - scoreA;
+  });
+
+  const pickedIds = new Set<string>();
+  const bench: Player[] = [];
+
+  const pickSector = (bucket: 'GK' | 'DEF' | 'MID' | 'FWD', quota: number) => {
+    let rem = quota;
+    for (const cand of sortedPool) {
+      if (bench.length >= maxBench || rem <= 0) break;
+      if (pickedIds.has(cand.id)) continue;
+      if (getTacticalLineBucket(cand.primaryPosition ?? cand.primaryPos) === bucket) {
+        bench.push(cand);
+        pickedIds.add(cand.id);
+        rem -= 1;
+      }
+    }
+  };
+
+  pickSector('GK', 1);
+  pickSector('DEF', 2);
+  pickSector('MID', 2);
+  pickSector('FWD', 2);
+
+  // Backfill bila ada sektor yang kekurangan stok agar tetap berjumlah 7
+  for (const cand of sortedPool) {
+    if (bench.length >= maxBench) break;
+    if (pickedIds.has(cand.id)) continue;
+    bench.push(cand);
+    pickedIds.add(cand.id);
+  }
+
+  return bench;
+}
 
 export function computeSquadPositionNeeds(
   selectedFormations: Formation[],
@@ -4456,9 +4643,10 @@ export function prepareSymmetricClubMatchSetup(params: {
     chosenStrategy = compatibleStrategies[0] ?? club.strategy;
   }
 
+  // Kecualikan pemain cedera, skorsing, atau bukan squadTier 'MAIN'
   const eligibleRoster = fullRoster.filter(
     (p) =>
-      p.originClubId !== 'academy' &&
+      isMainSquadTierPlayer(p) &&
       (p.injuredMatchesRemaining ?? p.injuryWeeks ?? 0) <= 0 &&
       (p.suspendedMatchesRemaining ?? p.suspendedWeeks ?? 0) <= 0
   );
@@ -4466,61 +4654,91 @@ export function prepareSymmetricClubMatchSetup(params: {
   const usedIds = new Set<string>();
   const selectedXI: Player[] = new Array(chosenFormation.slots.length);
 
+  // Prioritaskan slot GK terlebih dahulu, lalu posisi spesifik (CF/ST/LW/RW/CAM/CDM) sebelum slot umum
   const slotOrder = chosenFormation.slots
     .map((slot, idx) => ({ slot, idx }))
-    .sort((a, b) =>
-      a.slot.pos === 'GK' ? -1 : b.slot.pos === 'GK' ? 1 : a.idx - b.idx
-    );
+    .sort((a, b) => {
+      if (a.slot.pos === 'GK') return -1;
+      if (b.slot.pos === 'GK') return 1;
+      return a.idx - b.idx;
+    });
 
-  for (const { slot, idx } of slotOrder) {
-    // Jika gamer memasang starter secara manual (meski staminanya rendah), pertahankan agar sistem pergantian awal laga bekerja
-    if (!isAiControlled && club.startingXI[idx]) {
-      const preset = eligibleRoster.find((p) => p.id === club.startingXI[idx].id);
-      if (preset && !usedIds.has(preset.id)) {
-        selectedXI[idx] = preset;
-        usedIds.add(preset.id);
-        continue;
+  // Tahap 0: Pertahankan starter manual gamer yang sah jika preset tersedia (saat simulasi langsung)
+  if (!isAiControlled && club.startingXI.length > 0) {
+    for (const { idx } of slotOrder) {
+      if (club.startingXI[idx]) {
+        const preset = eligibleRoster.find((p) => p.id === club.startingXI[idx].id);
+        if (preset && !usedIds.has(preset.id)) {
+          selectedXI[idx] = preset;
+          usedIds.add(preset.id);
+        }
       }
     }
+  }
 
-    const compat = POSITION_COMPATIBILITY[slot.pos] ?? [slot.pos];
-    const candidates = eligibleRoster.filter((p) => !usedIds.has(p.id));
-    if (candidates.length === 0) continue;
+  const scoreCandidateForSlot = (p: Player, slotPos: PositionCode): number => {
+    const strictFit = evaluateStrictPositionFit(p, slotPos);
+    const staminaPenalty = p.stamina < 65 ? (65 - p.stamina) * 0.65 : 0;
+    const sharpnessBonus = ((p.matchSharpness ?? 84) - 80) * 0.14;
+    const ovr = p.overall ?? p.baseOvr;
+    return (
+      ovr * strictFit.fitMultiplier +
+      (p.stamina - 75) * 0.24 -
+      staminaPenalty +
+      sharpnessBonus +
+      (p.form ?? 0) * 1.4 +
+      ((p.morale ?? 68) - 68) * 0.08
+    );
+  };
 
-    let bestPlayer = candidates[0];
-    let bestScore = -9999;
+  // Tahap 1: Isi slot dengan Strict Positional Compatibility (hanya Natural 100% atau Sekunder 85%, larang lintas lini)
+  for (const { slot, idx } of slotOrder) {
+    if (selectedXI[idx]) continue;
+    const validCandidates = eligibleRoster.filter((p) => {
+      if (usedIds.has(p.id)) return false;
+      const fit = evaluateStrictPositionFit(p, slot.pos);
+      if (slot.pos === 'GK') return p.primaryPos === 'GK';
+      return !fit.isForbiddenCrossLine;
+    });
+    if (validCandidates.length === 0) continue;
 
-    for (const p of candidates) {
-      let posFit = 0.58;
-      if (p.primaryPos === slot.pos) posFit = 1.0;
-      else if (p.secondaryPos === slot.pos) posFit = 0.91;
-      else if (compat.includes(p.primaryPos)) posFit = 0.78;
-      else if (slot.pos === 'GK' || p.primaryPos === 'GK') posFit = 0.25;
-
-      const staminaPenalty = p.stamina < 65 ? (65 - p.stamina) * 0.55 : 0;
-      const score =
-        p.baseOvr * posFit +
-        (p.stamina - 75) * 0.18 -
-        staminaPenalty +
-        (p.form ?? 0) * 1.4 +
-        ((p.morale ?? 68) - 68) * 0.08;
-
+    let bestPlayer = validCandidates[0];
+    let bestScore = -99999;
+    for (const p of validCandidates) {
+      const score = scoreCandidateForSlot(p, slot.pos);
       if (score > bestScore) {
         bestScore = score;
         bestPlayer = p;
       }
     }
+    selectedXI[idx] = bestPlayer;
+    usedIds.add(bestPlayer.id);
+  }
 
+  // Tahap 2 (Darurat Ekstrem): Jika ada slot kosong karena badai cedera/skorsing parah
+  for (const { slot, idx } of slotOrder) {
+    if (selectedXI[idx]) continue;
+    const emergencyCandidates = eligibleRoster.filter((p) => !usedIds.has(p.id));
+    if (emergencyCandidates.length === 0) continue;
+
+    let bestPlayer = emergencyCandidates[0];
+    let bestScore = -99999;
+    for (const p of emergencyCandidates) {
+      const score = scoreCandidateForSlot(p, slot.pos);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPlayer = p;
+      }
+    }
     selectedXI[idx] = bestPlayer;
     usedIds.add(bestPlayer.id);
   }
 
   const finalXI = selectedXI.filter(Boolean);
 
-  const bench = eligibleRoster
-    .filter((p) => !usedIds.has(p.id))
-    .sort((a, b) => b.baseOvr + b.stamina * 0.15 - (a.baseOvr + a.stamina * 0.15))
-    .slice(0, 12);
+  // Bangku Cadangan Matchday tepat 7 pemain seimbang (1 GK + 2 DEF + 2 MID + 2 FWD)
+  const remainingPool = eligibleRoster.filter((p) => !usedIds.has(p.id));
+  const bench = buildBalancedMatchdayBench7(remainingPool, 7);
 
   const sortedLeaders = [...finalXI].sort(
     (a, b) => b.baseOvr + b.age * 0.4 - (a.baseOvr + a.age * 0.4)
@@ -5282,10 +5500,12 @@ export function evaluateStartingXI(
         (player.seasonApps ?? 0),
     });
 
+    const sharpnessOvrMod = clamp(((player.matchSharpness ?? 84) - 82) * 0.06, -1.5, 1.2);
     const baseEffectiveOvr =
       player.baseOvr * positionMultiplier * staminaMultiplier +
       synergyBonus * 0.5 +
       formBonus +
+      sharpnessOvrMod +
       leadershipOvrBoost +
       leaderMoralStabilizer +
       harmonyOvrMod +

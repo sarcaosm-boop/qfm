@@ -5139,7 +5139,12 @@ export const MatchdayBroadcastOverlay: React.FC<
         <div className="mx-auto flex max-w-6xl flex-col gap-2 lg:flex-row lg:items-center lg:justify-between">
           <div className="flex flex-wrap items-center gap-2 text-xs font-extrabold tracking-wide text-slate-200">
             <Radio className="h-4 w-4 shrink-0 text-emerald-400" />
-            <span>Siaran Hari Pertandingan · Pekan {matchweek}</span>
+            <span>
+              Siaran Hari Pertandingan ·{' '}
+              {matchweek === 0 || matchResult.isFriendlyMatch
+                ? 'Pra-Musim · Uji Coba'
+                : `Pekan ${matchweek}`}
+            </span>
             {matchResult.rivalry.isRivalry && (
               <span className="inline-flex items-center gap-1 rounded-full border border-amber-400/50 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200">
                 <Swords className="h-3 w-3" />
@@ -5227,7 +5232,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                     {renderPitchWeatherBadge()}
                   </div>
                   <span className="font-mono text-[11px] text-slate-400">
-                    Pra-Laga · Pekan {matchweek} / 38
+                    {matchweek === 0 || matchResult.isFriendlyMatch
+                      ? 'Pra-Laga · Pra-Musim · Uji Coba'
+                      : `Pra-Laga · Pekan ${matchweek} / 38`}
                   </span>
                 </div>
 
@@ -5429,7 +5436,10 @@ export const MatchdayBroadcastOverlay: React.FC<
                           Head-to-Head &amp; Keunggulan Formasi
                         </h2>
                         <p className="text-xs text-slate-400">
-                          {homeName} vs {awayName} · Pekan {matchweek}
+                          {homeName} vs {awayName} ·{' '}
+                          {matchweek === 0 || matchResult.isFriendlyMatch
+                            ? 'Pra-Musim · Uji Coba'
+                            : `Pekan ${matchweek}`}
                         </p>
                       </div>
                       <button
@@ -6454,7 +6464,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                           <span>Liputan Media Pasca Laga</span>
                         </span>
                         <span className="font-mono text-[10px] text-slate-400">
-                          Pekan {matchweek}
+                          {matchweek === 0 || matchResult.isFriendlyMatch
+                            ? 'Pra-Musim · Uji Coba'
+                            : `Pekan ${matchweek}`}
                         </span>
                       </div>
                       <p className="mt-1 text-xs leading-relaxed text-slate-300">
@@ -6625,7 +6637,10 @@ export const MatchdayBroadcastOverlay: React.FC<
                           Rincian Statistik &amp; Bola Mati
                         </h2>
                         <p className="text-xs text-slate-400">
-                          {homeName} {matchResult.homeGoals} - {matchResult.awayGoals} {awayName} · Pekan {matchweek}
+                          {homeName} {matchResult.homeGoals} - {matchResult.awayGoals} {awayName} ·{' '}
+                          {matchweek === 0 || matchResult.isFriendlyMatch
+                            ? 'Pra-Musim · Uji Coba'
+                            : `Pekan ${matchweek}`}
                         </p>
                       </div>
                       <button
@@ -6860,7 +6875,10 @@ export const MatchdayBroadcastOverlay: React.FC<
                           Rating Lengkap Semua Pemain
                         </h2>
                         <p className="text-xs text-slate-400">
-                          Skala 1.0–10.0 berdasarkan kontribusi di lapangan · Pekan {matchweek}
+                          Skala 1.0–10.0 berdasarkan kontribusi di lapangan ·{' '}
+                          {matchweek === 0 || matchResult.isFriendlyMatch
+                            ? 'Pra-Musim · Uji Coba'
+                            : `Pekan ${matchweek}`}
                         </p>
                       </div>
                       <button
@@ -7034,7 +7052,9 @@ export const MatchdayBroadcastOverlay: React.FC<
                       <div>
                         <h2 className="font-display text-lg font-bold text-white">
                           {weeklyMediaDigest?.editionTitle ??
-                            `Berita & Medsos Pekan ${matchweek}`}
+                            (matchweek === 0 || matchResult.isFriendlyMatch
+                              ? 'Berita & Medsos Pra-Musim · Uji Coba'
+                              : `Berita & Medsos Pekan ${matchweek}`)}
                         </h2>
                         <p className="text-xs text-slate-400">
                           Hasil lengkap liga &amp; sorotan berita pekan ini
@@ -7052,7 +7072,11 @@ export const MatchdayBroadcastOverlay: React.FC<
 
                     {!weeklyMediaDigest ? (
                       <p className="text-xs text-slate-300">
-                        Menyiapkan rangkuman berita liga Pekan {matchweek}...
+                        Menyiapkan rangkuman berita{' '}
+                        {matchweek === 0 || matchResult.isFriendlyMatch
+                          ? 'Pra-Musim · Uji Coba'
+                          : `liga Pekan ${matchweek}`}
+                        ...
                       </p>
                     ) : (
                       <div className="space-y-4">

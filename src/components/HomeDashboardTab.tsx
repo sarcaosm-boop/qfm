@@ -62,6 +62,7 @@ interface HomeDashboardTabProps {
     dynamicRivalryTierLabel?: string;
     stadiumName: string;
     effectiveAtmosphere: number;
+    isFriendly?: boolean;
   } | null;
   atmosphere: ClubAtmosphereState;
   latestDigest?: WeeklyLeagueMediaDigest | null;
@@ -149,13 +150,16 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
   const mediaArticles = (latestDigest?.newsArticles ?? []).filter(
     (a) => !publishedNewsIds.has(a.id)
   );
+  const isFriendlyMatch = currentWeek === 0 || Boolean(nextMatch?.isFriendly);
   const fallbackHeadline = isSeasonFinished
     ? `Musim ${season} telah berakhir. Saatnya evaluasi akhir musim dan susun skuad baru.`
-    : calendarInfo && !calendarInfo.hasLeagueMatch
-      ? `${calendarInfo.displayLabel} • ${calendarState?.seasonYear ?? ''} — ${calendarInfo.phaseTitle}`
-      : currentWeek <= 1
-        ? `Musim ${season} resmi dimulai! Siapkan susunan pemain terbaik ${gamerClub.name} untuk laga pembuka.`
-        : `Pekan ${currentWeek - 1} tuntas. Pantau hasil laga, klasemen, dan kabar terbaru.`;
+    : isFriendlyMatch
+      ? `Laga Uji Coba Pra-Musim! Uji formasi dan tingkatkan match sharpness ${gamerClub.name} sebelum Pekan 1 Liga.`
+      : calendarInfo && !calendarInfo.hasLeagueMatch
+        ? `${calendarInfo.displayLabel} • ${calendarState?.seasonYear ?? ''} — ${calendarInfo.phaseTitle}`
+        : currentWeek <= 1
+          ? `Musim ${season} resmi dimulai! Siapkan susunan pemain terbaik ${gamerClub.name} untuk laga pembuka.`
+          : `Pekan ${currentWeek - 1} tuntas. Pantau hasil laga, klasemen, dan kabar terbaru.`;
 
   return (
     <div className="space-y-3">
@@ -374,9 +378,11 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
               <span className="font-mono text-[11px] font-bold uppercase tracking-wide text-emerald-400">
                 {isSeasonFinished
                   ? `Akhir Musim ${season}`
-                  : calendarInfo && !calendarInfo.hasLeagueMatch
-                    ? calendarInfo.displayLabel
-                    : `Laga ${calendarInfo?.leagueMatchdayNumber ?? currentWeek}/38`}
+                  : isFriendlyMatch
+                    ? 'Pra-Musim · Uji Coba'
+                    : calendarInfo && !calendarInfo.hasLeagueMatch
+                      ? calendarInfo.displayLabel
+                      : `Laga ${calendarInfo?.leagueMatchdayNumber ?? currentWeek}/38`}
               </span>
               {!isSeasonFinished &&
                 (nextMatch?.dynamicRivalryTierLabel || nextMatch?.isRivalry) && (
@@ -411,7 +417,7 @@ export const HomeDashboardTab: React.FC<HomeDashboardTabProps> = ({
                   <ArrowRight className="h-4 w-4" />
                 </button>
               </div>
-            ) : calendarInfo && !calendarInfo.hasLeagueMatch && onAdvanceCalendarWeek ? (
+            ) : !isFriendlyMatch && calendarInfo && !calendarInfo.hasLeagueMatch && onAdvanceCalendarWeek ? (
               <div className="mt-3 space-y-3">
                 <h2 className="font-display text-base font-extrabold text-white">
                   {calendarInfo.phaseTitle}

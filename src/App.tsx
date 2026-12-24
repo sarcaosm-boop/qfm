@@ -70,6 +70,7 @@ import {
 } from './engine/refereeScrutinyEngine';
 import {
   evaluateAutonomousCoachSquadRotation,
+  evaluateCoachSquadRotation,
   type CoachRotationMatchReport,
 } from './engine/coachRotationEngine';
 import { CoachMarketTab } from './components/CoachMarketTab';
@@ -120,6 +121,7 @@ import {
   commitMatchweekResultsToSeason,
   computeLeagueStandings,
   createEmptyLeagueHistory,
+  createPreSeasonFriendlyFixture,
   ensureLeagueClubsSquadCompliance,
   executeDirectCoachBarter,
   extractSeasonHeadToHeadFromFixtures,
@@ -249,6 +251,7 @@ import {
   autoSealSeasonIntoDynastyLedger,
   autoSealSeasonIntoDynastyLedgerAsync,
   computeAwardsSnapshotFromCalibrated,
+  createEmptyDynastyLedger,
   loadDynastyLedger,
   loadDynastyLedgerAsync,
   loadPlayerCareerStatsMap,
@@ -350,6 +353,7 @@ import {
   listAllCareerSaveSlotsCached,
   loadFromSpecificSlot,
   parseCareerJsonImportString,
+  purgeAllSaveDataForNewGame,
   type SaveSlotId,
 } from './engine/offlineSaveStorage';
 import { migrateLegacyLocalStorageToIndexedDb } from './utils/indexedDbStorage';
@@ -1054,7 +1058,7 @@ function evaluateAndApplyWeeklyConditionalEvents(params: {
   return runGrandUnifiedCycleInApp(params);
 }
 
-function createInitialState(): GameState {
+function createInitialState(options?: { fresh?: boolean }): GameState {
   const db = createInitialGameDatabase();
   const initialCareerSeed = generateUniqueCareerSeed('new_career');
   return {
@@ -1085,7 +1089,9 @@ function createInitialState(): GameState {
     calendarState: createInitialSeasonCalendar(2026),
     leagueHistory: {
       ...createEmptyLeagueHistory(db.clubs),
-      allTimeHeadToHead: readAllTimeHeadToHeadStorageCached(),
+      allTimeHeadToHead: options?.fresh
+        ? {}
+        : readAllTimeHeadToHeadStorageCached(),
       committedMatchweekKeys: [],
     },
   };
@@ -1535,10 +1541,27 @@ export function App() {
         (f.homeClubId === gamerClub.id || f.awayClubId === gamerClub.id)
     );
     if (!fix) return null;
-    const home = state.clubs[fix.homeClubId];
-    const away = state.clubs[fix.awayClubId];
+    const home =
+      state.clubs[fix.homeClubId] ??
+      (fix.externalOpponentClub?.club.id === fix.homeClubId
+        ? fix.externalOpponentClub.club
+        : undefined);
+    const away =
+      state.clubs[fix.awayClubId] ??
+      (fix.externalOpponentClub?.club.id === fix.awayClubId
+        ? fix.externalOpponentClub.club
+        : undefined);
     if (!home || !away) return null;
-    const rivalry = evaluateClubRivalry(home, away);
+    const isFriendly = fix.matchType === 'FRIENDLY' || fix.matchweek === 0;
+    const rivalry = isFriendly
+      ? {
+          isRivalry: false,
+          rivalryName: undefined,
+          intensity: 'NONE' as const,
+          tensionMultiplier: 1,
+          preMatchStory: 'Laga uji coba pra-musim untuk meningkatkan match sharpness dan adaptasi taktik pelatih.',
+        }
+      : evaluateClubRivalry(home, away);
     const recentWins = (home.recentForm ?? []).filter(
       (rf) => rf.result === 'W'
     ).length;
@@ -1552,12 +1575,13 @@ export function App() {
     const opponentId = fix.homeClubId === gamerClub.id ? fix.awayClubId : fix.homeClubId;
     const dynamicRivalryMod = getRivalryModifiersForOpponent({
       opponentClubId: opponentId,
-      rivalries: state.dynamicRivalries ?? [],
+      rivalries: isFriendly ? [] : state.dynamicRivalries ?? [],
     });
     return {
       fixture: fix,
       home,
       away,
+      isFriendly,
       rivalry,
       dynamicRivalryMod,
       supporterImpact,
@@ -1568,6 +1592,41 @@ export function App() {
     state.currentWeek,
     state.clubs,
     state.dynamicRivalries,
+  ]);
+
+  const gamerCoachRotationPreview = useMemo(() => {
+    if (!gamerClub) return null;
+    const isFriendly =
+      state.currentWeek === 0 || Boolean(nextMatchPreview?.isFriendly);
+    const opponentClub = nextMatchPreview
+      ? nextMatchPreview.home.id === gamerClub.id
+        ? nextMatchPreview.away
+        : nextMatchPreview.home
+      : null;
+    const isBigMatchOrRivalry = Boolean(
+      !isFriendly &&
+        (nextMatchPreview?.rivalry.isRivalry ||
+          nextMatchPreview?.dynamicRivalryMod.hasRivalry)
+    );
+    const isNonCrucialLateSeason = !isFriendly && state.currentWeek >= 32;
+    return evaluateCoachSquadRotation({
+      club: gamerClub,
+      opponentClub,
+      coach: state.coaches[gamerClub.coachId],
+      formation: state.formations[gamerClub.formationId],
+      players: state.players,
+      matchweek: state.currentWeek,
+      matchType: isFriendly ? 'FRIENDLY' : 'LEAGUE',
+      isBigMatchOrRivalry,
+      isNonCrucialLateSeason,
+    });
+  }, [
+    gamerClub,
+    nextMatchPreview,
+    state.coaches,
+    state.formations,
+    state.players,
+    state.currentWeek,
   ]);
 
   const gamerSquadEligibility = useMemo(() => {
@@ -1723,8 +1782,23 @@ export function App() {
       };
     }
     const { homeClubId, awayClubId } = activeMatchdayBroadcast.gamerResult;
-    const clubsLookup = activeMatchdayBroadcast.preCommitClubs ?? state.clubs;
-    const playersLookup = activeMatchdayBroadcast.preMatchPlayers ?? state.players;
+    const broadcastFix = state.fixtures.find(
+      (f) =>
+        f.matchweek === activeMatchdayBroadcast.matchweek &&
+        f.homeClubId === homeClubId &&
+        f.awayClubId === awayClubId
+    );
+    const extOpp = broadcastFix?.externalOpponentClub;
+    const clubsLookup: Record<string, ClubState> = {
+      ...(activeMatchdayBroadcast.preCommitClubs ?? state.clubs),
+      ...(extOpp ? { [extOpp.club.id]: extOpp.club } : {}),
+    };
+    const playersLookup: Record<string, Player> = {
+      ...(activeMatchdayBroadcast.preMatchPlayers ?? state.players),
+      ...(extOpp
+        ? Object.fromEntries(extOpp.players.map((p) => [p.id, p]))
+        : {}),
+    };
     const hClub = clubsLookup[homeClubId];
     const aClub = clubsLookup[awayClubId];
 
@@ -2407,19 +2481,24 @@ export function App() {
     activeLockedRecordRef.current = null;
     setLockedMatchSession(null);
     setActiveMatchdayBroadcast(null);
+    await purgeAllSaveDataForNewGame();
     await deleteSaveSlot(AUTOSAVE_KEY);
     await clearCareerSaveOffline();
+    setClubAtmosphere(ensureClubAtmosphereState(null));
+    setCbaStore({});
+    setDynastyLedgerState(createEmptyDynastyLedger());
+    setLastFinancialLedger(null);
     await refreshSaveSummaries();
     setNewCareerConfirmOpen(false);
     setSetupStep('MENU');
-    const fresh = createInitialState();
+    const fresh = createInitialState({ fresh: true });
     lastAutoSavedStateRef.current = fresh;
     setState(fresh);
     setTutorialSession(
       createInteractiveTutorialSession('WITHOUT_TUTORIAL', 'ORIGINAL_ROSTERS')
     );
     setActiveTab('HOME');
-    notify('success', 'Kembali ke menu utama. Pilih mode karier baru.');
+    notify('success', 'Data karier lama dibersihkan total. Pilih mode karier baru.');
   };
 
   const handleExportOfflineJson = () => {
@@ -2483,16 +2562,29 @@ export function App() {
   // SCREEN 1: DIRECT CLUB SELECTION -> DASHBOARD
   // ============================================================================
 
-  const handleSelectClub = (
+  const handleSelectClub = async (
     clubId: string,
     startMode: CareerStartMode = 'ORIGINAL_ROSTERS',
     tutorialChoice: TutorialPreferenceChoice = 'WITH_TUTORIAL'
   ) => {
-    const selectedClub = state.clubs[clubId];
+    if (!state.clubs[clubId]) return;
+
+    await purgeAllSaveDataForNewGame();
+    activeLockedRecordRef.current = null;
+    setLockedMatchSession(null);
+    setActiveMatchdayBroadcast(null);
+    setClubAtmosphere(ensureClubAtmosphereState(null));
+    setCbaStore({});
+    setDynastyLedgerState(createEmptyDynastyLedger());
+    setLastFinancialLedger(null);
+
+    const freshBase = createInitialState({ fresh: true });
+    lastAutoSavedStateRef.current = freshBase;
+    const selectedClub = freshBase.clubs[clubId];
     if (!selectedClub) return;
 
     const preparedClubs: Record<string, ClubState> = {};
-    for (const c of Object.values(state.clubs)) {
+    for (const c of Object.values(freshBase.clubs)) {
       preparedClubs[c.id] = {
         ...c,
         startingXI: [...c.startingXI],
@@ -2503,7 +2595,7 @@ export function App() {
 
     const initialized = initializeLeagueRosterContracts({
       clubs: preparedClubs,
-      players: state.players,
+      players: freshBase.players,
       seasonYear: 1,
     });
     const nextClubs = initialized.clubs;
@@ -2538,7 +2630,7 @@ export function App() {
         })
       );
 
-      const extraCoachPool = Object.values(state.coaches)
+      const extraCoachPool = Object.values(freshBase.coaches)
         .filter((c) => !isInterimCoach(c))
         .map((c) => toDynastyCoachEntity(c));
 
@@ -2554,10 +2646,10 @@ export function App() {
 
       const newCareerSeed = generateUniqueCareerSeed(clubId);
       const nextState: GameState = {
-        ...state,
+        ...freshBase,
         screen: 'INAUGURAL_DRAFT_ROOM',
         season: 1,
-        currentWeek: 1,
+        currentWeek: 0,
         careerSeed: newCareerSeed,
         careerId: `career_${clubId}_${newCareerSeed}`,
         clubs: nextClubs,
@@ -2573,6 +2665,11 @@ export function App() {
         calendarState: createInitialSeasonCalendar(2026),
         publishedMediaNews: [],
         publishedMediaTemplateIds: [],
+        leagueHistory: {
+          ...createEmptyLeagueHistory(nextClubs),
+          allTimeHeadToHead: {},
+          committedMatchweekKeys: [],
+        },
       };
 
       setState(nextState);
@@ -2651,7 +2748,16 @@ export function App() {
       };
     }
 
-    const fixtures = generate38WeekSchedule(Object.keys(nextClubs));
+    const newCareerSeed = generateUniqueCareerSeed(clubId);
+    const leagueFixtures = generate38WeekSchedule(Object.keys(nextClubs));
+    const preSeasonFriendly = createPreSeasonFriendlyFixture({
+      season: 1,
+      gamerClub: nextClubs[clubId],
+      allFormationIds: Object.keys(freshBase.formations),
+      allStrategyIds: Object.keys(freshBase.strategies),
+      careerSeed: newCareerSeed,
+    });
+    const fixtures = [preSeasonFriendly, ...leagueFixtures];
     const freshCba = seedClubCbaState(nextClubs[clubId], nextPlayers, 1);
 
     setCbaStore((prevStore) => {
@@ -2660,12 +2766,11 @@ export function App() {
       return nextStore;
     });
 
-    const newCareerSeed = generateUniqueCareerSeed(clubId);
     const baseNextState: GameState = {
-      ...state,
+      ...freshBase,
       screen: 'DASHBOARD',
       season: 1,
-      currentWeek: 1,
+      currentWeek: 0,
       careerSeed: newCareerSeed,
       careerId: `career_${clubId}_${newCareerSeed}`,
       clubs: nextClubs,
@@ -2683,6 +2788,11 @@ export function App() {
       conditionalEventState: undefined,
       publishedMediaNews: [],
       publishedMediaTemplateIds: [],
+      leagueHistory: {
+        ...createEmptyLeagueHistory(nextClubs),
+        allTimeHeadToHead: {},
+        committedMatchweekKeys: [],
+      },
     };
 
     const evaluatedInitial = evaluateAndApplyWeeklyConditionalEvents({
@@ -2961,12 +3071,20 @@ export function App() {
       });
     }
 
-    const fixtures = generate38WeekSchedule(Object.keys(nextClubs));
+    const leagueFixtures = generate38WeekSchedule(Object.keys(nextClubs));
+    const preSeasonFriendly = createPreSeasonFriendlyFixture({
+      season: 1,
+      gamerClub: nextClubs[gamerClub.id],
+      allFormationIds: Object.keys(state.formations),
+      allStrategyIds: Object.keys(state.strategies),
+      careerSeed: state.careerSeed,
+    });
+    const fixtures = [preSeasonFriendly, ...leagueFixtures];
     const baseNextState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: 1,
-      currentWeek: 1,
+      currentWeek: 0,
       clubs: nextClubs,
       players: nextPlayers,
       coaches: nextCoaches,
@@ -2981,6 +3099,11 @@ export function App() {
       conditionalEventState: undefined,
       publishedMediaNews: [],
       publishedMediaTemplateIds: [],
+      leagueHistory: {
+        ...createEmptyLeagueHistory(nextClubs),
+        allTimeHeadToHead: {},
+        committedMatchweekKeys: [],
+      },
     };
 
     const evaluatedInitial = evaluateAndApplyWeeklyConditionalEvents({
@@ -3748,11 +3871,23 @@ export function App() {
         [...gClub.startingXI, ...gClub.bench],
         nextPlayers
       );
-      const fixtures = generate38WeekSchedule(Object.keys(prev.clubs));
+      const leagueFixtures = generate38WeekSchedule(Object.keys(prev.clubs));
+      const preSeasonFriendly = createPreSeasonFriendlyFixture({
+        season: prev.season,
+        gamerClub: {
+          ...gClub,
+          captainId: defaultCaptains.captainId,
+          viceCaptainId: defaultCaptains.viceCaptainId,
+        },
+        allFormationIds: Object.keys(prev.formations),
+        allStrategyIds: Object.keys(prev.strategies),
+        careerSeed: prev.careerSeed,
+      });
+      const fixtures = [preSeasonFriendly, ...leagueFixtures];
       return {
         ...prev,
         screen: 'DASHBOARD',
-        currentWeek: 1,
+        currentWeek: 0,
         clubs: {
           ...prev.clubs,
           [gClub.id]: {
@@ -3770,7 +3905,7 @@ export function App() {
     });
     notify(
       'success',
-      'Musim 1 dimulai! Jadwal 38 pekan dirilis.'
+      'Pra-Musim dimulai! Mainkan 1 laga uji coba sebelum Pekan 1 Liga.'
     );
   };
 
@@ -4001,6 +4136,32 @@ export function App() {
           ? state.players[tgtId]
           : null;
 
+    // Blok penempatan GK <-> outfield pada slot GK (indeks 0 Starting XI)
+    const activeForm = state.formations[gamerClub.formationId];
+    const isGkSlot = (s: { list: 'startingXI' | 'bench'; index: number }) =>
+      s.list === 'startingXI' &&
+      (s.index === 0 || activeForm?.slots[s.index]?.pos === 'GK');
+    const srcP = state.players[srcId];
+    const tgtP = state.players[tgtId];
+    if (srcP && tgtP && (isGkSlot(source) || isGkSlot(target))) {
+      const srcIntoGk = isGkSlot(target);
+      const tgtIntoGk = isGkSlot(source);
+      if (srcIntoGk && srcP.primaryPos !== 'GK') {
+        notify(
+          'error',
+          `Slot kiper wajib diisi GK (${srcP.name} adalah ${srcP.primaryPos}).`
+        );
+        return;
+      }
+      if (tgtIntoGk && tgtP.primaryPos !== 'GK') {
+        notify(
+          'error',
+          `Slot kiper wajib diisi GK (${tgtP.name} adalah ${tgtP.primaryPos}).`
+        );
+        return;
+      }
+    }
+
     if (playerEnteringXI) {
       const susp = getPlayerSuspendedRemaining(playerEnteringXI);
       const inj = getPlayerInjuredRemaining(playerEnteringXI);
@@ -4122,6 +4283,66 @@ export function App() {
     });
 
     notify('success', `Ditukar: ${srcName} ⇄ ${tgtName}`);
+  };
+
+  const handleToggleCoachRotationDelegation = () => {
+    if (!gamerClub) return;
+    const nextEnabled = !gamerClub.coachRotationDelegated;
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [club.id]: {
+            ...club,
+            coachRotationDelegated: nextEnabled,
+          },
+        },
+      };
+    });
+    notify(
+      'success',
+      nextEnabled
+        ? 'Delegasi Rotasi Pelatih diaktifkan — pelatih akan otomatis merotasi pemain saat kick-off sesuai syarat stamina, kartu & kebugaran.'
+        : 'Delegasi Rotasi Pelatih dinonaktifkan — susunan pemain sepenuhnya manual.'
+    );
+  };
+
+  const handleApplyCoachRotation = () => {
+    if (!gamerClub || !gamerCoachRotationPreview) return;
+    if (gamerCoachRotationPreview.swaps.length === 0) {
+      notify(
+        'success',
+        'Susunan sudah optimal menurut evaluasi rotasi pelatih saat ini.'
+      );
+      return;
+    }
+    setState((prev) => {
+      const club = prev.clubs[gamerClub.id];
+      if (!club) return prev;
+      return {
+        ...prev,
+        clubs: {
+          ...prev.clubs,
+          [club.id]: {
+            ...club,
+            startingXI: [...gamerCoachRotationPreview.rotatedClub.startingXI],
+            bench: [...gamerCoachRotationPreview.rotatedClub.bench],
+          },
+        },
+      };
+    });
+    const swapCount = gamerCoachRotationPreview.swaps.length;
+    const previewReasons = gamerCoachRotationPreview.swaps
+      .slice(0, 2)
+      .map((s) => `${s.outPlayerName} → ${s.inPlayerName} (${s.reasonLabel})`)
+      .join(' · ');
+    notify(
+      'success',
+      `Rotasi pelatih diterapkan (${swapCount} perubahan): ${previewReasons}`
+    );
   };
 
   const handleAutoReplaceUnavailableStarters = () => {
@@ -4614,17 +4835,21 @@ export function App() {
   const handleSimulateCurrentWeek = () => {
     stadiumAudioEngine.unlockAudioContext();
     if (activeMatchdayBroadcast) return;
-    if (!activeCalendarInfo.hasLeagueMatch) {
+    const prev = state;
+    const weekFixtures = prev.fixtures.filter(
+      (f) => f.matchweek === prev.currentWeek && !f.played
+    );
+    const isFriendlyWeek =
+      prev.currentWeek === 0 ||
+      (weekFixtures.length > 0 &&
+        weekFixtures.every((f) => f.matchType === 'FRIENDLY'));
+    if (!isFriendlyWeek && !activeCalendarInfo.hasLeagueMatch) {
       notify(
         'error',
         `${activeCalendarInfo.displayLabel} adalah ${activeCalendarInfo.phaseTitle} tanpa laga liga. Tekan Lanjut ke Pekan Berikutnya terlebih dahulu.`
       );
       return;
     }
-    const prev = state;
-    const weekFixtures = prev.fixtures.filter(
-      (f) => f.matchweek === prev.currentWeek && !f.played
-    );
     if (weekFixtures.length === 0) return;
 
     const weekKey = getMatchweekCommitKey(prev.season, prev.currentWeek);
@@ -4732,9 +4957,9 @@ export function App() {
     });
     const simPlayers: Record<string, Player> = { ...leagueCompliance.players };
 
-    // Saat Kick-off berhasil ditekan, catat panggilan hari pertandingan pemain Two-Way U-21 (daftar 18 pemain)
+    // Saat Kick-off berhasil ditekan (laga liga resmi), catat panggilan hari pertandingan pemain Two-Way U-21 (daftar 18 pemain)
     let twoWaySyncPlayers: Record<string, Player> = {};
-    if (gamerClubEntry && activeCbaState) {
+    if (!isFriendlyWeek && gamerClubEntry && activeCbaState) {
       const gamerMatchday18Ids = [
         ...gamerClubEntry.startingXI.slice(0, 11),
         ...gamerClubEntry.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX),
@@ -4814,27 +5039,48 @@ export function App() {
     const allFormationIds = Object.keys(prev.formations);
     const allStrategyIds = Object.keys(prev.strategies);
 
+    const matchSimCoaches: Record<string, Coach> = { ...prev.coaches };
+    for (const fix of weekFixtures) {
+      const ext = fix.externalOpponentClub;
+      if (!ext) continue;
+      nextClubs[ext.club.id] = {
+        ...ext.club,
+        startingXI: [...ext.club.startingXI],
+        bench: [...ext.club.bench],
+      };
+      matchSimCoaches[ext.coach.id] = ext.coach;
+      for (const ep of ext.players) {
+        simPlayers[ep.id] = ep;
+        canPlayThisWeek[ep.id] =
+          getPlayerInjuredRemaining(ep) === 0 &&
+          getPlayerSuspendedRemaining(ep) === 0;
+      }
+    }
+
     const buildClubSetup = (
       club: ClubState,
       isHomeMatch: boolean,
       opponentClubId: string
     ) => {
-      const rivalryMod = club.isGamer
+      const rivalryMod = club.isGamer && !isFriendlyWeek
         ? getRivalryModifiersForOpponent({
             opponentClubId,
             rivalries: prev.dynamicRivalries ?? [],
           })
         : undefined;
       if (!club.isGamer) {
-        return buildClubSetupForMatch({
+        const aiSetup = buildClubSetupForMatch({
           club,
           players: simPlayers,
-          coaches: prev.coaches,
+          coaches: matchSimCoaches,
           formations: prev.formations,
           strategies: prev.strategies,
           canPlayThisWeek,
           preserveClubTactics: true,
         });
+        return isFriendlyWeek
+          ? { ...aiSetup, isFriendlyMatch: true }
+          : aiSetup;
       }
       const boundedMult = computeBoundedAtmosphereMultiplier({
         atmosphere: ensureClubAtmosphereState(clubAtmosphere),
@@ -4855,7 +5101,7 @@ export function App() {
       const setup = buildClubSetupForMatch({
         club,
         players: adjustedPlayers,
-        coaches: prev.coaches,
+        coaches: matchSimCoaches,
         formations: prev.formations,
         strategies: prev.strategies,
         canPlayThisWeek,
@@ -4866,6 +5112,7 @@ export function App() {
         campTacticalBonus: activeCalendarState.activeCampTacticalBonus,
         campInjuryReduction: activeCalendarState.activeCampInjuryReduction,
         rivalryModifiers: rivalryMod,
+        ...(isFriendlyWeek ? { isFriendlyMatch: true } : {}),
       };
     };
 
@@ -4904,29 +5151,39 @@ export function App() {
           (awayClub.isGamer && r.opponentClubId === homeClub.id)
       );
 
-      // Rotasi pemain otonom oleh pelatih kepala sebelum kickoff (bisa positif/negatif)
+      // Rotasi pemain oleh pelatih kepala sebelum kickoff (delegasi deterministik untuk klub user bila aktif)
       const isPlayerAvailable = (p: Player) => Boolean(canPlayThisWeek[p.id]);
-      const homeRot = evaluateAutonomousCoachSquadRotation({
-        club: homeClub,
-        opponentClub: awayClub,
-        coach: prev.coaches[homeClub.coachId],
-        players: simPlayers,
-        matchweek: prev.currentWeek,
-        isRivalry: isDynRivalry,
-        canPlayThisWeek: isPlayerAvailable,
-        careerSeed: prev.careerSeed ?? 202607,
-      });
+      const runClubRotation = (c: ClubState, opp: ClubState) => {
+        const coach = matchSimCoaches[c.coachId];
+        if (c.isGamer && c.coachRotationDelegated) {
+          return evaluateCoachSquadRotation({
+            club: c,
+            opponentClub: opp,
+            coach,
+            formation: prev.formations[c.formationId],
+            players: simPlayers,
+            matchweek: prev.currentWeek,
+            matchType: isFriendlyWeek ? 'FRIENDLY' : 'LEAGUE',
+            isBigMatchOrRivalry: !isFriendlyWeek && isDynRivalry,
+            isNonCrucialLateSeason: !isFriendlyWeek && prev.currentWeek >= 32,
+            canPlayThisWeek: isPlayerAvailable,
+          });
+        }
+        return evaluateAutonomousCoachSquadRotation({
+          club: c,
+          opponentClub: opp,
+          coach,
+          players: simPlayers,
+          matchweek: prev.currentWeek,
+          isRivalry: !isFriendlyWeek && isDynRivalry,
+          canPlayThisWeek: isPlayerAvailable,
+          careerSeed: prev.careerSeed ?? 202607,
+        });
+      };
+
+      const homeRot = runClubRotation(homeClub, awayClub);
       homeClub = homeRot.rotatedClub;
-      const awayRot = evaluateAutonomousCoachSquadRotation({
-        club: awayClub,
-        opponentClub: homeClub,
-        coach: prev.coaches[awayClub.coachId],
-        players: simPlayers,
-        matchweek: prev.currentWeek,
-        isRivalry: isDynRivalry,
-        canPlayThisWeek: isPlayerAvailable,
-        careerSeed: prev.careerSeed ?? 202607,
-      });
+      const awayRot = runClubRotation(awayClub, homeClub);
       awayClub = awayRot.rotatedClub;
 
       const homeSetup = buildClubSetup(homeClub, true, awayClub.id);
@@ -4943,31 +5200,37 @@ export function App() {
       });
       localRefLastWeek[assignedRef.id] = prev.currentWeek;
 
-      const allTimeRecord =
-        mergedAllTimeHeadToHead[getCanonicalPairKey(homeClub.id, awayClub.id)];
-      const headToHeadEval = evaluateSeasonHeadToHead(
-        homeClub.id,
-        homeClub.name,
-        awayClub.id,
-        awayClub.name,
-        seasonHeadToHead,
-        allTimeRecord
-      );
+      const allTimeRecord = isFriendlyWeek
+        ? undefined
+        : mergedAllTimeHeadToHead[getCanonicalPairKey(homeClub.id, awayClub.id)];
+      const headToHeadEval = isFriendlyWeek
+        ? null
+        : evaluateSeasonHeadToHead(
+            homeClub.id,
+            homeClub.name,
+            awayClub.id,
+            awayClub.name,
+            seasonHeadToHead,
+            allTimeRecord
+          );
       const res = simulateQuantumMatch(
         homeSetup,
         awaySetup,
         prev.quantumMatrix,
-        seasonHeadToHead,
+        isFriendlyWeek ? [] : seasonHeadToHead,
         allTimeRecord,
         playerSeasonContexts,
         assignedRef
       );
+      if (isFriendlyWeek) {
+        res.isFriendlyMatch = true;
+      }
       if (homeClub.isGamer && homeRot.report) {
         res.coachRotationSummary = homeRot.report;
       } else if (awayClub.isGamer && awayRot.report) {
         res.coachRotationSummary = awayRot.report;
       }
-      if (headToHeadEval.allTimeRecord && !res.headToHead.allTimeRecord) {
+      if (headToHeadEval?.allTimeRecord && !res.headToHead.allTimeRecord) {
         res.headToHead.allTimeRecord = headToHeadEval.allTimeRecord;
       }
       weekResults.push(res);
@@ -5149,6 +5412,11 @@ export function App() {
       bundle: ActiveMatchdayBroadcast,
       baseState: GameState
     ): GameState => {
+      const isFriendlyMatchweek =
+        bundle.matchweek === 0 ||
+        (bundle.weekResults.length > 0 &&
+          bundle.weekResults.every((r) => Boolean(r.isFriendlyMatch)));
+
       const commitResult = commitMatchweekResultsToSeason({
         season: bundle.season,
         matchweek: bundle.matchweek,
@@ -5170,12 +5438,41 @@ export function App() {
           bundle.pitchAndWeather ?? bundle.gamerResult?.pitchAndWeather,
       });
 
+      const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
+
+      if (isFriendlyMatchweek) {
+        const week1Cal = findCalendarWeekForLeagueMatchday(1);
+        const nextCalAfterFriendly: SeasonCalendarState | undefined =
+          baseState.calendarState
+            ? {
+                ...baseState.calendarState,
+                currentWeekOfYear: week1Cal
+                  ? week1Cal.weekOfYear
+                  : Math.max(baseState.calendarState.currentWeekOfYear, 34),
+              }
+            : baseState.calendarState;
+        const friendlyNextState: GameState = {
+          ...baseState,
+          currentWeek: 1,
+          clubs: commitResult.clubs,
+          coaches: commitResult.coaches,
+          players: commitResult.players,
+          fixtures: commitResult.fixtures,
+          lastWeekResults: bundle.weekResults,
+          lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
+          leagueHistory: commitResult.leagueHistory,
+          committedMatchweekKeys: commitResult.committedMatchweekKeys,
+          calendarState: nextCalAfterFriendly,
+        };
+        void persistOfflineCareerSnapshot(friendlyNextState);
+        return friendlyNextState;
+      }
+
       void writeAllTimeHeadToHeadStorage(
         commitResult.leagueHistory.allTimeHeadToHead ??
           bundle.mergedAllTimeHeadToHead
       );
 
-      const nextWeek = bundle.matchweek < 38 ? bundle.matchweek + 1 : 38;
       const gClubForCal = Object.values(commitResult.clubs).find((c) => c.isGamer);
       const advancedCalendar =
         gClubForCal && baseState.calendarState
@@ -5407,6 +5704,11 @@ export function App() {
       };
     }
 
+    const isFriendlyMatchweek =
+      bundle.matchweek === 0 ||
+      (bundle.weekResults.length > 0 &&
+        bundle.weekResults.every((r) => Boolean(r.isFriendlyMatch)));
+
     const commitResult = commitMatchweekResultsToSeason({
       season: bundle.season,
       matchweek: bundle.matchweek,
@@ -5427,6 +5729,38 @@ export function App() {
       pitchAndWeather:
         bundle.pitchAndWeather ?? bundle.gamerResult?.pitchAndWeather,
     });
+
+    if (isFriendlyMatchweek) {
+      const week1Cal = findCalendarWeekForLeagueMatchday(1);
+      const nextCalAfterFriendly: SeasonCalendarState | undefined =
+        state.calendarState
+          ? {
+              ...state.calendarState,
+              currentWeekOfYear: week1Cal
+                ? week1Cal.weekOfYear
+                : Math.max(state.calendarState.currentWeekOfYear, 34),
+            }
+          : state.calendarState;
+      const friendlyNextState: GameState = {
+        ...state,
+        currentWeek: 1,
+        clubs: commitResult.clubs,
+        coaches: commitResult.coaches,
+        players: commitResult.players,
+        fixtures: commitResult.fixtures,
+        lastWeekResults: bundle.weekResults,
+        lastWeekMediaDigest: commitResult.weeklyMediaDigest ?? null,
+        leagueHistory: commitResult.leagueHistory,
+        committedMatchweekKeys: commitResult.committedMatchweekKeys,
+        calendarState: nextCalAfterFriendly,
+      };
+      setState(friendlyNextState);
+      void persistOfflineCareerSnapshot(friendlyNextState);
+      setActiveMatchdayBroadcast((curr) =>
+        curr ? { ...curr, committed: true } : null
+      );
+      return friendlyNextState;
+    }
 
     void writeAllTimeHeadToHeadStorage(
       commitResult.leagueHistory.allTimeHeadToHead ??
@@ -6374,6 +6708,17 @@ export function App() {
       ) {
         return;
       }
+    }
+
+    if (
+      matchweek === 0 ||
+      Boolean(activeMatchdayBroadcast.gamerResult?.isFriendlyMatch)
+    ) {
+      notify(
+        'success',
+        'Uji Coba Pra-Musim selesai! Match Sharpness & adaptasi taktik pelatih meningkat — Pekan 1 Liga segera dimulai.'
+      );
+      return;
     }
 
     notify(
@@ -9324,13 +9669,26 @@ export function App() {
         };
       }
 
-      const newFixtures = generate38WeekSchedule(Object.keys(balancedClubs));
+      const leagueFixtures = generate38WeekSchedule(Object.keys(balancedClubs));
+      const gClubForFriendly = Object.values(balancedClubs).find((c) => c.isGamer);
+      const newFixtures = gClubForFriendly
+        ? [
+            createPreSeasonFriendlyFixture({
+              season: off.newSeasonNumber,
+              gamerClub: gClubForFriendly,
+              allFormationIds: Object.keys(prev.formations),
+              allStrategyIds: Object.keys(prev.strategies),
+              careerSeed: prev.careerSeed,
+            }),
+            ...leagueFixtures,
+          ]
+        : leagueFixtures;
 
       return {
         ...prev,
         screen: 'DASHBOARD',
         season: off.newSeasonNumber,
-        currentWeek: 1,
+        currentWeek: gClubForFriendly ? 0 : 1,
         players: resetPlayersMap,
         clubs: balancedClubs,
         fixtures: newFixtures,
@@ -9346,7 +9704,10 @@ export function App() {
     });
     setActiveTab('HOME');
     setShowAiTransferSummary(true);
-    notify('success', 'Musim baru dimulai! Jadwal 38 pekan telah dirilis.');
+    notify(
+      'success',
+      'Musim baru dimulai! Mainkan 1 laga uji coba pra-musim sebelum Pekan 1 Liga.'
+    );
   };
 
   // ============================================================================
@@ -10482,16 +10843,24 @@ export function App() {
       }));
     }
 
-    const newFixtures = buildNewSeasonSchedule38Weeks(
+    const leagueFixtures = buildNewSeasonSchedule38Weeks(
       Object.keys(nextClubs),
       wizard.nextSeasonYear
     );
+    const preSeasonFriendly = createPreSeasonFriendlyFixture({
+      season: wizard.nextSeasonYear,
+      gamerClub: nextClubs[gamerClub.id],
+      allFormationIds: Object.keys(state.formations),
+      allStrategyIds: Object.keys(state.strategies),
+      careerSeed: state.careerSeed,
+    });
+    const newFixtures = [preSeasonFriendly, ...leagueFixtures];
 
     const baseNewSeasonState: GameState = {
       ...state,
       screen: 'DASHBOARD',
       season: wizard.nextSeasonYear,
-      currentWeek: 1,
+      currentWeek: 0,
       clubs: nextClubs,
       coaches: nextCoaches,
       players: nextPlayers,
@@ -10825,6 +11194,7 @@ export function App() {
                   nextMatchPreview.supporterImpact.effectiveMatchdayAtmosphere +
                     nextMatchPreview.dynamicRivalryMod.stadiumEnergyBoost
                 ),
+                isFriendly: nextMatchPreview.isFriendly,
               }
             : null;
 
@@ -11084,13 +11454,29 @@ export function App() {
                       }
                       hasLeagueMatch={
                         !dashboardHudMetrics.isSeasonFinished &&
-                        activeCalendarInfo.hasLeagueMatch &&
+                        (state.currentWeek === 0 ||
+                          Boolean(nextMatchPreview?.isFriendly) ||
+                          activeCalendarInfo.hasLeagueMatch) &&
                         Boolean(nextMatchPreview)
                       }
+                      isFriendlyMatch={
+                        state.currentWeek === 0 ||
+                        Boolean(nextMatchPreview?.isFriendly)
+                      }
+                      coachRotationDelegated={Boolean(
+                        gamerClub.coachRotationDelegated
+                      )}
+                      coachRotationEvaluation={gamerCoachRotationPreview}
+                      onToggleCoachRotationDelegation={
+                        handleToggleCoachRotationDelegation
+                      }
+                      onApplyCoachRotation={handleApplyCoachRotation}
                       calendarPhaseLabel={`${activeCalendarInfo.displayLabel} · ${activeCalendarInfo.phaseTitle}`}
                       matchLabel={
                         nextMatchPreview
-                          ? `Laga ${state.currentWeek}: ${nextMatchPreview.home.shortName} vs ${nextMatchPreview.away.shortName}`
+                          ? nextMatchPreview.isFriendly
+                            ? `Pra-Musim: ${nextMatchPreview.home.shortName} vs ${nextMatchPreview.away.shortName}`
+                            : `Laga ${state.currentWeek}: ${nextMatchPreview.home.shortName} vs ${nextMatchPreview.away.shortName}`
                           : activeCalendarInfo.displayLabel
                       }
                       onStartMatch={handleSimulateCurrentWeek}
@@ -11105,10 +11491,33 @@ export function App() {
                         zoneB
                       ) => {
                         const xiIdxA = gamerClub.startingXI.indexOf(playerAId);
+                        const xiIdxB = gamerClub.startingXI.indexOf(playerBId);
+                        const benchIdxA = gamerClub.bench.indexOf(playerAId);
                         const benchIdxB = gamerClub.bench.indexOf(playerBId);
                         if (zoneA === 'XI' && zoneB === 'BENCH' && xiIdxA >= 0 && benchIdxB >= 0) {
                           handleSwapPlayers(
                             { list: 'startingXI', index: xiIdxA },
+                            { list: 'bench', index: benchIdxB }
+                          );
+                          return;
+                        }
+                        if (zoneA === 'BENCH' && zoneB === 'XI' && benchIdxA >= 0 && xiIdxB >= 0) {
+                          handleSwapPlayers(
+                            { list: 'bench', index: benchIdxA },
+                            { list: 'startingXI', index: xiIdxB }
+                          );
+                          return;
+                        }
+                        if (zoneA === 'XI' && zoneB === 'XI' && xiIdxA >= 0 && xiIdxB >= 0) {
+                          handleSwapPlayers(
+                            { list: 'startingXI', index: xiIdxA },
+                            { list: 'startingXI', index: xiIdxB }
+                          );
+                          return;
+                        }
+                        if (zoneA === 'BENCH' && zoneB === 'BENCH' && benchIdxA >= 0 && benchIdxB >= 0) {
+                          handleSwapPlayers(
+                            { list: 'bench', index: benchIdxA },
                             { list: 'bench', index: benchIdxB }
                           );
                           return;
@@ -12618,12 +13027,32 @@ export function App() {
       )}
 
       {/* Siaran & Berita Hari Pertandingan 4 Fase */}
-      {activeMatchdayBroadcast && (
+      {activeMatchdayBroadcast && (() => {
+        const broadcastFix = state.fixtures.find(
+          (f) =>
+            f.matchweek === activeMatchdayBroadcast.matchweek &&
+            f.homeClubId === activeMatchdayBroadcast.gamerResult.homeClubId &&
+            f.awayClubId === activeMatchdayBroadcast.gamerResult.awayClubId
+        );
+        const extOpp = broadcastFix?.externalOpponentClub;
+        const overlayClubs = extOpp
+          ? { ...state.clubs, [extOpp.club.id]: extOpp.club }
+          : state.clubs;
+        const overlayPlayers = extOpp
+          ? {
+              ...state.players,
+              ...Object.fromEntries(extOpp.players.map((p) => [p.id, p])),
+            }
+          : state.players;
+        const overlayCoaches = extOpp
+          ? { ...state.coaches, [extOpp.coach.id]: extOpp.coach }
+          : state.coaches;
+        return (
         <MatchdayBroadcastOverlay
           matchResult={activeMatchdayBroadcast.gamerResult}
           matchweek={activeMatchdayBroadcast.matchweek}
-          clubs={state.clubs}
-          players={state.players}
+          clubs={overlayClubs}
+          players={overlayPlayers}
           preMatchPlayers={activeMatchdayBroadcast.preMatchPlayers}
           gamerClubId={activeMatchdayBroadcast.gamerClubId}
           weeklyMediaDigest={activeMatchdayBroadcast.weeklyMediaDigest}
@@ -12660,7 +13089,7 @@ export function App() {
           onAnswerPressQuestion={handleAnswerPressConferenceQuestion}
           formations={state.formations}
           strategies={state.strategies}
-          coaches={state.coaches}
+          coaches={overlayCoaches}
           homeRoster={activeBroadcastPitchLineups.homeRoster}
           awayRoster={activeBroadcastPitchLineups.awayRoster}
           homeStartingXI={activeBroadcastPitchLineups.homeStartingXI}
@@ -12746,7 +13175,8 @@ export function App() {
           }}
           onComplete={handleCompleteMatchdayBroadcast}
         />
-      )}
+        );
+      })()}
 
       {/* Panduan Pemula Interaktif Mengambang */}
       {activeTutorialHighlightId && (

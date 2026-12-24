@@ -3,20 +3,25 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
+  ChevronDown,
+  ChevronUp,
   Compass,
   LayoutGrid,
   List,
   Play,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import type {
-  Coach,
-  Formation,
-  Player,
-  PositionCode,
-  Strategy,
+import {
+  evaluateStrictPositionFit,
+  type Coach,
+  type Formation,
+  type Player,
+  type PositionCode,
+  type Strategy,
 } from '../engine/quantumEngine';
+import type { CoachRotationEvaluation } from '../engine/coachRotationEngine';
 import {
   RESERVE_DIRECTIVE_CATALOG,
   type ReserveLeagueState,
@@ -104,6 +109,28 @@ function getLineBadgeCls(pos: string): string {
   return 'border-rose-500/40 bg-rose-500/15 text-rose-300';
 }
 
+function getFitBadgeCls(color: 'GREEN' | 'YELLOW' | 'RED'): string {
+  if (color === 'GREEN') {
+    return 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200';
+  }
+  if (color === 'YELLOW') {
+    return 'border-amber-500/45 bg-amber-500/15 text-amber-200';
+  }
+  return 'border-rose-500/50 bg-rose-500/15 text-rose-200';
+}
+
+function getStaminaBarCls(stamina: number): string {
+  if (stamina < 60) return 'bg-rose-500';
+  if (stamina < 75) return 'bg-amber-400';
+  return 'bg-emerald-400';
+}
+
+function getStaminaTextCls(stamina: number): string {
+  if (stamina < 60) return 'text-rose-300';
+  if (stamina < 75) return 'text-amber-300';
+  return 'text-emerald-300';
+}
+
 interface LineupSubSubTabViewProps {
   gamerClub: ClubState;
   players: Record<string, Player>;
@@ -112,8 +139,13 @@ interface LineupSubSubTabViewProps {
   isReadyToKickoff: boolean;
   blockReason?: string | null;
   hasLeagueMatch: boolean;
+  isFriendlyMatch?: boolean;
   calendarPhaseLabel: string;
   matchLabel: string;
+  coachRotationDelegated?: boolean;
+  coachRotationEvaluation?: CoachRotationEvaluation | null;
+  onToggleCoachRotationDelegation?: () => void;
+  onApplyCoachRotation?: () => void;
   onStartMatch: () => void;
   onAdvanceCalendarWeek: () => void;
   onAutoArrangeBestXI: () => void;
@@ -128,6 +160,13 @@ interface LineupSubSubTabViewProps {
   activeHighlightId?: string | null;
 }
 
+type SwapSelection = {
+  playerId: string;
+  playerName: string;
+  zone: 'XI' | 'BENCH';
+  slotPos: PositionCode;
+};
+
 export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
   gamerClub,
   players,
@@ -136,8 +175,13 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
   isReadyToKickoff,
   blockReason,
   hasLeagueMatch,
+  isFriendlyMatch = false,
   calendarPhaseLabel,
   matchLabel,
+  coachRotationDelegated = false,
+  coachRotationEvaluation = null,
+  onToggleCoachRotationDelegation,
+  onApplyCoachRotation,
   onStartMatch,
   onAdvanceCalendarWeek,
   onAutoArrangeBestXI,
@@ -146,8 +190,9 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
   onSwapPlayers,
   activeHighlightId = null,
 }) => {
-  const [subTab, setSubTab] = useState<'XI' | 'BENCH'>('XI');
-  const [xiViewMode, setXiViewMode] = useState<'PITCH' | 'LIST'>('PITCH');
+  const [xiViewMode, setXiViewMode] = useState<'LIST' | 'PITCH'>('LIST');
+  const [selectedSwap, setSelectedSwap] = useState<SwapSelection | null>(null);
+  const [showOverflowSquad, setShowOverflowSquad] = useState<boolean>(false);
   const [swapTarget, setSwapTarget] = useState<{
     player: Player;
     slotIndex: number;
@@ -156,7 +201,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
 
   useEffect(() => {
     if (activeHighlightId === 'squad-starting-eleven-list') {
-      setSubTab('XI');
+      setXiViewMode('LIST');
     }
   }, [activeHighlightId]);
 
@@ -171,6 +216,7 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
   const starterEntries = useMemo(
     () =>
       gamerClub.startingXI
+        .slice(0, 11)
         .map((id, idx) => {
           const p = players[id];
           if (!p) return null;
@@ -187,12 +233,22 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
     [gamerClub.startingXI, players, slotPositions]
   );
 
-  const benchPlayers = useMemo(
+  const allBenchPlayers = useMemo(
     () =>
       gamerClub.bench
         .map((id) => players[id])
         .filter((p): p is Player => Boolean(p)),
     [gamerClub.bench, players]
+  );
+
+  const matchdayBench7 = useMemo(
+    () => allBenchPlayers.slice(0, 7),
+    [allBenchPlayers]
+  );
+
+  const overflowMainPlayers = useMemo(
+    () => allBenchPlayers.slice(7),
+    [allBenchPlayers]
   );
 
   const replacementCandidates = useMemo(() => {
@@ -208,377 +264,475 @@ export const LineupSubSubTabView: React.FC<LineupSubSubTabViewProps> = ({
     return out;
   }, [gamerClub.bench, gamerClub.reserveIds, players]);
 
-  return (
-    <div className="space-y-3">
-      {/* Compact Kickoff / Week Action Strip + Pre-Match Readiness Badge */}
-      {(() => {
-        const readiness = computePreMatchReadiness({
-          startingXI: gamerClub.startingXI,
-          players,
-          suspendedPlayerIds,
-        });
-        return (
-          <div className="flex flex-col gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-3 sm:flex-row sm:items-center sm:justify-between">
-            <div className="space-y-1">
-              <span className="block text-xs font-semibold text-slate-300">
-                {!hasLeagueMatch
-                  ? `${calendarPhaseLabel} (Tanpa laga liga)`
-                  : isReadyToKickoff
-                    ? matchLabel
-                    : blockReason ?? 'Ganti pemain inti yang cedera atau terkena skorsing.'}
+  const rotationCount = coachRotationEvaluation?.swaps.length ?? 0;
+
+  const handleRowTap = (
+    player: Player,
+    zone: 'XI' | 'BENCH',
+    slotPos: PositionCode
+  ) => {
+    if (!selectedSwap) {
+      setSelectedSwap({
+        playerId: player.id,
+        playerName: player.name,
+        zone,
+        slotPos,
+      });
+      return;
+    }
+    if (selectedSwap.playerId === player.id) {
+      setSelectedSwap(null);
+      return;
+    }
+    onSwapPlayers(selectedSwap.playerId, selectedSwap.zone, player.id, zone);
+    setSelectedSwap(null);
+  };
+
+  const readiness = computePreMatchReadiness({
+    startingXI: gamerClub.startingXI,
+    players,
+    suspendedPlayerIds,
+  });
+
+  const renderCompactRow = (params: {
+    player: Player;
+    zone: 'XI' | 'BENCH';
+    slotPos: PositionCode;
+    slotLabel: string;
+    index: number;
+  }) => {
+    const { player, zone, slotPos, slotLabel, index } = params;
+    const injRem = getPlayerInjuredRemaining(player);
+    const suspRem = Math.max(
+      getPlayerSuspendedRemaining(player),
+      suspendedSet.has(player.id) ? 1 : 0
+    );
+    const isBlocked = injRem > 0 || suspRem > 0;
+    const stamina = Math.round(player.stamina ?? 0);
+    const ovr = player.overall ?? player.baseOvr;
+    const yellowCount = player.seasonYellowCards ?? player.yellowCards ?? 0;
+    const isSelected = selectedSwap?.playerId === player.id;
+    const fit =
+      zone === 'XI'
+        ? evaluateStrictPositionFit(player, slotPos)
+        : selectedSwap?.zone === 'XI'
+          ? evaluateStrictPositionFit(player, selectedSwap.slotPos)
+          : null;
+
+    const rotationReason =
+      zone === 'XI'
+        ? coachRotationEvaluation?.starterReasonByPlayerId[player.id]
+        : coachRotationEvaluation?.benchReasonByPlayerId[player.id];
+
+    const badge = isBlocked
+      ? formatPlayerLineupStatusBadge(
+          toLineupBadgeEntity(player, injRem, suspRem)
+        )
+      : null;
+
+    return (
+      <button
+        key={`${zone}_${player.id}_${index}`}
+        type="button"
+        onClick={() => handleRowTap(player, zone, slotPos)}
+        className={`flex min-h-[52px] w-full items-center justify-between gap-2 rounded-xl border px-2.5 py-1.5 text-left transition-colors ${
+          isSelected
+            ? 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400'
+            : isBlocked
+              ? 'border-rose-500/50 bg-rose-950/30'
+              : selectedSwap && selectedSwap.playerId !== player.id
+                ? 'border-slate-700 bg-slate-900 hover:border-emerald-400/70 hover:bg-slate-800/90'
+                : 'border-slate-800 bg-slate-900/95 hover:border-slate-600'
+        }`}
+      >
+        <div className="flex min-w-0 flex-1 items-center gap-2">
+          <span
+            className={`inline-flex min-w-[38px] shrink-0 items-center justify-center rounded-md border px-1 py-0.5 font-mono text-[10px] font-extrabold ${getLineBadgeCls(
+              slotLabel
+            )}`}
+          >
+            {slotLabel}
+          </span>
+          <div className="min-w-0 flex-1">
+            <div className="flex items-center gap-1">
+              <span className="truncate font-display text-xs font-bold text-white">
+                {player.name}
               </span>
-              <div className="flex flex-wrap gap-1">
-                {readiness.badges.map((b, idx) => (
-                  <span
-                    key={`${b.text}-${idx}`}
-                    className={`rounded-md border px-1.5 py-0.5 text-[10px] font-bold ${
-                      b.tone === 'rose'
-                        ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                        : b.tone === 'amber'
-                          ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                          : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
-                    }`}
-                  >
-                    {b.text}
-                  </span>
-                ))}
-              </div>
-            </div>
-            <div className="flex gap-2">
-              {!isReadyToKickoff && hasLeagueMatch && (
-                <button
-                  type="button"
-                  onClick={onAutoRepairLineup}
-                  className="inline-flex min-h-[48px] flex-1 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-[11px] font-extrabold text-amber-200 sm:flex-none"
-                >
-                  <Sparkles className="h-3.5 w-3.5" />
-                  <span>Perbaiki</span>
-                </button>
+              {gamerClub.captainId === player.id && (
+                <span className="shrink-0 rounded bg-amber-500/20 px-1 font-mono text-[9px] font-extrabold text-amber-300">
+                  K
+                </span>
               )}
-              <button
-                type="button"
-                disabled={hasLeagueMatch && !isReadyToKickoff}
-                onClick={hasLeagueMatch ? onStartMatch : onAdvanceCalendarWeek}
-                className={`inline-flex min-h-[48px] flex-1 items-center justify-center gap-1.5 rounded-xl px-3.5 text-xs font-extrabold transition-colors sm:flex-none ${
-                  hasLeagueMatch && !isReadyToKickoff
-                    ? 'cursor-not-allowed bg-slate-800 text-slate-500'
-                    : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
-                }`}
-              >
-                <Play className="h-3.5 w-3.5 fill-current" />
-                <span>{hasLeagueMatch ? 'Mulai Laga' : 'Pekan Berikutnya'}</span>
-              </button>
+              {zone === 'BENCH' && player.primaryPos !== slotLabel && (
+                <span className="shrink-0 font-mono text-[9px] text-slate-400">
+                  {player.primaryPos}
+                </span>
+              )}
+            </div>
+            <div className="mt-0.5 flex flex-wrap items-center gap-1 text-[9px]">
+              {fit && (
+                <span
+                  className={`rounded border px-1 py-0.5 font-bold leading-none ${getFitBadgeCls(
+                    fit.color
+                  )}`}
+                >
+                  {fit.label}
+                </span>
+              )}
+              {zone === 'BENCH' && !fit && (
+                <span className="rounded border border-slate-700 bg-slate-800 px-1 py-0.5 font-mono font-semibold leading-none text-slate-300">
+                  U{player.age}
+                </span>
+              )}
+              {badge && (
+                <span className="rounded border border-rose-500/50 bg-rose-500/15 px-1 py-0.5 font-mono font-extrabold leading-none text-rose-200">
+                  {badge.badgeText}
+                </span>
+              )}
+              {!badge && (yellowCount === 4 || yellowCount === 9) && (
+                <span className="rounded border border-amber-500/50 bg-amber-500/15 px-1 py-0.5 font-mono font-bold leading-none text-amber-200">
+                  {yellowCount} KK
+                </span>
+              )}
+              {!badge && player.justRecoveredFromInjury && stamina < 80 && (
+                <span className="rounded border border-sky-500/45 bg-sky-500/15 px-1 py-0.5 font-bold leading-none text-sky-200">
+                  Baru Pulih
+                </span>
+              )}
+              {rotationReason && (
+                <span className="truncate font-semibold text-amber-300">
+                  · {rotationReason}
+                </span>
+              )}
             </div>
           </div>
-        );
-      })()}
+        </div>
 
-      {/* Sub-Sub-Tab Switch: Inti (11) | Cadangan Laga (7) */}
-      <div className="grid grid-cols-2 gap-1.5 rounded-2xl border border-slate-800 bg-slate-900/95 p-1.5">
-        <button
-          type="button"
-          onClick={() => setSubTab('XI')}
-          className={`min-h-[48px] rounded-xl px-2 text-xs transition-all ${
-            subTab === 'XI'
-              ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
-              : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
-          }`}
-        >
-          Inti ({starterEntries.length}/11)
-        </button>
-        <button
-          type="button"
-          onClick={() => setSubTab('BENCH')}
-          className={`min-h-[48px] rounded-xl px-2 text-xs transition-all ${
-            subTab === 'BENCH'
-              ? 'border border-emerald-400 bg-emerald-600 font-bold text-white shadow-sm'
-              : 'border border-slate-600 bg-slate-800 font-semibold text-slate-100 hover:border-slate-500 active:scale-95'
-          }`}
-        >
-          Cadangan Laga ({benchPlayers.length}/9)
-        </button>
+        <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums">
+          <div className="text-right">
+            <div className="text-[8px] leading-none text-slate-500">OVR</div>
+            <div className="text-xs font-extrabold leading-tight text-amber-300">
+              {ovr}
+            </div>
+          </div>
+          <div className="w-11 text-right">
+            <div className={`text-[10px] font-extrabold leading-none ${getStaminaTextCls(stamina)}`}>
+              {stamina}%
+            </div>
+            <div className="mt-1 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+              <div
+                className={`h-full rounded-full ${getStaminaBarCls(stamina)}`}
+                style={{ width: `${Math.max(4, Math.min(100, stamina))}%` }}
+              />
+            </div>
+          </div>
+        </div>
+      </button>
+    );
+  };
+
+  return (
+    <div className="space-y-2.5 pb-2">
+      {/* Compact Header: Match Info + Delegation Toggle + Formation */}
+      <div className="space-y-2 rounded-2xl border border-slate-800 bg-slate-900/95 p-2.5">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 space-y-1">
+            <span className="block truncate text-xs font-extrabold text-slate-100">
+              {!hasLeagueMatch
+                ? `${calendarPhaseLabel} (Tanpa laga)`
+                : isReadyToKickoff
+                  ? matchLabel
+                  : blockReason ?? 'Ganti pemain inti yang cedera / skorsing.'}
+            </span>
+            <div className="flex flex-wrap gap-1">
+              {isFriendlyMatch && hasLeagueMatch && (
+                <span className="rounded border border-sky-400/50 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200">
+                  Pra-Musim · Uji Coba
+                </span>
+              )}
+              {readiness.badges.slice(0, 2).map((b, idx) => (
+                <span
+                  key={`${b.text}-${idx}`}
+                  className={`rounded border px-1.5 py-0.5 text-[10px] font-bold ${
+                    b.tone === 'rose'
+                      ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
+                      : b.tone === 'amber'
+                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
+                        : 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                  }`}
+                >
+                  {b.text}
+                </span>
+              ))}
+            </div>
+          </div>
+
+          {!isReadyToKickoff && hasLeagueMatch && (
+            <button
+              type="button"
+              onClick={onAutoRepairLineup}
+              className="inline-flex min-h-[48px] shrink-0 items-center justify-center gap-1 rounded-xl border border-amber-400/50 bg-amber-500/15 px-2.5 text-[11px] font-extrabold text-amber-200"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              <span>Perbaiki</span>
+            </button>
+          )}
+        </div>
+
+        {/* Controls Row: View Mode + Formation + Delegasi Rotasi Pelatih */}
+        <div className="flex flex-wrap items-center justify-between gap-1.5">
+          <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950/90 p-0.5">
+            <button
+              type="button"
+              onClick={() => setXiViewMode('LIST')}
+              className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                xiViewMode === 'LIST'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-300'
+              }`}
+            >
+              <List className="h-3.5 w-3.5" />
+              <span>11+7</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setXiViewMode('PITCH')}
+              className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2 text-[11px] font-bold transition-colors ${
+                xiViewMode === 'PITCH'
+                  ? 'bg-emerald-600 text-white'
+                  : 'text-slate-300'
+              }`}
+            >
+              <LayoutGrid className="h-3.5 w-3.5" />
+              <span>2D</span>
+            </button>
+          </div>
+
+          {onChangeFormation && (
+            <select
+              aria-label="Pilih Formasi Tim"
+              value={gamerClub.formationId}
+              onChange={(e) => onChangeFormation(e.target.value)}
+              className="min-h-[48px] rounded-xl border border-slate-700 bg-slate-950 px-2 font-mono text-[11px] font-extrabold text-emerald-300 focus:border-emerald-400 focus:outline-none"
+            >
+              {Object.values(formations).map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.name}
+                </option>
+              ))}
+            </select>
+          )}
+
+          {onToggleCoachRotationDelegation && (
+            <button
+              type="button"
+              role="switch"
+              aria-checked={coachRotationDelegated}
+              onClick={onToggleCoachRotationDelegation}
+              className={`inline-flex min-h-[48px] flex-1 items-center justify-between gap-1.5 rounded-xl border px-2.5 text-[10px] font-bold transition-colors sm:flex-none ${
+                coachRotationDelegated
+                  ? 'border-emerald-400 bg-emerald-500/20 text-emerald-100'
+                  : 'border-slate-700 bg-slate-950 text-slate-300'
+              }`}
+            >
+              <span className="truncate">Delegasi Rotasi Pelatih</span>
+              <span
+                className={`inline-flex h-5 w-8 shrink-0 items-center rounded-full p-0.5 transition-colors ${
+                  coachRotationDelegated ? 'bg-emerald-400' : 'bg-slate-700'
+                }`}
+              >
+                <span
+                  className={`h-4 w-4 rounded-full bg-slate-950 transition-transform ${
+                    coachRotationDelegated ? 'translate-x-3' : 'translate-x-0'
+                  }`}
+                />
+              </span>
+            </button>
+          )}
+        </div>
       </div>
 
-      {subTab === 'XI' && (
-        <div
-          id="squad-starting-eleven-list"
-          className={`space-y-2.5 transition-all ${
-            activeHighlightId === 'squad-starting-eleven-list'
-              ? 'rounded-2xl p-1 ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
-              : ''
-          }`}
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2 px-1">
-            <div className="inline-flex rounded-xl border border-slate-800 bg-slate-950/90 p-0.5">
-              <button
-                type="button"
-                onClick={() => setXiViewMode('PITCH')}
-                className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
-                  xiViewMode === 'PITCH'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <LayoutGrid className="h-3.5 w-3.5" />
-                <span>Lapangan 2D</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setXiViewMode('LIST')}
-                className={`inline-flex min-h-[48px] items-center gap-1 rounded-lg px-2.5 text-[11px] font-bold transition-colors ${
-                  xiViewMode === 'LIST'
-                    ? 'bg-emerald-600 text-white shadow-sm'
-                    : 'text-slate-300 hover:text-white'
-                }`}
-              >
-                <List className="h-3.5 w-3.5" />
-                <span>Daftar</span>
-              </button>
-            </div>
-
-            <div className="flex items-center gap-1.5">
-              {onChangeFormation && (
-                <select
-                  aria-label="Pilih Formasi Tim"
-                  value={gamerClub.formationId}
-                  onChange={(e) => onChangeFormation(e.target.value)}
-                  className="min-h-[48px] rounded-lg border border-slate-700 bg-slate-900 px-2.5 font-mono text-[11px] font-extrabold text-emerald-300 focus:border-emerald-400 focus:outline-none"
-                >
-                  {Object.values(formations).map((f) => (
-                    <option key={f.id} value={f.id}>
-                      {f.name}
-                    </option>
-                  ))}
-                </select>
-              )}
-
-              <button
-                type="button"
-                onClick={onAutoArrangeBestXI}
-                className="inline-flex min-h-[48px] shrink-0 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-200 hover:border-emerald-400/50"
-              >
-                <Sparkles className="h-3 w-3 text-emerald-400" />
-                <span>Terbaik</span>
-              </button>
-            </div>
+      {/* Active 2-Tap Swap Helper Banner */}
+      {selectedSwap && (
+        <div className="flex items-center justify-between gap-2 rounded-xl border border-emerald-400/60 bg-emerald-950/60 px-3 py-2 text-xs text-emerald-100">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <ArrowLeftRight className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+            <span className="truncate">
+              Tukar <strong>{selectedSwap.playerName}</strong> — ketuk pemain tujuan
+            </span>
           </div>
-
-          <p className="px-1 text-[11px] text-slate-400">
-            Ketuk salah satu dari 11 pemain inti untuk mengganti sesuai posisi dalam 1 ketukan.
-          </p>
-
-          {xiViewMode === 'PITCH' ? (
-            <TacticalFormationPitch2D
-              formationName={activeFormation?.name ?? gamerClub.formationId}
-              starters={starterEntries}
-              captainId={gamerClub.captainId}
-              suspendedIds={suspendedSet}
-              onSelectStarter={(entry) =>
-                setSwapTarget({
-                  player: entry.player,
-                  slotIndex: entry.slotIndex,
-                  slotPos: entry.slotPos,
-                })
-              }
-            />
-          ) : (
-            <div className="space-y-1.5">
-              {starterEntries.map(({ player, slotIndex, slotPos }) => {
-                const inj = getPlayerInjuredRemaining(player) > 0;
-                const susp =
-                  getPlayerSuspendedRemaining(player) > 0 ||
-                  suspendedSet.has(player.id);
-                const stamina = Math.round(player.stamina ?? 0);
-                const ovr = player.overall ?? player.baseOvr;
-                const posMismatch =
-                  player.primaryPos !== slotPos &&
-                  player.secondaryPos !== slotPos &&
-                  !(player.secondaryPositions ?? []).includes(slotPos);
-
-                return (
-                  <button
-                    key={`${player.id}_${slotIndex}`}
-                    type="button"
-                    onClick={() => setSwapTarget({ player, slotIndex, slotPos })}
-                    className={`flex min-h-[52px] w-full items-center justify-between gap-2 rounded-2xl border px-3 py-2 text-left transition-colors ${
-                      inj || susp
-                        ? 'border-rose-500/50 bg-rose-950/25'
-                        : 'border-slate-800 bg-slate-900/95 hover:border-emerald-400/60 hover:bg-slate-800/80'
-                    }`}
-                  >
-                    <div className="flex min-w-0 items-center gap-2.5">
-                      <span
-                        className={`inline-flex min-w-[42px] shrink-0 items-center justify-center rounded-lg border px-1.5 py-1 font-mono text-[11px] font-extrabold ${getLineBadgeCls(
-                          slotPos
-                        )}`}
-                      >
-                        {slotPos}
-                      </span>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5">
-                          <span className="truncate font-display text-sm font-bold text-white">
-                            {player.name}
-                          </span>
-                          {gamerClub.captainId === player.id && (
-                            <span className="rounded bg-amber-500/20 px-1 font-mono text-[9px] font-extrabold text-amber-300">
-                              K
-                            </span>
-                          )}
-                        </div>
-                        <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
-                          <span>{player.primaryPos}</span>
-                          {posMismatch && (
-                            <span className="font-bold text-amber-300">
-                              · Luar Posisi
-                            </span>
-                          )}
-                          {(() => {
-                            const injRem = getPlayerInjuredRemaining(player);
-                            const suspRem = Math.max(
-                              getPlayerSuspendedRemaining(player),
-                              suspendedSet.has(player.id) ? 1 : 0
-                            );
-                            const badge = formatPlayerLineupStatusBadge(
-                              toLineupBadgeEntity(player, injRem, suspRem)
-                            );
-                            return (
-                              <span
-                                className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
-                                  badge.tone === 'BLOCKED'
-                                    ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                                    : badge.tone === 'WARNING'
-                                      ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                                      : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                                }`}
-                              >
-                                {badge.badgeText}
-                              </span>
-                            );
-                          })()}
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="flex shrink-0 items-center gap-2.5">
-                      <div className="text-right font-mono tabular-nums">
-                        <div className="text-[9px] text-slate-500">OVR</div>
-                        <div className="text-xs font-extrabold text-amber-300">
-                          {ovr}
-                        </div>
-                      </div>
-                      <div className="w-9 text-right font-mono tabular-nums">
-                        <div className="text-[9px] text-slate-500">Bugar</div>
-                        <div
-                          className={`text-xs font-extrabold ${
-                            stamina < 50
-                              ? 'text-rose-300'
-                              : stamina < 65
-                                ? 'text-amber-300'
-                                : 'text-emerald-300'
-                          }`}
-                        >
-                          {stamina}%
-                        </div>
-                      </div>
-                      <ArrowLeftRight className="h-3.5 w-3.5 text-slate-500" />
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          <button
+            type="button"
+            onClick={() => setSelectedSwap(null)}
+            className="min-h-[48px] shrink-0 rounded-lg border border-emerald-500/40 bg-slate-950/70 px-2.5 text-[11px] font-bold text-emerald-200"
+          >
+            Batal
+          </button>
         </div>
       )}
 
-      {subTab === 'BENCH' && (
-        <div className="space-y-1.5">
-          {benchPlayers.map((player) => {
-            const inj = getPlayerInjuredRemaining(player) > 0;
-            const susp =
-              getPlayerSuspendedRemaining(player) > 0 ||
-              suspendedSet.has(player.id);
-            const stamina = Math.round(player.stamina ?? 0);
-            const ovr = player.overall ?? player.baseOvr;
-
-            return (
-              <div
-                key={player.id}
-                className="flex min-h-[50px] items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/95 px-3 py-2"
-              >
-                <div className="flex min-w-0 items-center gap-2.5">
-                  <span
-                    className={`inline-flex min-w-[42px] shrink-0 items-center justify-center rounded-lg border px-1.5 py-1 font-mono text-[11px] font-extrabold ${getLineBadgeCls(
-                      player.primaryPos
-                    )}`}
-                  >
-                    {player.primaryPos}
-                  </span>
-                  <div className="min-w-0">
-                    <div className="truncate font-display text-sm font-bold text-white">
-                      {player.name}
-                    </div>
-                    <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-slate-400">
-                      <span>Usia {player.age}</span>
-                      {(() => {
-                        const injRem = getPlayerInjuredRemaining(player);
-                        const suspRem = Math.max(
-                          getPlayerSuspendedRemaining(player),
-                          suspendedSet.has(player.id) ? 1 : 0
-                        );
-                        const badge = formatPlayerLineupStatusBadge(
-                          toLineupBadgeEntity(player, injRem, suspRem)
-                        );
-                        return (
-                          <span
-                            className={`rounded border px-1.5 py-0.5 font-mono text-[9px] font-extrabold ${
-                              badge.tone === 'BLOCKED'
-                                ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                                : badge.tone === 'WARNING'
-                                  ? 'border-amber-500/50 bg-amber-500/15 text-amber-300'
-                                  : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                            }`}
-                          >
-                            {badge.badgeText}
-                          </span>
-                        );
-                      })()}
-                    </div>
-                  </div>
-                </div>
-                <div className="flex shrink-0 items-center gap-3 font-mono tabular-nums">
-                  <div className="text-right">
-                    <div className="text-[9px] text-slate-500">OVR</div>
-                    <div className="text-xs font-extrabold text-amber-300">
-                      {ovr}
-                    </div>
-                  </div>
-                  <div className="w-10 text-right">
-                    <div className="text-[9px] text-slate-500">Bugar</div>
-                    <div
-                      className={`text-xs font-extrabold ${
-                        stamina < 50
-                          ? 'text-rose-300'
-                          : stamina < 65
-                            ? 'text-amber-300'
-                            : 'text-emerald-300'
-                      }`}
-                    >
-                      {stamina}%
-                    </div>
-                  </div>
-                </div>
+      {/* Main Content: Unified Compact 11+7 List OR 2D Pitch */}
+      <div
+        id="squad-starting-eleven-list"
+        className={`space-y-3 transition-all ${
+          activeHighlightId === 'squad-starting-eleven-list'
+            ? 'rounded-2xl p-1 ring-2 ring-emerald-400 ring-offset-2 ring-offset-slate-950'
+            : ''
+        }`}
+      >
+        {xiViewMode === 'PITCH' ? (
+          <TacticalFormationPitch2D
+            formationName={activeFormation?.name ?? gamerClub.formationId}
+            starters={starterEntries}
+            captainId={gamerClub.captainId}
+            suspendedIds={suspendedSet}
+            onSelectStarter={(entry) =>
+              setSwapTarget({
+                player: entry.player,
+                slotIndex: entry.slotIndex,
+                slotPos: entry.slotPos,
+              })
+            }
+          />
+        ) : (
+          <div className="space-y-3">
+            {/* Section 1: 11 Starting XI */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-emerald-300">
+                  Starting XI ({starterEntries.length}/11)
+                </h3>
+                <span className="text-[10px] text-slate-400">
+                  Ketuk 2 pemain untuk tukar
+                </span>
               </div>
-            );
-          })}
-          {benchPlayers.length === 0 && (
-            <div className="rounded-2xl border border-slate-800 bg-slate-900/80 p-5 text-center text-xs text-slate-400">
-              Belum ada pemain di bangku cadangan hari laga.
-            </div>
-          )}
-        </div>
-      )}
+              <div className="space-y-1">
+                {starterEntries.map(({ player, slotIndex, slotPos }) =>
+                  renderCompactRow({
+                    player,
+                    zone: 'XI',
+                    slotPos,
+                    slotLabel: slotPos,
+                    index: slotIndex,
+                  })
+                )}
+              </div>
+            </section>
 
-      {/* Position-Matched 1-Tap Quick Swap Modal */}
+            {/* Section 2: 7 Matchday Bench */}
+            <section className="space-y-1">
+              <div className="flex items-center justify-between px-1">
+                <h3 className="text-[11px] font-extrabold uppercase tracking-wider text-sky-300">
+                  Cadangan Laga ({matchdayBench7.length}/7)
+                </h3>
+                <span className="text-[10px] text-slate-400">
+                  1 GK · 2 DEF · 2 MID · 2 FWD
+                </span>
+              </div>
+              <div className="space-y-1">
+                {matchdayBench7.map((player, idx) =>
+                  renderCompactRow({
+                    player,
+                    zone: 'BENCH',
+                    slotPos: player.primaryPos,
+                    slotLabel: player.primaryPos,
+                    index: idx,
+                  })
+                )}
+                {matchdayBench7.length === 0 && (
+                  <div className="rounded-xl border border-slate-800 bg-slate-900/80 p-3 text-center text-xs text-slate-400">
+                    Belum ada pemain di bangku cadangan hari laga.
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* Collapsible Overflow Main Squad (#19+) */}
+            {overflowMainPlayers.length > 0 && (
+              <section className="rounded-xl border border-slate-800 bg-slate-950/60">
+                <button
+                  type="button"
+                  onClick={() => setShowOverflowSquad((v) => !v)}
+                  className="flex min-h-[48px] w-full items-center justify-between px-3 text-xs font-bold text-slate-300"
+                >
+                  <span>
+                    Cadangan Skuad Utama Tersisa ({overflowMainPlayers.length})
+                  </span>
+                  {showOverflowSquad ? (
+                    <ChevronUp className="h-4 w-4" />
+                  ) : (
+                    <ChevronDown className="h-4 w-4" />
+                  )}
+                </button>
+                {showOverflowSquad && (
+                  <div className="space-y-1 border-t border-slate-800 p-2">
+                    {overflowMainPlayers.map((player, idx) =>
+                      renderCompactRow({
+                        player,
+                        zone: 'BENCH',
+                        slotPos: player.primaryPos,
+                        slotLabel: player.primaryPos,
+                        index: 7 + idx,
+                      })
+                    )}
+                  </div>
+                )}
+              </section>
+            )}
+          </div>
+        )}
+      </div>
+
+      {/* Compact Sticky Bottom Action Bar (<=15% viewport height, >=48px touch targets) */}
+      <div className="sticky bottom-0 z-20 -mx-1 rounded-2xl border border-slate-700/90 bg-slate-950/95 p-1.5 shadow-2xl backdrop-blur-md">
+        <div className="grid grid-cols-3 gap-1.5">
+          <button
+            type="button"
+            onClick={onAutoArrangeBestXI}
+            className="inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border border-slate-700 bg-slate-900 px-1.5 text-[11px] font-bold text-slate-100 hover:border-emerald-400/60"
+          >
+            <Sparkles className="h-3.5 w-3.5 shrink-0 text-emerald-400" />
+            <span className="truncate">Susunan Kilat</span>
+          </button>
+
+          <button
+            type="button"
+            disabled={!onApplyCoachRotation || rotationCount === 0}
+            onClick={() => {
+              setSelectedSwap(null);
+              onApplyCoachRotation?.();
+            }}
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl border px-1.5 text-[11px] font-bold transition-colors ${
+              rotationCount > 0 && onApplyCoachRotation
+                ? 'border-amber-400/60 bg-amber-500/20 text-amber-100 hover:bg-amber-500/30'
+                : 'cursor-not-allowed border-slate-800 bg-slate-900/60 text-slate-500'
+            }`}
+          >
+            <RefreshCw className="h-3.5 w-3.5 shrink-0" />
+            <span className="truncate">
+              Rotasi{rotationCount > 0 ? ` (${rotationCount})` : ''}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            disabled={hasLeagueMatch && !isReadyToKickoff}
+            onClick={hasLeagueMatch ? onStartMatch : onAdvanceCalendarWeek}
+            className={`inline-flex min-h-[48px] items-center justify-center gap-1 rounded-xl px-1.5 text-[11px] font-extrabold transition-colors ${
+              hasLeagueMatch && !isReadyToKickoff
+                ? 'cursor-not-allowed bg-slate-800 text-slate-500'
+                : 'bg-emerald-500 text-slate-950 hover:bg-emerald-400'
+            }`}
+          >
+            <Play className="h-3.5 w-3.5 shrink-0 fill-current" />
+            <span className="truncate">
+              {hasLeagueMatch ? 'Mulai Laga' : 'Pekan +1'}
+            </span>
+          </button>
+        </div>
+      </div>
+
+      {/* Position-Matched 1-Tap Quick Swap Modal (2D Pitch mode) */}
       <StartingXISwapModal
         starter={swapTarget?.player ?? null}
         starterSlotIndex={swapTarget?.slotIndex ?? 0}

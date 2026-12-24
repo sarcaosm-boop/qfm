@@ -6,6 +6,7 @@
 
 import {
   ensureIndexedDbReady,
+  idbClearAllEntries,
   idbGetCached,
   idbGetItem,
   idbGetStorageDiagnostics,
@@ -262,6 +263,107 @@ export async function clearCareerSaveOffline(): Promise<void> {
   await idbRemoveItem(`${PRIMARY_AUTOSAVE_KEY}${META_SUFFIX}`);
   await idbRemoveItem('qfm_dynasty_career_primary_v1');
   await idbRemoveItem('qfm_dynasty_career_backup_v1');
+}
+
+const KNOWN_NEW_GAME_PURGE_KEYS = [
+  'qfm_autosave_v1',
+  'qfm_manual_slot_1',
+  'qfm_manual_slot_2',
+  'qfm_manual_slot_3',
+  'qfm_all_time_h2h_v1',
+  'qfm_save_v1',
+  'qfm_career_save',
+  'quantum_football_manager_save',
+  'football_manager_offline_save',
+  'qfm_dynasty_career_primary_v1',
+  'qfm_dynasty_career_backup_v1',
+  'ecfm_club_atmosphere_v1',
+  'ecfm_cba_state_v1',
+  'qp_club_honours_v1',
+  'qp_dynasty_ledger_v1',
+  'qp_player_career_stats_v1',
+  'qp_season_ovr_delta_v1',
+  'qp_tactical_adaptation_v1',
+  'qp_active_locked_match_v1',
+  'qp_active_broadcast_bundle_v1',
+] as const;
+
+const NEW_GAME_PURGE_PREFIXES = [
+  'qfm_',
+  'ecfm_',
+  'qp_',
+  'quantum_',
+  'football_manager_',
+  '__legacy_pending:',
+] as const;
+
+/**
+ * 5B. HAPUS TOTAL SELURUH DATA LAMA SAAT NEW GAME
+ * Membersihkan IndexedDB (seluruh slot, arsip musim, H2H all-time, hall of fame, penghargaan),
+ * cache memoryMirror, dan seluruh kunci karier di localStorage agar karier baru 100% bersih.
+ */
+export async function purgeAllSaveDataForNewGame(): Promise<void> {
+  try {
+    await idbClearAllEntries();
+  } catch {
+    // ignore IDB errors
+  }
+
+  for (const key of KNOWN_NEW_GAME_PURGE_KEYS) {
+    try {
+      await idbRemoveItem(key);
+      await idbRemoveItem(`${key}${META_SUFFIX}`);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (typeof window !== 'undefined' && window.localStorage) {
+    try {
+      const keysToDelete = new Set<string>(KNOWN_NEW_GAME_PURGE_KEYS);
+      for (let i = 0; i < window.localStorage.length; i++) {
+        const k = window.localStorage.key(i);
+        if (!k) continue;
+        if (
+          NEW_GAME_PURGE_PREFIXES.some((prefix) => k.startsWith(prefix)) &&
+          !k.startsWith('ecfm_match_audio') &&
+          !k.startsWith('ecfm_commentary_audio') &&
+          !k.startsWith('ecfm_match_display') &&
+          !k.startsWith('ecfm_pitch_show')
+        ) {
+          keysToDelete.add(k);
+        }
+      }
+      for (const k of keysToDelete) {
+        window.localStorage.removeItem(k);
+      }
+    } catch {
+      // ignore restricted storage errors
+    }
+  }
+
+  // Hapus juga dari Capacitor Preferences (jika berjalan di Android APK)
+  if (typeof window !== 'undefined') {
+    try {
+      const capPrefs = (
+        window as unknown as {
+          Capacitor?: {
+            Plugins?: {
+              Preferences?: { remove?: (opts: { key: string }) => Promise<void> };
+            };
+          };
+        }
+      ).Capacitor?.Plugins?.Preferences;
+      if (capPrefs?.remove) {
+        for (const k of KNOWN_NEW_GAME_PURGE_KEYS) {
+          await capPrefs.remove({ key: k }).catch(() => {});
+          await capPrefs.remove({ key: `${k}${META_SUFFIX}` }).catch(() => {});
+        }
+      }
+    } catch {
+      // ignore native storage errors
+    }
+  }
 }
 
 /**

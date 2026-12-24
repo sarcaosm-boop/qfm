@@ -277,6 +277,30 @@ export async function idbGetAllEntries(): Promise<
   }));
 }
 
+/**
+ * Menghapus TOTAL seluruh cache in-memory & store IndexedDB (digunakan saat New Game).
+ */
+export async function idbClearAllEntries(): Promise<void> {
+  memoryMirror.clear();
+  readyPromise = null;
+  await enqueueDbTask(async () => {
+    const db = await openQuantumPitchDb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(QUANTUM_PITCH_SAVES_STORE, 'readwrite');
+        const store = tx.objectStore(QUANTUM_PITCH_SAVES_STORE);
+        store.clear();
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => resolve();
+        tx.onabort = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+  });
+}
+
 function parseLegacyJsonSafe(raw: string): unknown {
   try {
     return JSON.parse(raw);

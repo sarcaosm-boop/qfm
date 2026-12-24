@@ -14,13 +14,20 @@ export type {
   StandingsSeasonImpactSummary,
 } from './types/dynastyLedger';
 
-export type { Player, Coach } from './engine/quantumEngine';
+export type { Player, Coach, StrictPositionFitResult, StrictPositionFitTier } from './engine/quantumEngine';
 export type {
   ClubState,
   Fixture,
   LeagueHistoryState,
   LeagueStandingRow,
+  MatchType,
 } from './engine/seasonEngine';
+export type { SquadTier } from './engine/contractRolloverEngine';
+export type {
+  CoachRotationEvaluation,
+  CoachRotationMatchReport,
+  CoachRotationSwapDetail,
+} from './engine/coachRotationEngine';
 
 export type {
   FfpSanctionEvaluation,
@@ -28,4 +35,5 @@ export type {
   FfpStatusTier,
   FfpTransferSanction,
 } from './engine/cbaCapAndDraftEngine';
+
 

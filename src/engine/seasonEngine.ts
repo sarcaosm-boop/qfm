@@ -26,15 +26,18 @@ import {
   SeasonHeadToHeadMeeting,
   Strategy,
   TriggeredQuantumSeasonEvent,
+  buildBalancedMatchdayBench7,
   computeBalancedSeasonAwards,
   evaluateClubPhilosophyAlignment,
   evaluateClubRivalry,
+  evaluateStrictPositionFit,
   evaluateTacticalTriangle,
   getClubPhilosophyProfile,
   getClubSupporterProfile,
   getCoachFormationMastery,
   getCoachTacticMastery,
   getIndonesianPositionLabel,
+  isMainSquadTierPlayer,
   prepareSymmetricClubMatchSetup,
   rollQuantumSeasonEvents,
   rollRealisticMatchWeather,
@@ -172,16 +175,28 @@ export interface ClubState {
   finances?: ClubFinancialSheet;
   atmosphere?: ClubAtmosphereState;
   seasonTraitTracking?: ClubSeasonTraitTracking;
+  coachRotationDelegated?: boolean;
+}
+
+export type MatchType = 'LEAGUE' | 'FRIENDLY';
+
+export interface ExternalFriendlyOpponentBundle {
+  club: ClubState;
+  coach: Coach;
+  players: Player[];
+  divisionLabel: string;
 }
 
 export interface Fixture {
   id: string;
   matchweek: number;
+  matchType?: MatchType;
   homeClubId: string;
   awayClubId: string;
   played: boolean;
   homeGoals?: number;
   awayGoals?: number;
+  externalOpponentClub?: ExternalFriendlyOpponentBundle;
 }
 
 export interface LeagueStandingRow {
@@ -660,9 +675,187 @@ export function buildNewSeasonSchedule38Weeks(
   }
   return baseFixtures.map((f) => ({
     ...f,
+    matchType: 'LEAGUE',
     id: `s${seasonYear}_${f.id}`,
     played: false,
   }));
+}
+
+const PRESEASON_GUEST_OPPONENTS = [
+  { id: 'ext_div2_bristol', name: 'Bristol Harbor FC', shortName: 'BRH', division: 'Divisi II · Championship', nationality: 'England' },
+  { id: 'ext_div2_strasbourg', name: 'RC Strasbourg Alsace', shortName: 'STR', division: 'Divisi II · Ligue Challenge', nationality: 'France' },
+  { id: 'ext_div2_palermo', name: 'Palermo Sicilia FC', shortName: 'PAL', division: 'Divisi II · Serie Cadetta', nationality: 'Italy' },
+  { id: 'ext_div2_stuttgart_ii', name: 'Karlsruhe Athletik', shortName: 'KAR', division: 'Divisi II · 2. Liga', nationality: 'Germany' },
+  { id: 'ext_div2_malaga', name: 'Malaga Costa CF', shortName: 'MLG', division: 'Divisi II · Segunda', nationality: 'Spain' },
+] as const;
+
+const PRESEASON_GUEST_ROSTER_BLUEPRINT: Array<{ pos: PositionCode; ovrOffset: number; age: number }> = [
+  { pos: 'GK', ovrOffset: 1, age: 27 },
+  { pos: 'LB', ovrOffset: 0, age: 24 },
+  { pos: 'CB', ovrOffset: 2, age: 28 },
+  { pos: 'CB', ovrOffset: 1, age: 26 },
+  { pos: 'RB', ovrOffset: 0, age: 25 },
+  { pos: 'CDM', ovrOffset: 1, age: 27 },
+  { pos: 'CM', ovrOffset: 1, age: 25 },
+  { pos: 'CAM', ovrOffset: 2, age: 24 },
+  { pos: 'LW', ovrOffset: 1, age: 23 },
+  { pos: 'RW', ovrOffset: 0, age: 24 },
+  { pos: 'ST', ovrOffset: 2, age: 26 },
+  { pos: 'GK', ovrOffset: -3, age: 22 },
+  { pos: 'CB', ovrOffset: -2, age: 23 },
+  { pos: 'LB', ovrOffset: -3, age: 21 },
+  { pos: 'CDM', ovrOffset: -2, age: 24 },
+  { pos: 'CM', ovrOffset: -2, age: 20 },
+  { pos: 'LW', ovrOffset: -3, age: 21 },
+  { pos: 'ST', ovrOffset: -2, age: 22 },
+];
+
+const GUEST_FIRST_NAMES = [
+  'Lucas', 'Mateo', 'Liam', 'Noah', 'Hugo', 'Julian', 'Enzo', 'Marco', 'Oliver',
+  'Tobias', 'Jonas', 'David', 'Felix', 'Rayan', 'Theo', 'Bastian', 'Sander', 'Elias',
+];
+const GUEST_LAST_NAMES = [
+  'Mercer', 'Riviere', 'Conti', 'Hoffmann', 'Navarro', 'Vance', 'Morel', 'Sorensen',
+  'Lombardi', 'Keller', 'Vidal', 'Pellegrini', 'Bauer', 'Costa', 'Lindholm', 'Alonso',
+  'Fontaine', 'Nyman',
+];
+
+/**
+ * Membangun 1 laga uji coba Pra-Musim (Pekan 0) melawan klub undangan dari divisi lain.
+ * Tidak masuk ke tabel 20 klub liga resmi maupun klasemen/statistik penghargaan.
+ */
+export function createPreSeasonFriendlyFixture(params: {
+  season: number;
+  gamerClub: ClubState;
+  allFormationIds: string[];
+  allStrategyIds: string[];
+  careerSeed?: number;
+}): Fixture {
+  const { season, gamerClub, allFormationIds, allStrategyIds } = params;
+  const guestMeta =
+    PRESEASON_GUEST_OPPONENTS[
+      Math.max(0, (season - 1) % PRESEASON_GUEST_OPPONENTS.length)
+    ];
+  const guestClubId = `${guestMeta.id}_s${season}`;
+  const guestCoachId = `coach_${guestClubId}`;
+  const formationId =
+    allFormationIds.find((id) => id === '4-2-3-1') ?? allFormationIds[0] ?? '4-3-3-attack';
+  const tacticId =
+    allStrategyIds.find((id) => id === 'counter_attack') ??
+    allStrategyIds[0] ??
+    'gegenpressing';
+
+  const baseTargetOvr = 72;
+  const guestPlayers: Player[] = PRESEASON_GUEST_ROSTER_BLUEPRINT.map((bp, idx) => {
+    const pid = `${guestClubId}_p${idx + 1}`;
+    const ovr = clamp(baseTargetOvr + bp.ovrOffset, 64, 79);
+    const fn = GUEST_FIRST_NAMES[(idx + season * 3) % GUEST_FIRST_NAMES.length];
+    const ln = GUEST_LAST_NAMES[(idx * 2 + season) % GUEST_LAST_NAMES.length];
+    return enrichPlayerBaselineFields({
+      id: pid,
+      name: `${fn} ${ln}`,
+      age: bp.age,
+      nationality: guestMeta.nationality,
+      originClubId: guestClubId,
+      currentClubId: guestClubId,
+      clubId: guestClubId,
+      squadTier: 'MAIN',
+      matchSharpness: 80,
+      primaryPos: bp.pos,
+      primaryPosition: bp.pos,
+      secondaryPos: null,
+      secondaryPositions: [],
+      baseOvr: ovr,
+      overall: ovr,
+      potential: Math.min(84, ovr + 4),
+      form: 0,
+      morale: 72,
+      stamina: 95,
+      yellowCards: 0,
+      yellowCardsAccumulated: 0,
+      suspendedWeeks: 0,
+      suspendedMatchesRemaining: 0,
+      injuryWeeks: 0,
+      injuredMatchesRemaining: 0,
+      injuryMatchesRemaining: 0,
+      seasonApps: 0,
+      seasonGoals: 0,
+      seasonAssists: 0,
+      seasonCleanSheets: 0,
+      seasonConceded: 0,
+      seasonSaves: 0,
+      seasonKeyDuelsWon: 0,
+      seasonMotmCount: 0,
+      seasonRedCards: 0,
+      seasonH2hDeltaSum: 0,
+      seasonRatingSum: 0,
+      careerAwards: {
+        goldenBoot: 0,
+        playmaker: 0,
+        goldenGlove: 0,
+        ballonDor: 0,
+      },
+      weeksAtClub: 52,
+    }) as Player;
+  });
+
+  const guestCoach: Coach = {
+    id: guestCoachId,
+    name: `A. Bellucci`,
+    nationality: guestMeta.nationality,
+    age: 46,
+    rating: 73,
+    tacticalRating: 72,
+    playerDevelopment: 72,
+    preferredFormations: [formationId],
+    preferredTactic: tacticId,
+    aggressionRating: 58,
+  };
+
+  const guestClub: ClubState = {
+    id: guestClubId,
+    name: guestMeta.name,
+    shortName: guestMeta.shortName,
+    league: guestMeta.division,
+    isGamer: false,
+    coachId: guestCoachId,
+    formationId,
+    tacticId,
+    selectedFormationIds: [formationId],
+    selectedTacticIds: [tacticId],
+    consecutiveStrategyWeeks: 2,
+    lastStrategyId: tacticId,
+    startingXI: guestPlayers.slice(0, 11).map((p) => p.id),
+    bench: guestPlayers.slice(11, 18).map((p) => p.id),
+    reserveIds: [],
+    captainId: guestPlayers[2].id,
+    viceCaptainId: guestPlayers[6].id,
+    stats: { played: 0, won: 0, drawn: 0, lost: 0, gf: 0, ga: 0, pts: 0 },
+    marketTier: 'CHALLENGER',
+    supporterFanaticism: 62,
+    atmosphere: {
+      squadMorale: 72,
+      boardConfidence: 70,
+      supporterMood: 72,
+      suspendedPlayerIds: [],
+      recentFormStreak: [],
+    },
+  };
+
+  return {
+    id: `s${season}_mw0_friendly_${gamerClub.id}_vs_${guestClubId}`,
+    matchweek: 0,
+    matchType: 'FRIENDLY',
+    homeClubId: gamerClub.id,
+    awayClubId: guestClubId,
+    played: false,
+    externalOpponentClub: {
+      club: guestClub,
+      coach: guestCoach,
+      players: guestPlayers,
+      divisionLabel: guestMeta.division,
+    },
+  };
 }
 
 export function validateStandingsIntegrity(
@@ -705,7 +898,12 @@ export function computeLeagueStandings(
 
   // Kumpulkan kelompok klub dengan Pts, GD, dan GF sama untuk perhitungan mini-klasemen Head-to-Head
   const playedFixtures = fixtures.filter(
-    (f) => f.played && typeof f.homeGoals === 'number' && typeof f.awayGoals === 'number'
+    (f) =>
+      f.played &&
+      f.matchType !== 'FRIENDLY' &&
+      f.matchweek > 0 &&
+      typeof f.homeGoals === 'number' &&
+      typeof f.awayGoals === 'number'
   );
 
   const computeHeadToHeadStats = (clubIds: Set<string>) => {
@@ -2753,7 +2951,7 @@ export function validateMatchdaySquadEligibility(params: {
     if (p.stamina < 65) lowStaminaStarterIds.push(pid);
   }
 
-  for (const pid of club.bench.slice(0, 9)) {
+  for (const pid of club.bench.slice(0, CBA_CONSTANTS.MATCHDAY_BENCH_MAX)) {
     const p = players[pid];
     if (!p) continue;
     if (getPlayerSuspendedRemaining(p) > 0 || getPlayerInjuredRemaining(p) > 0) {
@@ -2891,10 +3089,10 @@ export function autoSanitizeAiMatchdaySquad(params: {
       ...club.bench,
       ...(club.reserveIds ?? []),
       ...Object.values(players)
-        .filter((p) => p.currentClubId === club.id && p.originClubId !== 'academy')
+        .filter((p) => p.currentClubId === club.id && isMainSquadTierPlayer(p))
         .map((p) => p.id),
     ])
-  ).filter((id) => Boolean(players[id]) && players[id].originClubId !== 'academy');
+  ).filter((id) => isMainSquadTierPlayer(players[id]));
 
   const excludedUnavailableIds: string[] = [];
   const eligibleRoster: Player[] = [];
@@ -2953,36 +3151,58 @@ export function autoSanitizeAiMatchdaySquad(params: {
       a.slot.pos === 'GK' ? -1 : b.slot.pos === 'GK' ? 1 : a.idx - b.idx
     );
 
+  const scoreSlotCandidate = (p: Player, slotPos: PositionCode) => {
+    const strictFit = evaluateStrictPositionFit(p, slotPos);
+    const lowStaminaPenalty =
+      p.stamina < 68 ? 45 + (68 - p.stamina) * 1.25 : 0;
+    const score =
+      (p.overall ?? p.baseOvr) * strictFit.fitMultiplier +
+      (p.stamina - 75) * 0.24 +
+      ((p.matchSharpness ?? 84) - 82) * 0.08 -
+      lowStaminaPenalty +
+      (p.form ?? 0) * 1.4 +
+      ((p.morale ?? 68) - 68) * 0.08;
+    return { strictFit, score };
+  };
+
+  // Pass 1: Strict positional compatibility (tidak boleh lintas lini terlarang)
   for (const { slot, idx } of slotOrder) {
-    const compat = AI_POSITION_COMPATIBILITY[slot.pos] ?? [slot.pos];
     const candidates = eligibleRoster.filter((p) => !usedIds.has(p.id));
     if (candidates.length === 0) continue;
 
-    let bestPlayer = candidates[0];
+    let bestPlayer: Player | null = null;
     let bestScore = -99999;
 
     for (const p of candidates) {
-      let posFit = 0.58;
-      if (p.primaryPos === slot.pos) posFit = 1.0;
-      else if (p.secondaryPos === slot.pos) posFit = 0.91;
-      else if (compat.includes(p.primaryPos)) posFit = 0.78;
-      else if (slot.pos === 'GK' || p.primaryPos === 'GK') posFit = 0.22;
-
-      const lowStaminaPenalty =
-        p.stamina < 68 ? 45 + (68 - p.stamina) * 1.25 : 0;
-      const score =
-        p.baseOvr * posFit +
-        (p.stamina - 75) * 0.24 -
-        lowStaminaPenalty +
-        (p.form ?? 0) * 1.4 +
-        ((p.morale ?? 68) - 68) * 0.08;
-
+      const { strictFit, score } = scoreSlotCandidate(p, slot.pos);
+      if (strictFit.isForbiddenCrossLine) continue;
       if (score > bestScore) {
         bestScore = score;
         bestPlayer = p;
       }
     }
 
+    if (bestPlayer) {
+      selectedXI[idx] = bestPlayer.id;
+      usedIds.add(bestPlayer.id);
+    }
+  }
+
+  // Pass 2: Fallback darurat ekstrem jika ada slot yang masih kosong
+  for (const { slot, idx } of slotOrder) {
+    if (selectedXI[idx]) continue;
+    const candidates = eligibleRoster.filter((p) => !usedIds.has(p.id));
+    if (candidates.length === 0) continue;
+
+    let bestPlayer = candidates[0];
+    let bestScore = -99999;
+    for (const p of candidates) {
+      const { score } = scoreSlotCandidate(p, slot.pos);
+      if (score > bestScore) {
+        bestScore = score;
+        bestPlayer = p;
+      }
+    }
     selectedXI[idx] = bestPlayer.id;
     usedIds.add(bestPlayer.id);
   }
@@ -2999,23 +3219,14 @@ export function autoSanitizeAiMatchdaySquad(params: {
     )
     .map((p) => p.id);
 
-  // Pastikan 7-man Matchday Bench memprioritaskan 1 kiper cadangan jika tersedia
-  const healthyBenchPool = eligibleRoster
-    .filter((p) => !matchdayStartingSet.has(p.id))
-    .sort(
-      (a, b) =>
-        b.baseOvr + b.stamina * 0.2 - (a.baseOvr + a.stamina * 0.2)
-    );
-  const backupKeeper = healthyBenchPool.find((p) => p.primaryPos === 'GK');
-  const matchdaySevenPool: Player[] = [];
-  if (backupKeeper) {
-    matchdaySevenPool.push(backupKeeper);
-  }
-  for (const cand of healthyBenchPool) {
-    if (matchdaySevenPool.length >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX) break;
-    if (matchdaySevenPool.some((x) => x.id === cand.id)) continue;
-    matchdaySevenPool.push(cand);
-  }
+  // Susun tepat 7-man Matchday Bench seimbang (1 GK + 2 DEF + 2 MID + 2 FWD)
+  const healthyBenchPool = eligibleRoster.filter(
+    (p) => !matchdayStartingSet.has(p.id)
+  );
+  const matchdaySevenPool = buildBalancedMatchdayBench7(
+    healthyBenchPool,
+    CBA_CONSTANTS.MATCHDAY_BENCH_MAX
+  );
   const matchdayBench = matchdaySevenPool.map((p) => p.id);
 
   const remainingHealthyIds = healthyBenchPool
@@ -3467,17 +3678,24 @@ export function arrangeBestSymmetricClubSquad(params: {
   const strategy = strategies[club.tacticId] ?? allStrategiesList[0];
   const coach = coaches[club.coachId] ?? Object.values(coaches)[0];
 
-  const allClubIds = Array.from(new Set([...club.startingXI, ...club.bench])).filter(
-    (id) => Boolean(players[id])
-  );
+  const allClubIds = Array.from(
+    new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+  ).filter((id) => Boolean(players[id]));
+
+  // Susunan Kilat hanya memakai pemain Tim Utama ('MAIN'), bebas cedera, dan bebas skorsing
   const fullRoster = allClubIds
     .map((id) => players[id])
     .filter((p) => {
-      if (!p.contract?.isTwoWay) return true;
-      return (
-        p.age <= 21 &&
-        (p.contract.twoWayCallUpsUsed ?? 0) < CBA_CONSTANTS.TWO_WAY_MAX_CALLUPS
-      );
+      if (!isMainSquadTierPlayer(p)) return false;
+      if (getPlayerInjuredRemaining(p) > 0) return false;
+      if (getPlayerSuspendedRemaining(p) > 0) return false;
+      if (p.contract?.isTwoWay) {
+        return (
+          p.age <= 21 &&
+          (p.contract.twoWayCallUpsUsed ?? 0) < CBA_CONSTANTS.TWO_WAY_MAX_CALLUPS
+        );
+      }
+      return true;
     });
 
   const prepared = prepareSymmetricClubMatchSetup({
@@ -3503,27 +3721,31 @@ export function arrangeBestSymmetricClubSquad(params: {
   const xiIds = prepared.startingXI.map((p) => p.id);
   const usedSet = new Set(xiIds);
 
-  // Jika jumlah pemain bugar < 11, isi sisa slot XI dengan pemain tersisa agar tetap 11 slot valid
-  const unavailableIds = allClubIds.filter((id) => !usedSet.has(id));
-  while (xiIds.length < 11 && unavailableIds.length > 0) {
-    const nextId = unavailableIds.shift()!;
+  // Jika jumlah pemain MAIN bugar < 11, isi darurat dari pemain MAIN lainnya (tetap kecualikan Reserve/Youth)
+  const fallbackMainIds = allClubIds.filter(
+    (id) => !usedSet.has(id) && isMainSquadTierPlayer(players[id])
+  );
+  while (xiIds.length < 11 && fallbackMainIds.length > 0) {
+    const nextId = fallbackMainIds.shift()!;
     xiIds.push(nextId);
     usedSet.add(nextId);
   }
 
-  const benchIds: string[] = [];
+  // 7 Bangku Cadangan Matchday (1 GK + 2 DEF + 2 MID + 2 FWD) sudah terurut di prepared.bench
+  const matchdayBenchIds: string[] = [];
   for (const p of prepared.bench ?? []) {
+    if (matchdayBenchIds.length >= CBA_CONSTANTS.MATCHDAY_BENCH_MAX) break;
     if (!usedSet.has(p.id)) {
-      benchIds.push(p.id);
+      matchdayBenchIds.push(p.id);
       usedSet.add(p.id);
     }
   }
-  for (const id of allClubIds) {
-    if (!usedSet.has(id)) {
-      benchIds.push(id);
-      usedSet.add(id);
-    }
-  }
+
+  // Sisa pemain MAIN (#19+) disimpan di bench.slice(7) agar tidak hilang dari skuad utama
+  const extraMainIds = allClubIds.filter(
+    (id) => !usedSet.has(id) && isMainSquadTierPlayer(players[id])
+  );
+  const benchIds = [...matchdayBenchIds, ...extraMainIds];
 
   return {
     startingXI: xiIds,
@@ -5039,6 +5261,135 @@ export function commitMatchweekResultsToSeason(
     };
   }
 
+  // CABANG KHUSUS PEKAN 0: LAGA UJI COBA PRA-MUSIM (FRIENDLY MATCH)
+  // Tidak memengaruhi klasemen liga, penghargaan resmi, atau skorsing kartu kuning/merah,
+  // namun meningkatkan matchSharpness, mempercepat adaptasi taktik pelatih, dan menandai Pekan 0 selesai.
+  const isFriendlyWeek =
+    matchweek === 0 ||
+    (weekResults.length > 0 && weekResults.every((r) => Boolean(r.isFriendlyMatch)));
+
+  if (isFriendlyWeek) {
+    const friendlyFixtureResults = new Map<
+      string,
+      { homeGoals: number; awayGoals: number }
+    >();
+    const participantIds = new Set<string>();
+    const starterIds = new Set<string>();
+
+    for (const res of weekResults) {
+      friendlyFixtureResults.set(`${res.homeClubId}__${res.awayClubId}`, {
+        homeGoals: res.homeGoals,
+        awayGoals: res.awayGoals,
+      });
+
+      const homeClub = nextClubs[res.homeClubId];
+      const awayClub = nextClubs[res.awayClubId];
+
+      for (const line of [...res.homePlayerStats, ...res.awayPlayerStats]) {
+        if (line.minutesPlayed > 0) {
+          participantIds.add(line.playerId);
+        }
+        if (line.isStarter) {
+          starterIds.add(line.playerId);
+        }
+      }
+
+      // Percepat adaptasi taktik formasi & strategi pelatih kepala dari laga uji coba
+      for (const [clubItem, outcomeCode] of [
+        [
+          homeClub,
+          res.outcome === 'HOME_WIN'
+            ? ('WIN' as const)
+            : res.outcome === 'AWAY_WIN'
+              ? ('LOSS' as const)
+              : ('DRAW' as const),
+        ],
+        [
+          awayClub,
+          res.outcome === 'AWAY_WIN'
+            ? ('WIN' as const)
+            : res.outcome === 'HOME_WIN'
+              ? ('LOSS' as const)
+              : ('DRAW' as const),
+        ],
+      ] as const) {
+        if (!clubItem) continue;
+        clubItem.consecutiveStrategyWeeks =
+          (clubItem.consecutiveStrategyWeeks ?? 0) + 1;
+        clubItem.lastStrategyId = clubItem.tacticId;
+        clubItem.nextMatchHarmonyBonus = Math.min(
+          6,
+          (clubItem.nextMatchHarmonyBonus ?? 0) + 2
+        );
+        if (nextCoaches[clubItem.coachId]) {
+          // Simulasikan 2 sesi adaptasi agar uji coba mempercepat kecocokan formasi-pelatih
+          let evolved = updateCoachMasteryAfterMatch({
+            coach: nextCoaches[clubItem.coachId],
+            usedFormationId: clubItem.formationId,
+            usedStrategyId: clubItem.tacticId,
+            allFormationIds,
+            allStrategyIds,
+            matchOutcome: outcomeCode,
+          });
+          evolved = updateCoachMasteryAfterMatch({
+            coach: evolved,
+            usedFormationId: clubItem.formationId,
+            usedStrategyId: clubItem.tacticId,
+            allFormationIds,
+            allStrategyIds,
+            matchOutcome: outcomeCode,
+          });
+          nextCoaches[clubItem.coachId] = evolved;
+        }
+      }
+    }
+
+    // Tingkatkan matchSharpness pemain yang tampil di uji coba + pulihkan stamina jelang Pekan 1
+    for (const p of Object.values(nextPlayers)) {
+      if (p.originClubId === 'academy') continue;
+      if (participantIds.has(p.id)) {
+        const gain = starterIds.has(p.id) ? 10 : 6;
+        p.matchSharpness = clamp((p.matchSharpness ?? 80) + gain, 50, 100);
+        p.stamina = clamp(Math.max(p.stamina, 90) + 4, 85, 100);
+        p.form = clamp((p.form ?? 0) + 0.5, -2, 4);
+      } else {
+        p.matchSharpness = clamp((p.matchSharpness ?? 80) + 2, 50, 100);
+        p.stamina = 100;
+      }
+    }
+
+    const nextFixtures = fixtures.map((f) => {
+      if (f.matchweek !== matchweek) return f;
+      const res = friendlyFixtureResults.get(`${f.homeClubId}__${f.awayClubId}`);
+      if (!res) return f;
+      return {
+        ...f,
+        played: true,
+        homeGoals: res.homeGoals,
+        awayGoals: res.awayGoals,
+      };
+    });
+
+    const nextCommittedKeys = [...existingKeys, matchweekKey];
+    const nextHistory: LeagueHistoryState = {
+      ...leagueHistory,
+      committedMatchweekKeys: nextCommittedKeys,
+    };
+
+    return {
+      committed: true,
+      matchweekKey,
+      clubs: nextClubs,
+      players: nextPlayers,
+      coaches: nextCoaches,
+      fixtures: nextFixtures,
+      leagueHistory: nextHistory,
+      committedMatchweekKeys: nextCommittedKeys,
+      triggeredQuantumEvents: [],
+      triggeredQuantumEventIds: existingTriggeredEventIds,
+    };
+  }
+
   // Snapshot peringkat sebelum hasil pekan ini ditambahkan
   const preMatchStandings = computeLeagueStandings(nextClubs, fixtures);
   for (const row of preMatchStandings) {
@@ -5111,12 +5462,15 @@ export function commitMatchweekResultsToSeason(
       p.injuredMatchesRemaining = nextInj;
       p.injuryWeeks = nextInj;
       if (prevInj > 0 && nextInj === 0) {
+        p.justRecoveredFromInjury = true;
         if (p.activeInjurySeverity === 'SEVERE_5_10') {
           p.rhythmRecoveryMatchesRemaining = 2;
         }
         p.activeInjuryDiagnosis = undefined;
         p.activeInjuryCause = undefined;
         p.activeInjurySeverity = undefined;
+      } else if (nextInj === 0 && (p.rhythmRecoveryMatchesRemaining ?? 0) === 0 && p.stamina >= 80) {
+        p.justRecoveredFromInjury = false;
       }
     }
   }

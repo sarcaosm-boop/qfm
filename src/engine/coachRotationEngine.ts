@@ -9,7 +9,15 @@
 
 import { getSeededUnitFloat } from './careerSeedAndMatchLockEngine';
 import type { ClubState } from './seasonEngine';
-import type { Coach, Player } from './quantumEngine';
+import {
+  buildBalancedMatchdayBench7,
+  evaluateStrictPositionFit,
+  getTacticalLineBucket,
+  isMainSquadTierPlayer,
+  type Coach,
+  type Formation,
+  type Player,
+} from './quantumEngine';
 
 export type CoachRotationOutcomeTone = 'POSITIF' | 'NETRAL' | 'NEGATIF';
 
@@ -38,12 +46,24 @@ export interface CoachRotationMatchReport {
   benchedStarDisputeRisk: boolean;
 }
 
+export interface CoachRotationEvaluation {
+  rotatedClub: ClubState;
+  report: CoachRotationMatchReport | null;
+  swaps: CoachRotationSwapDetail[];
+  starterReasonByPlayerId: Record<string, string>;
+  benchReasonByPlayerId: Record<string, string>;
+  hasRecommendedRotations: boolean;
+}
+
+const HIGH_PRESSING_TACTICS = new Set([
+  'gegenpressing',
+  'high_line_offside',
+  'total_football',
+]);
+
 function getEffectivePositionGroup(pos: string): 'GK' | 'DEF' | 'MID' | 'ATT' {
-  const p = String(pos || 'CM').toUpperCase();
-  if (p === 'GK') return 'GK';
-  if (p === 'CB' || p === 'LB' || p === 'RB') return 'DEF';
-  if (p === 'ST' || p === 'CF' || p === 'LW' || p === 'RW') return 'ATT';
-  return 'MID';
+  const bucket = getTacticalLineBucket(pos);
+  return bucket === 'FWD' ? 'ATT' : bucket;
 }
 
 function extractCoachTraitCodes(coach?: Coach | null): Set<string> {
@@ -54,6 +74,251 @@ function extractCoachTraitCodes(coach?: Coach | null): Set<string> {
     if (raw) out.add(raw.toUpperCase());
   }
   return out;
+}
+
+/**
+ * Evaluasi Rotasi Pelatih Presisi (untuk pratinjau UI & tombol 1-ketuk "Terapkan Rotasi Pelatih"
+ * maupun mode "Delegasi Rotasi Pelatih"):
+ * a. Stamina starter < 70% (< 75% untuk taktik pressing tinggi) & ada pelapis bugar >= 85% selisih OVR <= 6.
+ * b. Laga berstatus Pra-Musim Friendly atau akhir musim non-krusial (pelatih ber-playerDevelopment tinggi memprioritaskan U-21).
+ * c. Proteksi akumulasi kartu: pemain inti mengoleksi 4 atau 9 kartu kuning menjelang laga besar.
+ * d. Pemain yang baru pulih dari cedera (stamina < 80% / flag justRecoveredFromInjury / rhythmRecovery) dicadangkan dulu.
+ */
+export function evaluateCoachSquadRotation(params: {
+  club: ClubState;
+  opponentClub?: ClubState | null;
+  coach?: Coach | null;
+  formation?: Formation | null;
+  players: Record<string, Player>;
+  matchweek: number;
+  matchType?: 'LEAGUE' | 'FRIENDLY';
+  isBigMatchOrRivalry?: boolean;
+  isNonCrucialLateSeason?: boolean;
+  canPlayThisWeek?: (p: Player) => boolean;
+}): CoachRotationEvaluation {
+  const {
+    club,
+    opponentClub,
+    coach,
+    formation,
+    players,
+    matchweek,
+    matchType = matchweek === 0 ? 'FRIENDLY' : 'LEAGUE',
+    isBigMatchOrRivalry = false,
+    isNonCrucialLateSeason = false,
+    canPlayThisWeek,
+  } = params;
+
+  const traits = extractCoachTraitCodes(coach);
+  const coachName = coach?.name ?? 'Pelatih Kepala';
+  const tacticId = String(club.tacticId ?? '').toLowerCase();
+  const isHighPressing = HIGH_PRESSING_TACTICS.has(tacticId);
+  const staminaThreshold = isHighPressing ? 75 : 70;
+  const isFriendly = matchType === 'FRIENDLY' || matchweek === 0;
+  const isYouthPriorityCoach =
+    (coach?.playerDevelopment ?? 70) >= 74 ||
+    traits.has('TR_CO_RAR_ACADEMY_ARCHITECT') ||
+    traits.has('TR_CO_COM_YOUTH_DEVELOPER');
+  const isNearBigMatch =
+    Boolean(isBigMatchOrRivalry) ||
+    (opponentClub?.initialOvrRank ?? 20) <= 6 ||
+    (opponentClub?.marketTier === 'ELITE');
+
+  const isEligibleBackup = (p: Player | undefined): p is Player => {
+    if (!p || !isMainSquadTierPlayer(p)) return false;
+    if ((p.injuryWeeks ?? p.injuredMatchesRemaining ?? 0) > 0) return false;
+    if ((p.suspendedWeeks ?? p.suspendedMatchesRemaining ?? 0) > 0) return false;
+    if (canPlayThisWeek && !canPlayThisWeek(p)) return false;
+    return true;
+  };
+
+  const nextXI = [...club.startingXI.slice(0, 11)];
+  const fullBenchOrder = [...club.bench];
+  const candidateBenchIds = Array.from(
+    new Set([...fullBenchOrder, ...(club.reserveIds ?? [])])
+  ).filter((id) => !nextXI.includes(id));
+
+  const starterReasonByPlayerId: Record<string, string> = {};
+  const benchReasonByPlayerId: Record<string, string> = {};
+  const swaps: CoachRotationSwapDetail[] = [];
+  const usedBenchIds = new Set<string>();
+
+  const maxSwaps = isFriendly ? 5 : isNonCrucialLateSeason ? 4 : 3;
+
+  for (let i = 0; i < nextXI.length && swaps.length < maxSwaps; i++) {
+    const starterId = nextXI[i];
+    const starter = players[starterId];
+    if (!starter) continue;
+
+    const slotPos =
+      formation?.slots?.[i]?.pos ?? starter.primaryPosition ?? starter.primaryPos ?? 'CM';
+    const starterStamina = Math.round(starter.stamina ?? 80);
+    const starterOvr = starter.overall ?? starter.baseOvr ?? 70;
+    const starterYellow = starter.seasonYellowCards ?? starter.yellowCards ?? 0;
+    const isRecoveringFromInjury =
+      Boolean(starter.justRecoveredFromInjury) ||
+      (starter.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+
+    let triggerType: 'INJURY_RECOVERY' | 'STAMINA' | 'CARD_PROTECTION' | 'YOUTH_ROTATION' | null =
+      null;
+    let starterNote = '';
+
+    // d. Baru pulih cedera (< 80% stamina / masih fase pemulihan ritme)
+    if (isRecoveringFromInjury && starterStamina < 80) {
+      triggerType = 'INJURY_RECOVERY';
+      starterNote = `Baru pulih cedera (stamina ${starterStamina}% — mulai dari bangku cadangan)`;
+    }
+    // a. Kelelahan di bawah ambang taktik (< 70% atau < 75% untuk pressing tinggi)
+    else if (starterStamina < staminaThreshold) {
+      triggerType = 'STAMINA';
+      starterNote = `Diistirahatkan karena stamina ${starterStamina}%`;
+    }
+    // c. Proteksi akumulasi 4 atau 9 kartu kuning menjelang laga besar
+    else if (
+      !isFriendly &&
+      (starterYellow === 4 || starterYellow === 9) &&
+      (isNearBigMatch || starter.age >= 24)
+    ) {
+      triggerType = 'CARD_PROTECTION';
+      starterNote = `Proteksi ${starterYellow} kartu kuning`;
+    }
+    // b. Friendly pra-musim atau akhir musim non-krusial untuk memberi menit bermain U-21
+    else if (
+      (isFriendly || isNonCrucialLateSeason) &&
+      slotPos !== 'GK' &&
+      starter.age > 21 &&
+      (isYouthPriorityCoach || isFriendly)
+    ) {
+      triggerType = 'YOUTH_ROTATION';
+      starterNote = isFriendly
+        ? 'Rotasi pramusim (beri menit bermain U-21)'
+        : 'Rotasi akhir musim (orbitkan pemain U-21)';
+    }
+
+    if (!triggerType) continue;
+
+    // Cari pelapis terbaik sesuai matriks posisi ketat & aturan kondisi
+    const backups = candidateBenchIds
+      .filter((bid) => !usedBenchIds.has(bid))
+      .map((bid) => players[bid])
+      .filter(isEligibleBackup)
+      .filter((b) => {
+        const fit = evaluateStrictPositionFit(b, slotPos);
+        if (fit.isForbiddenCrossLine) return false;
+        const bStamina = b.stamina ?? 80;
+        const bOvr = b.overall ?? b.baseOvr ?? 70;
+        const bRecovering =
+          Boolean(b.justRecoveredFromInjury) ||
+          (b.rhythmRecoveryMatchesRemaining ?? 0) > 0;
+        if (bRecovering && bStamina < 80) return false;
+
+        if (triggerType === 'STAMINA') {
+          return bStamina >= 85 && starterOvr - bOvr <= 6;
+        }
+        if (triggerType === 'INJURY_RECOVERY') {
+          return bStamina >= Math.max(75, starterStamina + 5) && starterOvr - bOvr <= 8;
+        }
+        if (triggerType === 'CARD_PROTECTION') {
+          const bYellow = b.seasonYellowCards ?? b.yellowCards ?? 0;
+          return bYellow !== 4 && bYellow !== 9 && bStamina >= 76 && starterOvr - bOvr <= 8;
+        }
+        // YOUTH_ROTATION
+        return b.age <= 21 && bStamina >= 78 && starterOvr - bOvr <= 12;
+      })
+      .sort((a, b) => {
+        const fitA = evaluateStrictPositionFit(a, slotPos).fitMultiplier;
+        const fitB = evaluateStrictPositionFit(b, slotPos).fitMultiplier;
+        const youthBoostA = a.age <= 21 && isYouthPriorityCoach ? 5 : 0;
+        const youthBoostB = b.age <= 21 && isYouthPriorityCoach ? 5 : 0;
+        const scoreA =
+          (a.overall ?? a.baseOvr) * fitA + ((a.stamina ?? 80) - 75) * 0.25 + youthBoostA;
+        const scoreB =
+          (b.overall ?? b.baseOvr) * fitB + ((b.stamina ?? 80) - 75) * 0.25 + youthBoostB;
+        return scoreB - scoreA;
+      });
+
+    const chosen = backups[0];
+    if (!chosen) continue;
+
+    usedBenchIds.add(chosen.id);
+    nextXI[i] = chosen.id;
+
+    starterReasonByPlayerId[starter.id] = starterNote;
+    benchReasonByPlayerId[chosen.id] =
+      triggerType === 'YOUTH_ROTATION'
+        ? `Starter U-21 (${starter.name} dirotasi)`
+        : `Masuk XI (${starterNote.toLowerCase()})`;
+
+    swaps.push({
+      outPlayerId: starter.id,
+      outPlayerName: starter.name,
+      outPosition: String(slotPos),
+      outStamina: starterStamina,
+      inPlayerId: chosen.id,
+      inPlayerName: chosen.name,
+      inPosition: String(chosen.primaryPosition ?? chosen.primaryPos ?? slotPos),
+      inStamina: Math.round(chosen.stamina ?? 85),
+      reasonLabel: starterNote,
+    });
+  }
+
+  if (swaps.length === 0) {
+    return {
+      rotatedClub: club,
+      report: null,
+      swaps: [],
+      starterReasonByPlayerId: {},
+      benchReasonByPlayerId: {},
+      hasRecommendedRotations: false,
+    };
+  }
+
+  // Susun ulang Bangku Cadangan Matchday 7 seimbang (1 GK + 2 DEF + 2 MID + 2 FWD)
+  const xiSet = new Set(nextXI);
+  const poolForBench = Array.from(
+    new Set([...club.startingXI, ...club.bench, ...(club.reserveIds ?? [])])
+  )
+    .filter((id) => !xiSet.has(id))
+    .map((id) => players[id])
+    .filter(isEligibleBackup);
+
+  const balancedBench7 = buildBalancedMatchdayBench7(poolForBench, 7).map((p) => p.id);
+  const balancedSet = new Set(balancedBench7);
+  const extraMainIds = Array.from(
+    new Set([...club.startingXI, ...club.bench])
+  ).filter((id) => !xiSet.has(id) && !balancedSet.has(id));
+
+  const nextBench = [...balancedBench7, ...extraMainIds];
+
+  const swapText = swaps
+    .map((s) => `${s.inPlayerName} menggantikan ${s.outPlayerName} (${s.reasonLabel})`)
+    .join('; ');
+
+  const report: CoachRotationMatchReport = {
+    clubId: club.id,
+    clubName: club.name,
+    coachName,
+    swaps,
+    outcomeTone: 'POSITIF',
+    headline: `${coachName} Terapkan ${swaps.length} Rotasi Taktis`,
+    summary: `Keputusan rotasi pelatih: ${swapText}.`,
+    moraleShiftDelta: swaps.some((s) => s.outStamina < 70) ? 1 : 0,
+    harmonyDelta: 1,
+    benchedStarDisputeRisk: false,
+  };
+
+  return {
+    rotatedClub: {
+      ...club,
+      startingXI: nextXI,
+      bench: nextBench,
+    },
+    report,
+    swaps,
+    starterReasonByPlayerId,
+    benchReasonByPlayerId,
+    hasRecommendedRotations: true,
+  };
 }
 
 export function evaluateAutonomousCoachSquadRotation(params: {
@@ -122,7 +387,7 @@ export function evaluateAutonomousCoachSquadRotation(params: {
 
   const availableBenchPool = nextBench
     .map((id) => players[id])
-    .filter((p): p is Player => Boolean(p && canPlayThisWeek(p)));
+    .filter((p): p is Player => Boolean(p && canPlayThisWeek(p) && isMainSquadTierPlayer(p)));
 
   if (availableBenchPool.length === 0) {
     return { rotatedClub: club, report: null };
@@ -136,7 +401,7 @@ export function evaluateAutonomousCoachSquadRotation(params: {
     if (!starter) continue;
 
     const starterStamina = starter.stamina ?? 80;
-    const starterYellow = starter.yellowCards ?? 0;
+    const starterYellow = starter.seasonYellowCards ?? starter.yellowCards ?? 0;
     const starterGroup = getEffectivePositionGroup(starter.primaryPosition ?? 'CM');
     const starterOvr = starter.overall ?? 70;
     // Jaga kiper utama kecuali benar-benar kelelahan parah
@@ -144,15 +409,21 @@ export function evaluateAutonomousCoachSquadRotation(params: {
 
     let triggerReason = '';
     let swapChance = 0;
-    if (starterStamina < 58) {
+    if (
+      (starter.justRecoveredFromInjury || (starter.rhythmRecoveryMatchesRemaining ?? 0) > 0) &&
+      starterStamina < 80
+    ) {
+      swapChance = 0.92;
+      triggerReason = 'Pemulihan Cedera (Cadangan)';
+    } else if (starterStamina < 58) {
       swapChance = 0.88;
-      triggerReason = 'Pemulihan Kelelahan Berat';
-    } else if (starterStamina < 68) {
-      swapChance = 0.42 + rotationAffinity * 0.45;
-      triggerReason = 'Manajemen Kebugaran';
-    } else if (starterYellow >= 4 && !isRivalry) {
-      swapChance = 0.48;
-      triggerReason = 'Hindari Akumulasi Kartu';
+      triggerReason = `Diistirahatkan karena stamina ${Math.round(starterStamina)}%`;
+    } else if (starterStamina < 70) {
+      swapChance = 0.45 + rotationAffinity * 0.45;
+      triggerReason = `Diistirahatkan karena stamina ${Math.round(starterStamina)}%`;
+    } else if ((starterYellow === 4 || starterYellow === 9) && !isRivalry) {
+      swapChance = 0.55;
+      triggerReason = `Proteksi ${starterYellow} kartu kuning`;
     } else if (rotationAffinity >= 0.45 && matchweek >= 3) {
       swapChance = Math.max(0.05, (rotationAffinity - 0.35) * 0.35);
       triggerReason = 'Kesempatan Pemain Segar';
@@ -166,14 +437,15 @@ export function evaluateAutonomousCoachSquadRotation(params: {
     );
     if (roll > swapChance) continue;
 
-    // Cari pengganti yang bugar & cocok grup posisinya
+    const slotPos = starter.primaryPosition ?? 'CM';
     const candidates = availableBenchPool
       .filter(
         (b) =>
           nextBench.includes(b.id) &&
+          !evaluateStrictPositionFit(b, slotPos).isForbiddenCrossLine &&
           getEffectivePositionGroup(b.primaryPosition ?? 'CM') === starterGroup &&
-          (b.stamina ?? 80) >= starterStamina + 6 &&
-          (b.overall ?? 70) >= starterOvr - 11
+          (b.stamina ?? 80) >= Math.max(starterStamina + 6, 80) &&
+          starterOvr - (b.overall ?? 70) <= 6
       )
       .sort((a, b) => {
         const youthBonusA =
@@ -218,7 +490,6 @@ export function evaluateAutonomousCoachSquadRotation(params: {
     return { rotatedClub: club, report: null };
   }
 
-  // Evaluasi dampak rotasi (bisa POSITIF, NETRAL, atau NEGATIF)
   const outcomeRoll = getSeededUnitFloat(
     careerSeed,
     `COACH_ROT_OUT_${club.id}_W${matchweek}`

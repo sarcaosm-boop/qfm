@@ -213,6 +213,16 @@ function normalizePlayer(
     nationality: String(raw.nationality ?? 'Unknown'),
     originClubId: String(raw.originClubId || clubId),
     currentClubId: String(clubId),
+    clubId: String(clubId) === 'free_agent' ? null : String(raw.clubId || clubId),
+    squadTier:
+      raw.squadTier ??
+      (String(clubId) === 'free_agent'
+        ? 'FREE_AGENT'
+        : String(raw.originClubId || '') === 'academy'
+          ? 'YOUTH'
+          : (raw.contract?.tier as 'MAIN' | 'RESERVE' | 'YOUTH' | undefined) ?? 'MAIN'),
+    matchSharpness: Number(raw.matchSharpness ?? 82),
+    justRecoveredFromInjury: Boolean(raw.justRecoveredFromInjury ?? false),
     primaryPos,
     primaryPosition: (raw.primaryPosition || primaryPos) as PositionCode,
     secondaryPos: (raw.secondaryPos ?? null) as PositionCode | null,
